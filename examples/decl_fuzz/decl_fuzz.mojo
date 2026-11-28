@@ -286,16 +286,26 @@
 # its `where`, a `comptime assert`, a `comptime if` on it) or its negation
 # (that `comptime if`'s `else`), the parameter is of that arm's type;
 # elsewhere it's of the conditional type, which nothing converts to or
-# from. The mutants pass the other arm's type (cond_arm), or use a value
-# of the conditional type as an arm's (cond_use); the near miss uses one
-# as an arm under a `comptime if` written in another form (cond_refine).
+# from, but which has the methods of the traits both arms conform to (and
+# goes for a type parameter bounded by one). Half of those functions
+# return a value of a conditional type: a body that doesn't decide it
+# ends with a `comptime if` on its proposition returning each arm (or
+# returns a value of that type). The mutants pass the other arm's type
+# (cond_arm), use a value of the conditional type as an arm's (cond_use),
+# return the other arm in such a `comptime if` (cond_ret), or call a
+# method only one arm has (cond_meth); the near miss uses one as an arm
+# under a `comptime if` written in another form (cond_refine).
 #
 # Variadic packs: 3/4 of the programs have one or two functions over a
 # pack, `def pk0[*Ts: TrN](*args: *Ts) -> Int`, that combine an Int method
 # of TrN over the elements with `comptime for` (or count them), or forward
 # their pack to another, mixed with other arguments (`pk0(S1(...), *args,
 # *args)`). Calls pass zero to three values of types conforming to TrN
-# (pack_bound: one that doesn't).
+# (pack_bound: one that doesn't). A third are `mut *args`: the method may
+# be `mut self`, calls (at a statement's root) take mutable places, and a
+# `mut` one forwards `*args` once to another `mut` one. The mutant passes
+# an rvalue or one place twice (pack_mut; mut_read and alias reach them
+# too); the near miss, two disjoint fields of one variable.
 #
 # Every program terminates: each method and function has a rank, and a
 # body calls only methods and functions of lower rank; loops have constant
@@ -691,7 +701,14 @@ comptime STAT_OPTIONAL = 50
 """Optional subjects matched against `.Some` or `.None`."""
 comptime STAT_CMATCH = 51
 """`comptime match` statements run."""
-comptime N_STATS = 52
+comptime STAT_COND_RET = 52
+"""Calls of a function with a conditional result type."""
+comptime STAT_COND_TRAIT = 53
+"""Methods called on a value of an undecided conditional type, through a
+trait both arms conform to."""
+comptime STAT_MUT_PACK = 54
+"""Calls of a `mut` pack function."""
+comptime N_STATS = 55
 comptime STAT_NAMES: List[String] = [
     "own",
     "required",
@@ -745,6 +762,9 @@ comptime STAT_NAMES: List[String] = [
     "holder",
     "optional",
     "cmatch",
+    "cond_ret",
+    "cond_trait",
+    "mut_pack",
 ]
 
 # Stage 3: ill-typed mutants (DECL_FUZZ_MUTANTS=1). Each program gets one
@@ -933,7 +953,18 @@ comptime MU_PAT_ENUM = 53
 """An enum-case pattern for a case Optional doesn't have (`.Nope(p)`:
 "'Nope' is not a case of 'Optional[S1]'"), or on a struct subject
 (`.Some(_)`: "cannot resolve inferred member")."""
-comptime N_MU = 54
+comptime MU_COND_RET = 54
+"""In a function with a conditional result type, a branch of its
+`comptime if` returning the other arm: "cannot implicitly convert"."""
+comptime MU_COND_METH = 55
+"""On a value of an undecided conditional type, a method only one arm
+has (its own, or of a trait the other doesn't conform to): "value has no
+attribute"."""
+comptime MU_PACK_MUT = 56
+"""A `mut` pack call given a value that isn't a mutable place (an
+rvalue, a read-only variable: "must be mutable"), or one place twice
+("aliasing values passed mutably")."""
+comptime N_MU = 57
 comptime MU_NAMES: List[String] = [
     "type",
     "use_moved",
@@ -989,6 +1020,9 @@ comptime MU_NAMES: List[String] = [
     "ref_mut",
     "pat_ro",
     "pat_enum",
+    "cond_ret",
+    "cond_meth",
+    "pack_mut",
 ]
 comptime MU_ODDS = 6
 """Each chance to apply the mutation is taken 1 time in MU_ODDS."""
@@ -1104,7 +1138,10 @@ rejected it as aliasing)."""
 comptime NR_PAT_REF = 31
 """A write through a pattern's `ref` name binding (`case S1(f0=ref b3) =
 v` then `b3 = e`): it writes the subject's field."""
-comptime N_NR = 32
+comptime NR_PACK_MUT = 32
+"""A `mut` pack call given two disjoint fields of one variable
+(`pk0(v.f0, v.f1)`)."""
+comptime N_NR = 33
 comptime NR_NAMES: List[String] = [
     "disjoint",
     "read_alias",
@@ -1138,6 +1175,7 @@ comptime NR_NAMES: List[String] = [
     "overload",
     "ref_union",
     "pat_ref",
+    "pack_mut",
 ]
 comptime MARK_NEAR = "@@N@@"
 """In generated text, marks the line of the near miss."""
@@ -1373,6 +1411,10 @@ struct PackDecl(Copyable):
     var items: List[Int]
     var item_tys: List[Int]
     var rank: Int
+    var is_mut: Bool
+    """`mut *args`: its method may be `mut self`, its calls take mutable
+    places (at a statement's root), and forwarding to a `mut` one it
+    passes `*args` once."""
 
 
 @fieldwise_init
@@ -1945,6 +1987,9 @@ struct Program(Movable):
     """...the associated type (in terms of it)..."""
     var pend_ty: List[Int]
     """...and the type `T.E<t>` must be."""
+    var pack_root: Bool
+    """Whether the expression gen is drawing is a statement's root (where
+    a `mut` pack call can go), for R_PACK."""
     var err_value: Int
     """The error being raised (the evaluator's `raise` is an Error
     "RAISE")..."""
@@ -2116,6 +2161,7 @@ struct Program(Movable):
         self.pend_p = []
         self.pend_t = []
         self.pend_ty = []
+        self.pack_root = False
         self.int_ty = self.intern(INT, -1, -1)
         self.res_ty = self.intern(RES, -1, -1)
         self.p0_ty = self.intern(PARAM, 0, -1)
@@ -2306,6 +2352,53 @@ struct Program(Movable):
             return vs[pick(data, len(vs))]
         return -1
 
+    def cond_meth_arm(self, r: Int, m: Int, ctx: Ctx) -> Int:
+        """The arm of conditional type r that has method m, or -1."""
+        var a = self.conds[self.tid[r]].a
+        var b = self.conds[self.tid[r]].b
+        if has(self.methods_on(a, ctx.bounds), m):
+            return a
+        if has(self.methods_on(b, ctx.bounds), m):
+            return b
+        return -1
+
+    def cond_meth_cands(mut self, r: Int, ty: Int, ctx: Ctx) -> List[Int]:
+        """For MU_COND_METH, methods of one arm of conditional type r only
+        (its own, or of a trait the other arm doesn't conform to) that
+        return ty: plain ones, on a read receiver, raising nothing, with
+        no `mut` parameters."""
+        var both = self.methods_on(r, ctx.bounds)
+        var out = List[Int]()
+        var arms: List[Int] = [
+            self.conds[self.tid[r]].a,
+            self.conds[self.tid[r]].b,
+        ]
+        if arms[0] == arms[1]:
+            return out^
+        for arm in arms:
+            for m in self.methods_on(arm, ctx.bounds):
+                if (
+                    has(both, m)
+                    or has(out, m)
+                    or self.methods[m].rank >= ctx.rank
+                    or self.methods[m].self_conv != CONV_READ
+                    or self.method_raise(m, arm) != -1
+                    or self.is_generic_method(m)
+                    or has(self.methods[m].convs, CONV_MUT)
+                    or not self.mw_holds(m, arm)
+                    or self.method_ret(m, arm) != ty
+                ):
+                    continue
+                # (not one the other arm has under the same name)
+                var other = arms[1] if arm == arms[0] else arms[0]
+                var clash = False
+                for m2 in self.methods_on(other, ctx.bounds):
+                    if self.methods[m2].name == self.methods[m].name:
+                        clash = True
+                if not clash:
+                    out.append(m)
+        return out^
+
     def assume_dead(self, ctx: Ctx) -> Bool:
         """Whether ctx is in a branch of a ternary with a constant
         condition, which Mojo checks assuming `not True`: that proves a
@@ -2413,13 +2506,13 @@ struct Program(Movable):
 
     def conforms(self, ty: Int, t: Int, bounds: List[Int]) -> Bool:
         var kind = self.tkind[ty]
-        if (
-            kind == INT
-            or kind == RES
-            or kind == ERR
-            or kind == COND
-            or kind == VARIANT
-        ):
+        if kind == COND:
+            # (undecided, it has what both arms have)
+            ref d = self.conds[self.tid[ty]]
+            return self.conforms(d.a, t, bounds) and self.conforms(
+                d.b, t, bounds
+            )
+        if kind == INT or kind == RES or kind == ERR or kind == VARIANT:
             return False
         if kind == ASSOC:
             return self.refines(self.traits[self.tid[ty]].assoc, t)
@@ -2447,6 +2540,8 @@ struct Program(Movable):
         extensions (Mojo ignores those there, while a bound `T: Tr1`
         accepts them, modular/modular#7833), unless
         DECL_FUZZ_NO_EXT_CONFORMS_WORKAROUND=1."""
+        if self.tkind[ty] == COND:
+            return False  # (not as a type argument with a `where`)
         if self.tkind[ty] != STRUCT or not self.conforms(ty, t, bounds):
             return self.conforms(ty, t, bounds)
         ref sd = self.structs[self.tid[ty]]
@@ -3128,11 +3223,57 @@ struct Program(Movable):
             for m in self.structs[self.tid[ty]].own:
                 if self.mw_holds(m, ty):
                     out.append(m)
+        var cond = self.tkind[ty] == COND
         for t in range(len(self.traits)):
             if self.conforms(ty, t, bounds):
                 for m in self.traits[t].methods:
-                    if not self.methods[m].is_static:
+                    # (on a conditional type, none whose signature has an
+                    # associated type, whose binding the arms decide)
+                    if not self.methods[m].is_static and not (
+                        cond and self.sig_any_assoc(m)
+                    ):
                         out.append(m)
+        return out^
+
+    def sig_any_assoc(self, m: Int) -> Bool:
+        if self.has_any_assoc(self.methods[m].ret):
+            return True
+        for p in self.methods[m].params:
+            if self.has_any_assoc(p):
+                return True
+        return False
+
+    def cond_types(mut self, ctx: Ctx) -> List[Int]:
+        """Conditional types to use undecided, as receivers and type
+        arguments, through traits both arms conform to: those of ctx's
+        usable variables, and the results of calls of functions with a
+        conditional result type on the value arguments here; none in a
+        constant ternary's branch (assume_dead)."""
+        var out = List[Int]()
+        if self.assume_dead(ctx):
+            return out^
+        for v in range(len(ctx.types)):
+            var t = ctx.types[v]
+            if (
+                ctx.live[v]
+                and not ctx.excl[v]
+                and self.tkind[t] == COND
+                and not has(out, t)
+            ):
+                out.append(t)
+        for f in range(len(self.fns)):
+            var ret = self.fns[f].ret
+            if (
+                self.tkind[ret] != COND
+                or self.fns[f].rank >= ctx.rank
+                or not self.raise_ok(ctx, self.fns[f].raise_ty)
+            ):
+                continue
+            var vi = self.vw_fn_index(f)
+            for c in self.targ_choices(ctx, f, vi):
+                var t = self.subst_one(ret, vi, c)
+                if self.tkind[t] == COND and not has(out, t):
+                    out.append(t)
         return out^
 
     def method_args(
@@ -3264,7 +3405,7 @@ struct Program(Movable):
                 return []
         return assign^
 
-    def own_choices(self, m: Int, i: Int, ctx: Ctx) -> List[Int]:
+    def own_choices(mut self, m: Int, i: Int, ctx: Ctx) -> List[Int]:
         """What generic method m's own parameter i can be where nothing
         fixes it: a conforming type, or V's arguments in the pool that meet
         its `where` on k."""
@@ -3305,6 +3446,16 @@ struct Program(Movable):
             if self.tkind[o] != PARAM:
                 return pat == ty
             self.pend_p.append(self.tid[o])
+            self.pend_t.append(pat)
+            self.pend_ty.append(ty)
+            return True
+        if kind == COND:
+            # (a conditional result type: the value parameter that
+            # selects ty, checked once one is drawn, call_assignment)
+            var x = self.conds[self.tid[pat]].x
+            if self.tkind[x] != PARAM:
+                return pat == ty
+            self.pend_p.append(self.tid[x])
             self.pend_t.append(pat)
             self.pend_ty.append(ty)
             return True
@@ -3677,6 +3828,7 @@ struct Program(Movable):
         return (
             self.mutant == MU_COND_ARM
             or self.mutant == MU_COND_USE
+            or self.mutant == MU_COND_METH
             or self.near == NR_COND
         )
 
@@ -3713,7 +3865,17 @@ struct Program(Movable):
         if not self.type_ok(a, Self.keys_of(vwhere, vi)):
             a = self.intern(STRUCT, s, self.intern(PARAM, vi, -1))
         var pool = self.type_pool([], n_structs)
+        # (3/4 of the time one sharing a trait with V, so that a value of
+        # the type is usable through it undecided)
+        var sharing = List[Int]()
+        for t in pool:
+            for x in range(len(self.traits)):
+                if self.conforms(t, x, []) and self.conforms(a, x, []):
+                    sharing.append(t)
+                    break
         var b = pool[pick(data, len(pool))]
+        if len(sharing) > 0 and data.draw(integers(0, 3)) > 0:
+            b = sharing[pick(data, len(sharing))]
         return self.cond(
             self.intern(PARAM, vi, -1), pr.c, pr.ge, pr.k, a, b, pr.form
         )
@@ -3919,6 +4081,16 @@ struct Program(Movable):
                     and (not generic or self.make_ok(t, bound))
                 ):
                     traits.append(t)
+            # (half the valued ones with none get one, so that values of
+            # conditional types over them have something to be used
+            # through)
+            if valued and len(traits) == 0 and data.draw(booleans()):
+                var fit_traits = List[Int]()
+                for t in range(n_traits):
+                    if self.traits[t].cap <= cap:
+                        fit_traits.append(t)
+                if len(fit_traits) > 0:
+                    traits.append(fit_traits[pick(data, len(fit_traits))])
             # a conditional conformance for a third of the generic structs
             # (2/3 for the where kinds), to a trait not implied otherwise
             var cond = -1
@@ -4478,13 +4650,22 @@ struct Program(Movable):
                     j -= 1
                 if j < len(params) - 1 and data.draw(integers(0, 2)) == 0:
                     kwonly = j + 1
+            var ret = self.draw_sig_type(data, pool, own_ty)
+            # half of them (3/4 for cond_ret) return a value of a
+            # conditional type
+            if vi >= 0 and data.draw(integers(0, 3)) < (
+                3 if self.mutant == MU_COND_RET else 2
+            ):
+                ret = self.draw_cond(
+                    data, vs, vi, f, vwhere, asserts, n_structs
+                )
             self.fns.append(
                 FnDecl(
                     String("g", f),
                     bounds^,
                     params^,
                     convs^,
-                    self.draw_sig_type(data, pool, own_ty),
+                    ret,
                     rank,
                     -1,
                     wheres^,
@@ -4686,15 +4867,18 @@ struct Program(Movable):
                 )
             )
 
-    def int_method(self, m: Int) -> Bool:
+    def int_method(self, m: Int, is_mut: Bool = False) -> Bool:
         """Whether trait method m can combine a pack's elements: called on
-        a read receiver, with parameters of concrete types (not `mut`),
-        returning Int, raising nothing."""
+        a read receiver (or a `mut` one, for a `mut` pack), with parameters
+        of concrete types (not `mut`), returning Int, raising nothing."""
         ref md = self.methods[m]
         if (
             md.trait_id < 0
             or md.is_static
-            or md.self_conv != CONV_READ
+            or not (
+                md.self_conv == CONV_READ
+                or (is_mut and md.self_conv == CONV_MUT)
+            )
             or md.ret != self.int_ty
             or md.raise_ty != -1
             or self.is_generic_method(m)
@@ -4710,8 +4894,16 @@ struct Program(Movable):
         one to call, one forwarding its pack to it, with a bound refining
         that one's; else one combining an Int method of its bound."""
         var n_traits = len(self.traits)
-        if len(self.packs) > 0 and data.draw(booleans()):
-            var callee = pick(data, len(self.packs))
+        # (a third of them `mut`, 3/4 for the pack_mut kinds)
+        var mut_kind = self.mutant == MU_PACK_MUT or self.near == NR_PACK_MUT
+        var is_mut = data.draw(integers(0, 3)) < (3 if mut_kind else 1)
+        # (a read one can't forward to a `mut` one)
+        var callees = List[Int]()
+        for j in range(len(self.packs)):
+            if is_mut or not self.packs[j].is_mut:
+                callees.append(j)
+        if len(callees) > 0 and data.draw(booleans()):
+            var callee = callees[pick(data, len(callees))]
             var cb = self.packs[callee].bound
             var rank = self.packs[callee].rank + 1
             if rank > MAX_RANK:
@@ -4728,6 +4920,8 @@ struct Program(Movable):
             var items = List[Int]()
             var item_tys = List[Int]()
             var n = data.draw(integers(1, 3))
+            if self.packs[callee].is_mut:
+                n = 1  # (`*args` once, below)
             var forwards = False
             for i in range(n):
                 if (
@@ -4742,33 +4936,44 @@ struct Program(Movable):
                     items.append(-2)  # (drawn with the bodies)
                     item_tys.append(fit[pick(data, len(fit))])
             self.packs.append(
-                PackDecl(bound, -1, [], callee, items^, item_tys^, rank)
+                PackDecl(
+                    bound, -1, [], callee, items^, item_tys^, rank, is_mut
+                )
             )
             return
         var cands = List[Int]()
         for t in range(n_traits):
             for x in self.closure([t]):
                 for m in self.traits[x].methods:
-                    if self.int_method(m) and self.methods[m].rank < MAX_RANK:
+                    if (
+                        self.int_method(m, is_mut)
+                        and self.methods[m].rank < MAX_RANK
+                    ):
                         cands.append(t * 1024 + m)
         if len(cands) == 0:
             # (counting the elements, `t * 7 + 1` each)
             var bound = pick(data, n_traits)
             var rank = data.draw(integers(1, MAX_RANK))
-            self.packs.append(PackDecl(bound, -1, [], -1, [], [], rank))
+            self.packs.append(
+                PackDecl(bound, -1, [], -1, [], [], rank, is_mut)
+            )
             return
         var c = cands[pick(data, len(cands))]
         var m = c % 1024
         var rank = data.draw(integers(self.methods[m].rank + 1, MAX_RANK))
-        self.packs.append(PackDecl(c // 1024, m, [], -1, [], [], rank))
+        self.packs.append(
+            PackDecl(c // 1024, m, [], -1, [], [], rank, is_mut)
+        )
 
     def pack_eval(
-        mut self, j: Int, vals: List[Int], tys: List[Int]
+        mut self, j: Int, mut vals: List[Int], tys: List[Int]
     ) raises -> Int:
         """The result of pack function j on these values (of these types,
-        resolved)."""
+        resolved); for a `mut` pack, vals become what it left in them."""
         self.stats[STAT_PACK] += 1
         var pd = self.packs[j].copy()
+        if pd.is_mut:
+            self.stats[STAT_MUT_PACK] += 1
         if pd.callee < 0:
             var t = 0
             for i in range(len(vals)):
@@ -4780,8 +4985,12 @@ struct Program(Movable):
                     var empty = List[Int]()
                     frame.append(self.eval(x, empty, []))
                 var r = self.call_method(pd.method, tys[i], frame)
+                vals[i] = frame[0]  # (a `mut self` method's receiver)
                 t = t * 7 + self.vint[r]
             return self.new_int(t)
+        if self.packs[pd.callee].is_mut:
+            # (`*args` alone)
+            return self.pack_eval(pd.callee, vals, tys)
         var vs = List[Int]()
         var ts = List[Int]()
         for i in range(len(pd.items)):
@@ -4991,6 +5200,9 @@ struct Program(Movable):
         ref x = self.exprs[e]
         if (x.kind == E_VAR or x.kind == E_MOVE) and x.a == v:
             return True
+        for t in x.tys:
+            if t == -(1000 + v):  # (a union_wrap decoy)
+                return True
         for k in x.kids:
             if self.uses_var(k, v):
                 return True
@@ -6089,7 +6301,19 @@ struct Program(Movable):
         ctx.new_statement()
         var r: Int
         var use = self.cond_use_var(data, ctx, ret, CONV_VAR)
-        if use >= 0:
+        var undecided = not root and self.tkind[self.refine(ret)] == COND
+        if (
+            use < 0
+            and undecided
+            and self.keep_dead < 0
+            and (self.wants(MU_COND_RET) or data.draw(integers(0, 3)) > 0)
+        ):
+            # (a conditional result type the body doesn't decide: mostly
+            # a `comptime if` returning each arm, else perhaps a value of
+            # that type)
+            stmts.append(self.cond_ret_end(data, ctx, self.refine(ret)))
+            r = -1
+        elif use >= 0:
             # (MU_COND_USE: returned as the result's type, an arm's)
             r = self.spell(data, ctx, use, -1)
             if self.cap_of(ctx.types[use], ctx.bounds) == CAP_C:
@@ -6098,9 +6322,23 @@ struct Program(Movable):
             r = self.mark(r)
         elif root:
             r = self.gen(data, ctx, ret, size, P_OWNED, True, True)
+        elif undecided and self.keep_dead < 0:
+            # (a value of the conditional type: a variable of it, or a
+            # call; else the `comptime if`)
+            var saved = ctx.copy()
+            var state = self.mutation_state()
+            try:
+                r = self.gen_ret(data, ctx, ret, size)
+            except err:
+                if String(err) != "STUCK":
+                    raise err^
+                ctx = saved^
+                self.restore_mutation(state)
+                stmts.append(self.cond_ret_end(data, ctx, self.refine(ret)))
+                r = -1
         else:
             r = self.gen_ret(data, ctx, ret, size)
-        if self.keep_dead >= 0:
+        if self.keep_dead >= 0 and r >= 0:
             # a mut_uninit mutant: Mojo reports the `mut` argument left
             # uninitialized at the return
             self.exprs[r].text = String(MARK, self.exprs[r].text)
@@ -6120,6 +6358,73 @@ struct Program(Movable):
             Body(stmts^, r, ctx.self_print, self.died, ctx.param_names.copy())
         )
         return len(self.bodies) - 1
+
+    def cond_ret_end(
+        mut self, mut data: ConjectureData, mut ctx: Ctx, ty: Int
+    ) raises -> Int:
+        """The end of a body whose result type ty is a conditional type it
+        doesn't decide: `comptime if <prop>:` (in any form) with each
+        branch returning its arm (cond_ret: one returning the other arm's,
+        marked), drawn as cif_statement's branches."""
+        var d = self.conds[self.tid[ty]].copy()
+        var vi = self.tid[d.x]
+        var key = Self.prop_key(vi, d.c, d.ge, d.k)
+        var pr = Prop(d.c, d.ge, d.k, data.draw(integers(0, 3)))
+        var bad = -1
+        # (not with a Variant arm: Variant converts any type implicitly,
+        # checked only when instantiated)
+        if (
+            self.wants(MU_COND_RET)
+            and d.a != d.b
+            and self.tkind[d.a] != VARIANT
+            and self.tkind[d.b] != VARIANT
+            and self.conv_fn(d.b, d.a) < 0
+            and self.conv_fn(d.a, d.b) < 0
+            and self.chance(data, MU_COND_RET)
+        ):
+            bad = pick(data, 2)
+        var n = len(ctx.names)
+        var kinds = ctx.kinds.copy()
+        var freeze = ctx.freeze_base
+        for v in range(n):
+            ctx.kinds[v] = V_READ
+        ctx.freeze_base = n
+        ctx.const_if += 1
+        ctx.depth += 1
+        var saved_ret = ctx.ret
+        var branches = List[List[Int]]()
+        for i in range(2):
+            if i == 0:
+                self.vfacts_assert.append(key)
+            else:
+                self.vnot.append(key)
+            var undo = self.refine_ctx(ctx)
+            var arm = d.a if i == 0 else d.b
+            if i == bad:
+                arm = d.b if i == 0 else d.a
+            ctx.ret = arm
+            var block = self.gen_block(data, ctx, 2, False)
+            block += self.returning_end(data, ctx)
+            if i == bad:
+                var last = block[len(block) - 1]
+                self.stmts[last].e = self.mark(self.stmts[last].e)
+            branches.append(block^)
+            self.unrefine_ctx(ctx, undo)
+            if i == 0:
+                _ = self.vfacts_assert.pop()
+            else:
+                _ = self.vnot.pop()
+            ctx.truncate(n)
+        ctx.ret = saved_ret
+        ctx.depth -= 1
+        ctx.const_if -= 1
+        for v in range(n):
+            ctx.kinds[v] = kinds[v]
+        ctx.freeze_base = freeze
+        var text = self.prop_text(pr, vi, ctx.param_names)
+        return self.add_stmt(
+            Stmt(S_CIF, -1, -1, -1, key, branches[0].copy(), branches[1].copy(), text)
+        )
 
     def gen_ret(
         mut self, mut data: ConjectureData, mut ctx: Ctx, ty: Int, size: Int
@@ -7995,6 +8300,10 @@ struct Program(Movable):
         var b = dtext if first else self.exprs[e].text
         self.exprs[e].text = String("u", j, "(", a, ", ", b, ", ", lit(c), ")")
         self.exprs[e].tys.append(-7)  # (for STAT_UNION)
+        if d >= 0:
+            # (the decoy's variable, for uses_var: an `if`'s plan must not
+            # move it before the condition)
+            self.exprs[e].tys.append(-(1000 + d // 64))
         if bad >= 0:
             return self.mark(e)
         if near:
@@ -9143,10 +9452,29 @@ struct Program(Movable):
         var k_trait = List[Int]()
         var call_fn = List[Int]()
         if size > 0:
-            for i in range(len(ctx.pool)):
-                var r = ctx.pool[i]
+            var recvs = ctx.pool.copy()
+            recvs += self.cond_types(ctx)
+            for i in range(len(recvs)):
+                var r = recvs[i]
                 var rk = self.tkind[r]
                 if rk == INT:
+                    continue
+                if rk == COND:
+                    # (through traits both arms conform to; cond_meth: a
+                    # method only one arm has)
+                    for m in self.methods_on(r, ctx.bounds):
+                        if (
+                            self.methods[m].rank < ctx.rank
+                            and self.raise_ok(ctx, self.method_raise(m, r))
+                            and self.method_fit(m, r, ty, ctx) > -2
+                            and self.callable_here(ctx, m, r, stmt_root)
+                        ):
+                            meth_recv.append(r)
+                            meth_id.append(m)
+                    if self.wants(MU_COND_METH) and not self.in_branch(ctx):
+                        for m in self.cond_meth_cands(r, ty, ctx):
+                            meth_recv.append(r)
+                            meth_id.append(m)
                     continue
                 if pos == P_READ or cap >= CAP_C:
                     var fs = self.fields_of(r)
@@ -9224,6 +9552,12 @@ struct Program(Movable):
             for pd in self.packs:
                 if pd.rank < ctx.rank:
                     rules += [R_PACK, R_PACK]
+                    # (more of them at a statement's root, for the
+                    # pack_mut kinds: where `mut` ones go)
+                    if stmt_root and (
+                        self.mutant == MU_PACK_MUT or self.near == NR_PACK_MUT
+                    ):
+                        rules += [R_PACK, R_PACK, R_PACK, R_PACK]
                     break
         if kind == STRUCT or kind == RES:
             rules.append(R_NEW)
@@ -9242,10 +9576,31 @@ struct Program(Movable):
                 rules.append(R_FIELD)
             if len(meth_recv) > 0:
                 rules += [R_METHOD, R_METHOD, R_METHOD, R_METHOD]
+                # (a receiver of a conditional type is rarer: when one
+                # fits, mostly it)
+                var cr = List[Int]()
+                var cm = List[Int]()
+                for i in range(len(meth_recv)):
+                    if self.tkind[meth_recv[i]] == COND:
+                        cr.append(meth_recv[i])
+                        cm.append(meth_id[i])
+                if len(cr) > 0 and data.draw(integers(0, 3)) > 0:
+                    rules += [R_METHOD, R_METHOD, R_METHOD, R_METHOD]
+                    meth_recv = cr^
+                    meth_id = cm^
             if len(k_recv) > 0:
                 rules += [R_K, R_K]
             if len(call_fn) > 0:
                 rules += [R_CALL, R_CALL, R_CALL]
+                # (functions with a conditional result type fit few
+                # positions: when one does, it's mostly the one called)
+                var cr = List[Int]()
+                for f in call_fn:
+                    if self.tkind[self.fns[f].ret] == COND:
+                        cr.append(f)
+                if len(cr) > 0 and data.draw(integers(0, 3)) > 0:
+                    rules += [R_CALL, R_CALL, R_CALL, R_CALL, R_CALL, R_CALL]
+                    call_fn = cr^
                 # (in a `try` body, raising calls are the point)
                 if ctx.catching > 0:
                     var raising = List[Int]()
@@ -9309,6 +9664,7 @@ struct Program(Movable):
             var saved = ctx.copy()
             var state = self.mutation_state()
             try:
+                self.pack_root = stmt_root
                 return self.apply_rule(
                     data, ctx, rule, ty, size, pos, c, discard
                 )
@@ -11184,6 +11540,31 @@ struct Program(Movable):
             var i = pick(data, len(c.meth_recv))
             var r = c.meth_recv[i]
             var m = c.meth_id[i]
+            if self.tkind[r] == COND and not has(
+                self.methods_on(r, ctx.bounds), m
+            ):
+                # MU_COND_METH: a method of one arm only
+                if not self.chance(data, MU_COND_METH):
+                    raise Error("STUCK")
+                var arm = self.cond_meth_arm(r, m, ctx)
+                var kids: List[Int] = [self.gen(data, ctx, r, sub, P_READ)]
+                kids += self.gen_args(
+                    data,
+                    ctx,
+                    self.method_params(m, arm),
+                    self.methods[m].convs.copy(),
+                    half,
+                    False,
+                )
+                var text = String(
+                    self.exprs[kids[0]].text,
+                    ".",
+                    self.methods[m].name,
+                    "(",
+                    self.args_text(kids, 1),
+                    ")",
+                )
+                return self.mark(self.add(E_METHOD, m, ty, kids^, [], text^))
             var name = self.methods[m].name
             var wrong = False
             var mr = self.method_raise(m, r)
@@ -11377,11 +11758,18 @@ struct Program(Movable):
         if rule == R_PACK:
             # a pack function on zero to three values conforming to its
             # bound (pack_bound: one that doesn't)
+            var root = self.pack_root
             var js = List[Int]()
             for j in range(len(self.packs)):
-                if self.packs[j].rank < ctx.rank:
+                if self.packs[j].rank < ctx.rank and (
+                    root or not self.packs[j].is_mut
+                ):
                     js.append(j)
+            if len(js) == 0:
+                raise Error("STUCK")
             var j = js[pick(data, len(js))]
+            if self.packs[j].is_mut:
+                return self.mut_pack_call(data, ctx, j, ty, half)
             var bound = self.packs[j].bound
             var fit = List[Int]()
             var unfit = List[Int]()
@@ -11762,6 +12150,90 @@ struct Program(Movable):
             bad_i >= 0 or vbad or no_infer or cond_bad or use_j >= 0 or kw_bad
         ) else e
 
+    def mut_pack_call(
+        mut self,
+        mut data: ConjectureData,
+        mut ctx: Ctx,
+        j: Int,
+        ty: Int,
+        size: Int,
+    ) raises -> Int:
+        """A call of `mut` pack function j: zero to three mutable places of
+        types conforming to its bound, taken as `mut` arguments are (so
+        mut_read and alias reach them); pack_mut: an rvalue, or one place
+        twice; NR_PACK_MUT: two disjoint fields of one variable."""
+        var bound = self.packs[j].bound
+        var fit = List[Int]()
+        for t in ctx.pool:
+            if self.conforms(t, bound, ctx.bounds):
+                fit.append(t)
+        # (no mutant that changes an argument's type: any conforming one
+        # is fine)
+        var mutant = self.mutant
+        if mutant == MU_VALUE or mutant == MU_TYPE:
+            self.mutant = -1
+        var kids = List[Int]()
+        try:
+            # NR_PACK_MUT: two disjoint fields of a variable first
+            if self.wants_near(NR_PACK_MUT):
+                var pairs = List[Int]()
+                for v in range(len(ctx.names)):
+                    var fs = self.fields_of(ctx.types[v])
+                    for f in range(len(fs)):
+                        if not has(fit, fs[f]):
+                            continue
+                        for g in range(len(fs)):
+                            if g != f and has(fit, fs[g]):
+                                var pl = self.mut_places(ctx, fs[f])
+                                var ql = self.mut_places(ctx, fs[g])
+                                if has(pl, v * 64 + f + 1) and has(
+                                    ql, v * 64 + g + 1
+                                ):
+                                    pairs.append((v * 64 + f) * 64 + g)
+                if len(pairs) > 0 and self.near_chance(data, NR_PACK_MUT):
+                    var x = pairs[pick(data, len(pairs))]
+                    var v = x // 4096
+                    for f in [(x // 64) % 64, x % 64]:
+                        ctx.touched[v] = True
+                        ctx.taken.append(v * 64 + f + 1)
+                        kids.append(self.spell(data, ctx, v, f, True))
+                    ctx.excl[v] = True
+                    kids[0] = self.mark_near(kids[0])
+            for _ in range(data.draw(integers(0, 3))):
+                var ok = List[Int]()
+                for t in fit:
+                    if len(self.mut_places(ctx, t)) > 0:
+                        ok.append(t)
+                if len(ok) == 0:
+                    break
+                var t = ok[pick(data, len(ok))]
+                kids.append(self.take_place(data, ctx, t))
+        except err:
+            self.mutant = mutant
+            raise err^
+        self.mutant = mutant
+        if self.wants(MU_PACK_MUT) and not self.in_branch(ctx):
+            if (
+                len(kids) > 0
+                and data.draw(booleans())
+                and self.chance(data, MU_PACK_MUT)
+            ):
+                # one place twice
+                var k = kids[pick(data, len(kids))]
+                var text = self.exprs[k].text.copy()
+                var dup = self.add(E_LIT, 0, self.exprs[k].ty, [], [], text^)
+                kids.insert(pick(data, len(kids) + 1), self.mark(dup))
+            elif len(fit) > 0 and self.chance(data, MU_PACK_MUT):
+                # an rvalue: a new value, or a copy
+                var t = fit[pick(data, len(fit))]
+                var e = self.gen_typed(data, ctx, t, size, P_OWNED)
+                var k = self.exprs[e].kind
+                if k != E_NEW and k != E_COPY:
+                    raise Error("STUCK")
+                kids.insert(pick(data, len(kids) + 1), self.mark(e))
+        var text = String("pk", j, "(", self.args_text(kids, 0), ")")
+        return self.add(E_PACK, j, ty, kids^, [], text^)
+
     def call_order(
         self,
         mut data: ConjectureData,
@@ -11897,9 +12369,12 @@ struct Program(Movable):
         var t = cands[pick(data, len(cands))]
         return String(self.structs[s].name, "[", self.cty(t, ctx), "]")
 
-    def conforming(self, ctx: Ctx, t: Int) -> List[Int]:
+    def conforming(mut self, ctx: Ctx, t: Int) -> List[Int]:
         var out = List[Int]()
         for r in ctx.pool:
+            if self.conforms(r, t, ctx.bounds):
+                out.append(r)
+        for r in self.cond_types(ctx):
             if self.conforms(r, t, ctx.bounds):
                 out.append(r)
         return out^
@@ -11919,7 +12394,12 @@ struct Program(Movable):
         if not self.unify(self.fns[f].ret, ty, assign):
             return []
         # `-> T.E0`: a T whose E0 is the type wanted (the first one; T is
-        # inferred from the arguments)
+        # inferred from the arguments); a conditional result type: a value
+        # selecting the arm wanted, or giving the same conditional type
+        # (not one the caller refines to the arm wanted, unless
+        # DECL_FUZZ_NO_COND_VAR_WORKAROUND=1: a field read of that
+        # temporary is never destroyed, as in modular/modular#7830)
+        var refine_ok = getenv("DECL_FUZZ_NO_COND_VAR_WORKAROUND") != ""
         for j in range(len(self.pend_p)):
             var p = self.pend_p[j]
             var pat = self.pend_t[j]
@@ -11929,7 +12409,8 @@ struct Program(Movable):
                     return []
                 continue
             for c in self.targ_choices(ctx, f, p):
-                if self.subst_one(pat, p, c) == want:
+                var got = self.subst_one(pat, p, c)
+                if got == want or (refine_ok and self.refine(got) == want):
                     assign[p] = c
                     break
             if assign[p] < 0:
@@ -12092,6 +12573,8 @@ struct Program(Movable):
                 self.stats[STAT_OVERLOAD] += 1
             return self.new_value(self.tid[ty], 0, vals^)
         if kind == E_METHOD:
+            if self.tkind[self.exprs[kids[0]].ty] == COND:
+                self.stats[STAT_COND_TRAIT] += 1
             if self.tkind[self.exprs[kids[0]].ty] == ASSOC:
                 self.stats[STAT_ASSOC] += 1
                 if self.is_nested(self.exprs[kids[0]].ty):
@@ -12132,10 +12615,19 @@ struct Program(Movable):
         if kind == E_PACK:
             var vals = List[Int]()
             var tys = List[Int]()
+            var is_mut = self.packs[a].is_mut
             for k in kids:
-                vals.append(self.eval(k, frame, targs))
+                if is_mut:
+                    self.count_refs(k)
+                    vals.append(self.read_place(k, frame))
+                else:
+                    vals.append(self.eval(k, frame, targs))
                 tys.append(self.subst(self.exprs[k].ty, targs))
-            return self.pack_eval(a, vals, tys)
+            var r = self.pack_eval(a, vals, tys)
+            if is_mut:
+                for i in range(len(kids)):
+                    self.write_place(kids[i], vals[i], frame)
+            return r
         # E_CALL
         if len(self.fns[a].bounds) == 0 and len(self.overloads(a)) > 1:
             self.stats[STAT_OVERLOAD] += 1
@@ -12175,7 +12667,7 @@ struct Program(Movable):
                 self.stats[STAT_UNION] += 1
             elif t == -8:
                 self.stats[STAT_MUT_ACC] += 1
-            else:
+            elif t > -1000:  # (not a decoy's variable)
                 self.stats[STAT_REF] += 1
 
     def eval_arg(
@@ -12328,6 +12820,8 @@ struct Program(Movable):
                 if self.tkind[p] == COND:
                     self.stats[STAT_COND] += 1
                     break
+            if self.tkind[self.fns[f].ret] == COND:
+                self.stats[STAT_COND_RET] += 1
         var result: Int
         try:
             if f >= 0:
@@ -12362,6 +12856,8 @@ struct Program(Movable):
         for s in self.bodies[b].stmts.copy():
             if self.exec(s, frame, targs) == SIG_RETURN:
                 return self.ret_value
+        if self.bodies[b].ret < 0:
+            raise Error("evaluator: a body ended without returning")
         return self.eval(self.bodies[b].ret, frame, targs)
 
     def exec_block(
@@ -13094,7 +13590,9 @@ struct Program(Movable):
             s += self.stmt_text(st, indent)
         if body.died:
             s += String(indent, "_died()\n")
-        if self.init_text:
+        if body.ret < 0:
+            pass  # (it ends with a `comptime if` returning in each branch)
+        elif self.init_text:
             s += String(indent, "self = ", self.exprs[body.ret].text, "\n")
         else:
             s += String(indent, "return ", self.exprs[body.ret].text, "\n")
@@ -13551,7 +14049,11 @@ struct Program(Movable):
         for j in range(len(self.packs)):
             ref pd = self.packs[j]
             s += String(
-                "def pk", j, "[*Ts: Tr", pd.bound, "](*args: *Ts) -> Int:\n"
+                "def pk",
+                j,
+                "[*Ts: Tr",
+                pd.bound,
+                "](mut *args: *Ts) -> Int:\n" if pd.is_mut else "](*args: *Ts) -> Int:\n",
             )
             if pd.callee < 0:
                 s += "    var t = 0\n"

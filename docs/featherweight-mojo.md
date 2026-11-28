@@ -3373,6 +3373,93 @@ gives up early). The rounds before (seeds 9511-9538) found the two
 bugs above and a generator bug: a `try` around a draw in `opt_type`
 caught proptest's stop, which then drew from a frozen test case.
 
+## More conditional types and packs: results, traits, `mut` packs
+
+Probes on 2026112805, with `V[n]` and `W` both conforming to a trait Tr
+(`get`, `bump(mut self, d)`, a generic `two[U: Tr0](self, u: U)`, a
+`comptime K`):
+- **A conditional result type**, `def mk[n: Int](a: Int) -> (V[n] if n
+  > 2 else W)`, needs each arm returned under a `comptime if` on the
+  proposition (`comptime if n > 2: return V[n](a)` / `else: return
+  W(a)`); `return V[n](a)` alone is "cannot implicitly convert 'V[n]'
+  value to 'V[n] if (n > Int(2)) else W'". A caller with a value gets
+  the arm (`mk[3](4).x`, `var t: V[5] = mk[5](2)`), also with n
+  inferred, and through shifted conditions (`mk(V[m - 1](0), 5)` for a
+  result `(V[m] if m >= 3 else W)`, the canonical forms again). A
+  generic caller gets the conditional type: it returns it as is (`->
+  (V[m] if m > 2 else W)` returning `mk[m](5)`), passes it to a
+  parameter of that type, and refines it like any value (`comptime if m
+  > 2: return mk[m](1).x`, or with `where m > 2`); elsewhere `q.x` is
+  "value has no attribute".
+- **Undecided values through a trait**: `p.get()`, `p.bump(3)` on a `mut`
+  parameter, `p.two(q)`, `id(p)` for `id[T: Tr0]` (T inferred, or
+  written `id[(V[n] if n > 2 else W)](p)`), `pair(p, q)` with both of
+  type T, and `type_of(p).K` all work, dispatching to the arm the
+  instantiation picks.
+- **`mut` packs**: `def pm[*Ts: Tr](mut *args: *Ts)` may call `mut self`
+  methods on `args[i]` and forward `pm(*args)`; calls take mutable
+  places, two disjoint fields of one variable too (`pm(s.f0, s.f1)`);
+  `pm(a, a)` and `pk(*args, *args)` into a `mut` pack are "aliasing
+  values passed mutably to 'args' argument and passed mutably to 'args'
+  argument", and `pm(A(1))` is "value passed to mutable argument 'args'
+  must be mutable".
+
+In FM:
+- **Conditional results:** half of the functions with a value parameter
+  (3/4 for cond_ret) return a conditional type, drawn as a parameter's
+  is. Its body, unless it decides the proposition (a `where` or an
+  assert), ends with a `comptime if` on it, in any of the four forms,
+  whose branches are drawn like `comptime if`'s (outer variables
+  read-only) and end returning their arm; a quarter of the time it
+  first tries a value of the conditional type (a parameter of it, a
+  call), falling back to the `comptime if`. The body then has no final
+  `return`. A call's assignment solves for the value parameter as for
+  `-> T.E0`: `unify` defers the conditional type, and a value argument
+  is drawn whose result is the type wanted, an arm or (in a generic
+  caller) the same conditional type. Calls of such functions are rare,
+  so where one fits it's mostly the one called.
+- **Through traits:** a conditional type conforms to what both arms
+  conform to, so its values are receivers of those traits' methods
+  (not ones whose signature has an associated type, whose binding the
+  arms decide) and arguments for type parameters, as are the
+  conditional results of calls in a generic caller. B shares a trait
+  with V 3/4 of the time, and a valued struct with no trait gets one
+  half the time.
+- **`mut` packs:** a third of the pack functions (3/4 for the pack_mut
+  kinds) are `mut *args`; a combining one may use a `mut self` Int
+  method, a forwarding one passes `*args` once to another `mut` one (or
+  anything to a read one; a read one never forwards to a `mut` one).
+  Calls go at a statement's root and take places as `mut` arguments do
+  (`take_place`), so the mut_read and alias mutants reach them; the
+  evaluator writes the elements back.
+
+| Kind | What | Mojo's error |
+|---|---|---|
+| cond_ret | a branch of the result's `comptime if` returning the other arm | cannot implicitly convert |
+| cond_meth | on an undecided value, a method only one arm has | value has no attribute |
+| pack_mut | a `mut` pack call given an rvalue (a new value, a copy) or one place twice | must be mutable; aliasing values passed mutably |
+| near pack_mut | a `mut` pack call given two disjoint fields of one variable | (accepted) |
+
+cond_ret first returned a V where the other arm was a `Variant`, and Mojo
+accepted it: Variant's constructor takes any type, checked only when
+instantiated (as found with overloading). It isn't drawn there now.
+
+**Found: a refined field read of a conditional temporary isn't
+destroyed**, as in [#7830](https://github.com/modular/modular/issues/7830)
+(closed on 11-28 as completed, but 2026112805 still has it). With `def
+mk[n: Int](a: Int) -> (R if n > 2 else W)`, R printing in its
+destructor, `comptime if m > 2: return mk[m](1).x` (or `where m > 2`, or
+`var t = mk[m](7).x`) never destroys the R; `takeR(mk[m](1))`,
+`mk[m](1).get()` (refined or not) and a concrete caller's `mk[3](4).x`
+do. The workaround: a generic caller only takes a conditional result
+as the conditional type, never refined to an arm
+(DECL_FUZZ_NO_COND_VAR_WORKAROUND=1, #7830's switch, lifts it). To
+recheck when the fix reaches a nightly.
+
+COVERAGE
+
+**Validation** VALIDATION
+
 ## Beyond the paths
 
 Mojo features FM leaves out for now:
@@ -3394,12 +3481,11 @@ Mojo features FM leaves out for now:
 - **More of `Variant`:** `unwrap` and `replace` (consuming and swapping
   the payload), Variants as fields and type arguments, equality, and
   `isa` in conditions of ternaries.
-- **More conditional types and packs:** conditional result types
-  (`-> V[n] if n > 2 else W`, whose body must return each arm under a
-  `comptime if`), fields and aliases of conditional types, unrefined
-  values used through a trait both arms conform to (`id(p).get()`),
-  conditions on Bool parameters, and `mut` packs (`bump(*args, *args)`,
-  "aliasing values passed mutably").
+- **More conditional types and packs:** conditions on Bool parameters
+  (`p: V[1] if b else W`, refined by `comptime if b:`), fields and
+  aliases of conditional types, conditional results bound to locals and
+  refined (once #7830's fix lands), `mut` packs forwarded with other
+  arguments, and packs of `mut` parameters' values used through a trait.
 - **More patterns:** list patterns (FM has no lists), `while case`
   (a subject that changes per iteration), `__enum` types of the
   program's own, Optional variables and results, `as`, initializer-list
