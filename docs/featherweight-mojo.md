@@ -2959,6 +2959,67 @@ kwarg near misses (seeds 8701-8711). The rounds before (about 5,000
 programs, seeds 8101-8606) found the bugs and generator bugs above; the
 constraints alone found nothing (1,500 programs, seeds 8101-8110).
 
+## `Variant` and `isa`
+
+`std.utils.Variant[*Ts]` is FJ's downcast in Mojo: a value of one of
+several types, tested with `isa[T]()` and read with `v[T]`. Probes on
+2026112705:
+- `Variant[A, B](A(1))`, `v.isa[A]()`, `v[A]` (a reference: `v[A].a`,
+  passing it, `v[A].copy()`), `v.set[B](B(5))` (on a `mut` parameter
+  too), `v^.unwrap[B]()` and `v.replace[A, B](A(3))` work, with valued
+  and generic alternatives (`Variant[V[3], B[A]]`), through a `ref`, in
+  a ternary, in a generic function's parameter (`Variant[A, T]`). A
+  Variant is ImplicitlyCopyable (or Copyable) when all its alternatives
+  are; copies, `set` and destruction run the payload's copy constructor
+  and destructor as they should.
+- `v[B]` when v holds an A aborts at run time ("get: wrong variant
+  type").
+- A type that isn't an alternative (`Variant[A, B](C(1))`, `v.isa[C]()`,
+  `v[C]`) is an error only when the function is instantiated: "function
+  instantiation failed", at the enclosing function's `def` (the call is a
+  note), and nothing in a function that's never called. The constructor
+  is `@implicit` over any `T: Movable` and checks T then
+  (`Self._check[T]()`), so any value converts to any Variant type until
+  then: `Variant[S0, B1[S0]](...)` returned as a `Variant[B1[S0], S0]`
+  compiles in an uncalled method, and fails at its `def` in a called
+  one.
+
+In FM, half the programs (all for the variant kinds) declare one or two
+Variant types (VARIANT, `Program.variants`) over two or three distinct
+concrete struct types, which join the type pools; a quarter of the
+locals declared (half for the variant kinds) are of one. Values are made
+with `Variant[A, B](e)` (rule R_VNEW, E_VNEW), tested with `if
+v.isa[A]():` (S_ISA, `isa_statement`), whose body knows v holds an A
+(`Ctx.isa`) and so can read `v[A]` (R_VGET, E_VGET; `.copy()` when
+owned and not ImplicitlyCopyable), as can the `else` with two
+alternatives; v and the `ref`s to it are read-only in both branches. `v.set[A](e)`
+(S_VSET) resets a variable that isn't read-only (v isn't used in e:
+`set` takes it `mut`). The evaluator keeps a Variant as a value with the
+alternative and the payload, and an E_VGET of the wrong one is an
+evaluator error (a generator bug).
+
+| Kind | What | Mojo's error, or why it's valid |
+|---|---|---|
+| variant | `v[A]` where another type than A is expected (not a Variant) | cannot be converted |
+| near variant | `v[A]` in the `else` of `if v.isa[B]():` with two alternatives | v holds an A there |
+
+The first variant mutant also wrote a Variant's alternatives in another
+order (`Variant[S0, S1](S0(...))` for a `Variant[S1, S0]`): 16 of 150
+were accepted and 11 reported at a `def` ("function instantiation
+failed"), as the `@implicit` constructor explains. It's gone, and no
+mutant changes the type of a Variant position (type) or of a payload
+(type, value, variant: another alternative is valid).
+
+In 1,000 stage 2 programs (seed 9201), 246 use a Variant, 63 test one
+with `isa` and 43 `set` one; the tests run 56 times, in 27 programs.
+
+**Validation**, on nightly 1.3.0.dev2026112705, with the final generator:
+everything OK, 600 stage 2 programs, 600 mutants and 600 near misses of
+all kinds, 200 variant, 200 type and 150 value mutants and 194 variant
+near misses (seeds 9121-9127). The first rounds (seeds 9101-9105: 300
+stage 2 programs, 150 variant mutants, 350 near misses, 200 mutants)
+found only the mutant design problem above; no Mojo bug.
+
 ## Beyond the paths
 
 Mojo features FM leaves out for now:
@@ -2972,7 +3033,9 @@ Mojo features FM leaves out for now:
   trait's defaults apply through it, an implementation's directly),
   positional-only parameters, `where` relating two value parameters
   (`where k > Self.n`), and extensions of library types (`SIMD`, `List`).
-- **`Variant` and `isa`:** the counterpart of FJ's downcasts.
+- **More of `Variant`:** `unwrap` and `replace` (consuming and swapping
+  the payload), Variants as fields and type arguments, equality, and
+  `isa` in conditions of ternaries.
 - **More conditional types and packs:** conditional result types
   (`-> V[n] if n > 2 else W`, whose body must return each arm under a
   `comptime if`), fields and aliases of conditional types, unrefined
