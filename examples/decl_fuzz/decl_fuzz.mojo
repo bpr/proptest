@@ -203,6 +203,28 @@
 # isn't ImplicitlyCopyable by conversion for a `var` parameter, and make
 # calls that another candidate could take too.
 #
+# Union origins and `mut self` accessors: 2/3 of the programs declare one
+# or two `def uJ[T: AnyType](ref p0: T, ref p1: T, p2: Int) -> ref[p0,
+# p1] T`, returning p0 if p2 < k, and a place read or passed `mut` may be
+# written `uJ(x, d, c)` or `uJ(d, x, c)`: d a decoy place of the same type
+# (live, not used in the statement; mutable for `mut`), c a literal
+# making uJ return x, so that only the spelling changes. A third of the
+# fields have `def fK_mut(mut self) -> ref[self.fK] T`, which spell uses
+# on mutable variables. The ref_union mutant takes a read parameter as
+# the decoy for a `mut` argument, a moved variable, or declares uJ `->
+# ref[p0] T`; ref_mut calls fK_mut on a read parameter; the near miss
+# passes disjoint fields of one variable, a read-only decoy for a read,
+# or the place twice. Mojo takes a mutable union-origin reference passed
+# read as passed mutably (modular/modular#7781), so then nothing else in
+# the statement uses x or d.
+#
+# Holders: 2/3 of the programs declare `struct H[mut: Bool, //, T:
+# AnyType, o: Origin[mut=mut]]` with a field `var p: Pointer[Self.T,
+# Self.o]`, and `at(h) -> ref[o] T`. Half of the `ref` statements are then
+# `var hN = H(Pointer(to=<place>))` or a copy of a holder of the place,
+# `var hN = hM`, whose `hN.p[]` and `at(hN)` are bindings like `rN`: a
+# reference embedded in a value, which Mojo checks as it checks a binding.
+#
 # Exceptions: half of the functions raise, `raises` (Error) or `raises
 # Xk` (X0, X1 are counted error types with a `code`), with `if c: raise
 # Xk(e)` in their bodies. A call of a raising function goes only where
@@ -631,7 +653,14 @@ comptime STAT_CONV = 45
 comptime STAT_OVERLOAD = 46
 """Calls of an overloaded function, or of a constructor of a struct with
 `@implicit` ones."""
-comptime N_STATS = 47
+comptime STAT_UNION = 47
+"""Places read or passed through a function returning a union origin
+(`u0(x, y, 1)`)."""
+comptime STAT_MUT_ACC = 48
+"""Places read or passed through a `mut self` accessor."""
+comptime STAT_HOLDER = 49
+"""Holders (`var hN = H(Pointer(to=x))`) made."""
+comptime N_STATS = 50
 comptime STAT_NAMES: List[String] = [
     "own",
     "required",
@@ -680,6 +709,9 @@ comptime STAT_NAMES: List[String] = [
     "variant",
     "conv",
     "overload",
+    "union",
+    "mut_accessor",
+    "holder",
 ]
 
 # Stage 3: ill-typed mutants (DECL_FUZZ_MUTANTS=1). Each program gets one
@@ -851,7 +883,16 @@ comptime MU_OVERLOAD = 49
 signature or one differing only in its return type or in one parameter
 read instead of `mut` (or the other way round): "redefinition of
 function". (Read and `var`, or `var` and `mut`, may overload.)"""
-comptime N_MU = 50
+comptime MU_REF_UNION = 50
+"""Through a function returning a reference with a union origin
+(`u0(x, y, 1)`, x the place and y a decoy): a read-only decoy (a read
+parameter) for a `mut` argument ("must be mutable"), a moved one ("use
+of uninitialized value"), or the function declared with one origin,
+`-> ref[p0] T` ("cannot return reference with incompatible origin")."""
+comptime MU_REF_MUT = 51
+"""A `mut self` accessor (`x.f0_mut()`) on a read-only variable: "invalid
+use of mutating method on rvalue"."""
+comptime N_MU = 52
 comptime MU_NAMES: List[String] = [
     "type",
     "use_moved",
@@ -903,6 +944,8 @@ comptime MU_NAMES: List[String] = [
     "conv",
     "ambiguous",
     "overload",
+    "ref_union",
+    "ref_mut",
 ]
 comptime MU_ODDS = 6
 """Each chance to apply the mutation is taken 1 time in MU_ODDS."""
@@ -1009,7 +1052,13 @@ conversion for an owned (`var`) parameter, without `^` or `.copy()`: the
 comptime NR_OVERLOAD = 29
 """A call that another candidate (an overload, or another constructor)
 could take too, with more conversions."""
-comptime N_NR = 30
+comptime NR_REF_UNION = 30
+"""A function returning a union origin given two disjoint fields of one
+variable (`u0(x.f0, x.f1, 1)`), a read-only decoy for a read (the result
+is then immutable), or the place twice (`u0(x, x, 1)`: since nightly
+2026112805, two `ref` parameters may take one mutable place; 2026112705
+rejected it as aliasing)."""
+comptime N_NR = 31
 comptime NR_NAMES: List[String] = [
     "disjoint",
     "read_alias",
@@ -1041,6 +1090,7 @@ comptime NR_NAMES: List[String] = [
     "variant",
     "conv",
     "overload",
+    "ref_union",
 ]
 comptime MARK_NEAR = "@@N@@"
 """In generated text, marks the line of the near miss."""
@@ -1573,6 +1623,10 @@ struct Ctx(Copyable):
     end of that block)..."""
     var ref_ro: List[Bool]
     """...and whether it's read-only (a pattern's binding)."""
+    var fixed: List[Bool]
+    """Per variable: a read parameter (or `self`), immutable to Mojo even
+    when the generator makes other variables read-only for a while (in a
+    `try` or a `comptime if`)."""
     var from_tuple: List[Bool]
     """Per variable: bound out of a temporary tuple by a pattern, which no
     `ref` binds: one is checked against the tuple's last element, so a
@@ -1653,6 +1707,7 @@ struct Ctx(Copyable):
         self.ref_depth = []
         self.ref_ro = []
         self.from_tuple = []
+        self.fixed = []
         self.self_ty = -1
         self.raise_ty = -1
         self.catching = 0
@@ -1664,7 +1719,10 @@ struct Ctx(Copyable):
         self.fin_catch = 0
         self.nest = 0
 
-    def push(mut self, var name: String, ty: Int, kind: Int):
+    def push(
+        mut self, var name: String, ty: Int, kind: Int, fixed: Bool = False
+    ):
+        self.fixed.append(fixed)
         self.names.append(name^)
         self.types.append(ty)
         self.kinds.append(kind)
@@ -1699,6 +1757,7 @@ struct Ctx(Copyable):
             _ = self.touched.pop()
             _ = self.excl.pop()
             _ = self.from_tuple.pop()
+            _ = self.fixed.pop()
 
     def new_statement(mut self):
         for i in range(len(self.names)):
@@ -1910,6 +1969,21 @@ struct Program(Movable):
     """While such a body is written: returns are `self = e`."""
     var dup_fn: Int
     """For MU_OVERLOAD, the function redefining another, or -1."""
+    var muts: List[List[Bool]]
+    """Per struct and field, whether it has a `mut self` accessor `def
+    fK_mut(mut self) -> ref[self.fK] T`."""
+    var union_k: List[Int]
+    """The functions returning a union origin, `def uJ[T: AnyType](ref p0:
+    T, ref p1: T, p2: Int) -> ref[p0, p1] T`, which return p0 if p2 < k
+    (union_k[j]), else p1..."""
+    var union_form: List[Int]
+    """...with `if`/`return` (0) or a ternary (1)."""
+    var bad_union: Int
+    """For MU_REF_UNION, the one declared `-> ref[p0] T`, or -1."""
+    var holder: Bool
+    """Whether the program declares `struct H[mut: Bool, //, T: AnyType,
+    o: Origin[mut=mut]]` holding `var p: Pointer[Self.T, Self.o]`, and
+    `at(h) -> ref[o] T`."""
 
     def __init__(out self):
         self.tkind = []
@@ -1963,6 +2037,11 @@ struct Program(Movable):
         self.conv_body = False
         self.init_text = False
         self.dup_fn = -1
+        self.muts = []
+        self.union_k = []
+        self.union_form = []
+        self.bad_union = -1
+        self.holder = False
         self.facts = []
         self.vfacts = []
         self.vfacts_assert = []
@@ -3865,6 +3944,15 @@ struct Program(Movable):
             var refs = List[Bool]()
             for _ in range(len(fields)):
                 refs.append(data.draw(booleans()))
+            # a third of the fields (2/3 for the ref_mut kind) have a `mut
+            # self` accessor
+            var muts = List[Bool]()
+            for _ in range(len(fields)):
+                muts.append(
+                    data.draw(integers(0, 2))
+                    < (2 if self.mutant == MU_REF_MUT else 1)
+                )
+            self.muts.append(muts^)
             self.structs.append(
                 StructDecl(
                     String("B" if generic else ("V" if valued else "S"), s),
@@ -4367,6 +4455,18 @@ struct Program(Movable):
             )
         self.draw_conversions(data, n_structs)
         self.draw_overloads(data, n_structs, mut_often)
+        # the holder, in 2/3 of the programs
+        self.holder = data.draw(integers(0, 2)) > 0
+        # functions returning a union origin, in 2/3 of the programs (all
+        # for the ref_union kinds)
+        if (
+            self.mutant == MU_REF_UNION
+            or self.near == NR_REF_UNION
+            or data.draw(integers(0, 2)) > 0
+        ):
+            for _ in range(data.draw(integers(1, 2))):
+                self.union_k.append(data.draw(integers(-2, 5)))
+                self.union_form.append(pick(data, 2))
         # variadic pack functions, in 3/4 of the programs (all for
         # pack_bound)
         if self.mutant == MU_PACK_BOUND or data.draw(integers(0, 3)) > 0:
@@ -5726,6 +5826,12 @@ struct Program(Movable):
             self.mark_impl = i
             self.mutated = True
             return
+        if kind == MU_REF_UNION:
+            # (unless an expression form was made)
+            if not self.mutated and len(self.union_k) > 0:
+                self.bad_union = pick(data, len(self.union_k))
+                self.mutated = True
+            return
         if kind == MU_OVERLOAD:
             # a function's copy, perhaps with another return type or one
             # parameter read instead of `mut` or the other way round
@@ -5790,7 +5896,12 @@ struct Program(Movable):
         self, mut ctx: Ctx, params: List[Int], convs: List[Int], prefix: String
     ):
         for i in range(len(params)):
-            ctx.push(String(prefix, i), params[i], kind_of_conv(convs[i]))
+            ctx.push(
+                String(prefix, i),
+                params[i],
+                kind_of_conv(convs[i]),
+                convs[i] == CONV_READ,
+            )
 
     def trait_ctx(mut self, m: Int) -> Ctx:
         var t = self.methods[m].trait_id
@@ -5804,7 +5915,12 @@ struct Program(Movable):
             pool += self.value_family(self.methods[m].mvalue, self.k_index(m))
         var ctx = Ctx(bounds^, names^, rank, -1, pool^)
         ctx.raise_ty = self.methods[m].raise_ty
-        ctx.push("self", self.p0_ty, kind_of_conv(self.methods[m].self_conv))
+        ctx.push(
+            "self",
+            self.p0_ty,
+            kind_of_conv(self.methods[m].self_conv),
+            self.methods[m].self_conv == CONV_READ,
+        )
         self.push_params(
             ctx, self.methods[m].params, self.methods[m].convs, "p"
         )
@@ -5875,7 +5991,12 @@ struct Program(Movable):
         ctx.self_ty = self_ty
         ctx.raise_ty = self.impl_raise(s, m)
         if not self.methods[m].is_static:
-            ctx.push("self", self_ty, kind_of_conv(self.methods[m].self_conv))
+            ctx.push(
+                "self",
+                self_ty,
+                kind_of_conv(self.methods[m].self_conv),
+                self.methods[m].self_conv == CONV_READ,
+            )
         var params = self.methods[m].params.copy()
         if self.methods[m].trait_id >= 0:
             params = self.subst_all(params, self.impl_args(s, m))
@@ -7522,9 +7643,31 @@ struct Program(Movable):
         mut self, mut data: ConjectureData, mut ctx: Ctx, v: Int, f: Int
     ) raises -> Int:
         """`ref rN = <the place v or v.f<f>>`, in scope until the end of the
-        block."""
+        block. With a holder (half the time): `var hN = H(Pointer(to=<the
+        place>))`, or a copy of a holder of it in scope, `var hN = hM`,
+        whose `hN.p[]` and `at(hN)` are bindings to the place: a reference
+        embedded in a value, which Mojo checks like one bound."""
         ctx.new_statement()
+        var mode = 0
+        if self.holder and data.draw(booleans()):
+            mode = 1
+            var copies = List[Int]()
+            for b in range(len(ctx.ref_names)):
+                if (
+                    ctx.ref_var[b] == v
+                    and ctx.ref_field[b] == f
+                    and ctx.ref_names[b].startswith("h")
+                ):
+                    copies.append(b)
+            if len(copies) > 0 and data.draw(booleans()):
+                mode = 2
+                var b = copies[pick(data, len(copies))]
+                var src = String(ctx.ref_names[b].split(".")[0])
+                var e = self.add(E_LIT, 0, self.int_ty, [], [], src^)
+                return self.holder_stmt(ctx, v, f, e, 2)
         var e = self.spell(data, ctx, v, f, True)
+        if mode == 1:
+            return self.holder_stmt(ctx, v, f, e, 1)
         var name = String("r", ctx.counter)
         ctx.counter += 1
         ctx.ref_names.append(name.copy())
@@ -7533,6 +7676,21 @@ struct Program(Movable):
         ctx.ref_depth.append(ctx.depth)
         ctx.ref_ro.append(False)
         return self.add_stmt(Stmt(S_REF, -1, e, -1, 0, [], [], name^))
+
+    def holder_stmt(
+        mut self, mut ctx: Ctx, v: Int, f: Int, e: Int, mode: Int
+    ) -> Int:
+        """`var hN = H(Pointer(to=e))` (mode 1) or `var hN = e` (2, e a
+        holder's name), with its bindings."""
+        var name = String("h", ctx.counter)
+        ctx.counter += 1
+        for text in [String(name, ".p[]"), String("at(", name, ")")]:
+            ctx.ref_names.append(text)
+            ctx.ref_var.append(v)
+            ctx.ref_field.append(f)
+            ctx.ref_depth.append(ctx.depth)
+            ctx.ref_ro.append(False)
+        return self.add_stmt(Stmt(S_REF, -1, e, -1, mode, [], [], name^))
 
     def ref_places(mut self, ctx: Ctx) -> List[Int]:
         """The places of live variables (v * 64 + f + 1) that can be bound:
@@ -7581,6 +7739,20 @@ struct Program(Movable):
         var acc = self.has_accessor(vty, f)
         if acc:
             texts.append(String(ctx.names[v], ".f", f, "_ref()"))
+        # `v.f<f>_mut()`, v mutable (ref_mut: read-only)
+        if self.has_mut_acc(vty, f) and not ctx.from_tuple[v]:
+            var mut_text = String(ctx.names[v], ".f", f, "_mut()")
+            if ctx.kinds[v] != V_READ:
+                texts.append(mut_text^)
+            elif (
+                ctx.fixed[v]
+                and self.wants(MU_REF_MUT)
+                and not self.in_branch(ctx)
+                and not self.in_const_if(ctx)
+                and self.chance(data, MU_REF_MUT)
+            ):
+                self.exprs[e].text = mut_text^
+                return self.mark(e)
         for b in range(len(ctx.ref_names)):
             if ctx.ref_var[b] != v or (write and ctx.ref_ro[b]):
                 continue
@@ -7597,7 +7769,160 @@ struct Program(Movable):
         var i = pick(data, len(texts))
         if i > 0:
             self.exprs[e].text = texts[i]
-            self.exprs[e].tys = [1]  # (for STAT_REF)
+            # (for STAT_REF, STAT_MUT_ACC)
+            self.exprs[e].tys = [-8] if texts[i].endswith("_mut()") else [1]
+        return e
+
+    def has_mut_acc(self, ty: Int, f: Int) -> Bool:
+        return (
+            f >= 0 and self.tkind[ty] == STRUCT and self.muts[self.tid[ty]][f]
+        )
+
+    def place_ty(mut self, ctx: Ctx, v: Int, f: Int) -> Int:
+        if f < 0:
+            return ctx.types[v]
+        return self.fields_of(ctx.types[v])[f]
+
+    def is_mutable(self, ctx: Ctx, v: Int) -> Bool:
+        return ctx.kinds[v] != V_READ and not ctx.from_tuple[v]
+
+    def union_wrap(
+        mut self,
+        mut data: ConjectureData,
+        mut ctx: Ctx,
+        e: Int,
+        v: Int,
+        f: Int,
+        write: Bool,
+        fresh: Bool,
+    ) raises -> Int:
+        """The place e (v or v.f<f>), perhaps written `uJ(e, d, c)` or
+        `uJ(d, e, c)`: d a decoy place of the same type, c a literal that
+        makes uJ return e, so that the generator and the evaluator still
+        see e while Mojo sees a reference to e or d. For write (a `mut`
+        argument) d is mutable too. d is then touched, and excluded from
+        the rest of the statement when the result is mutable (as a `mut`
+        argument's place is): a mutable union-origin reference passed
+        read is taken as passed mutably, so it conflicts with any other
+        use of e or d in the call (modular/modular#7781; fresh says v
+        wasn't used before in the statement). The ref_union mutants: a
+        read-only d for write, or a moved d. The near miss: d another
+        field of v, read-only for a read, or e itself."""
+        if (
+            len(self.union_k) == 0
+            or self.where_workaround()
+            or self.tkind[self.exprs[e].ty] == COND
+            or MARK in self.exprs[e].text
+        ):
+            return e
+        var ty = self.place_ty(ctx, v, f)
+        if self.tkind[ty] == COND or self.tkind[ty] == ERR:
+            return e
+        var vmut = self.is_mutable(ctx, v)
+        if write and not vmut:
+            return e
+        var workaround = getenv("DECL_FUZZ_NO_UNION_READ_WORKAROUND") == ""
+        var good = List[Int]()
+        var ro = List[Int]()
+        var same = List[Int]()
+        for p in self.ref_places(ctx):
+            var w = p // 64
+            var g = p % 64 - 1
+            if self.place_ty(ctx, w, g) != ty:
+                continue
+            if w == v:
+                if f >= 0 and g >= 0 and g != f:
+                    same.append(p)
+                continue
+            if ctx.touched[w] or ctx.excl[w]:
+                continue
+            if self.is_mutable(ctx, w):
+                good.append(p)
+            elif ctx.fixed[w]:
+                ro.append(p)
+        var j = pick(data, len(self.union_k))
+        var first = data.draw(booleans())
+        var bad = -2  # (a mutant's decoy: w * 64 + g + 1)
+        var dtext = String()
+        var mutant = (
+            self.wants(MU_REF_UNION)
+            and not self.in_branch(ctx)
+            and not self.in_const_if(ctx)
+        )
+        if mutant:
+            var forms = List[Int]()
+            if write and len(ro) > 0:
+                forms.append(0)
+            var dead = List[Int]()
+            if not write:
+                for w in self.moved_vars(ctx):
+                    if w != v and ctx.types[w] == ty:
+                        dead.append(w)
+                if len(dead) > 0:
+                    forms.append(1)
+            if len(forms) > 0 and self.chance(data, MU_REF_UNION):
+                var form = forms[pick(data, len(forms))]
+                if form == 0:
+                    bad = ro[pick(data, len(ro))]
+                else:
+                    bad = dead[pick(data, len(dead))] * 64
+        var near = False
+        var d = -1
+        if bad >= 0:
+            pass
+        elif self.wants_near(NR_REF_UNION):
+            # (or the place twice, -1: two `ref` parameters may take one
+            # mutable place since nightly 2026112805)
+            var cands = same.copy()
+            if not write:
+                cands += ro.copy()
+            cands.append(-1)
+            if not self.near_chance(data, NR_REF_UNION):
+                return e
+            d = cands[pick(data, len(cands))]
+            near = True
+            if d < 0:
+                if not write and vmut and workaround:
+                    if not fresh:
+                        return e
+                    ctx.excl[v] = True
+                dtext = self.exprs[e].text
+        else:
+            var cands = same.copy()
+            cands += good.copy()
+            if not write:
+                cands += ro.copy()
+            if len(cands) == 0 or data.draw(integers(0, 3)) > 0:
+                return e
+            d = cands[pick(data, len(cands))]
+        if bad >= 0:
+            d = bad
+        if d >= 0:
+            var w = d // 64
+            var g = d % 64 - 1
+            # (as Mojo sees them: only read parameters are surely
+            # immutable)
+            var both = not ctx.fixed[v] and not ctx.fixed[w]
+            if not write and both and workaround and not fresh and bad < 0:
+                return e
+            dtext = self.exprs[self.place_expr(ctx, w, g)].text
+            if bad < 0:
+                ctx.touched[w] = True
+                if write or (both and workaround):
+                    ctx.excl[w] = True
+                    ctx.excl[v] = True
+                if write:
+                    ctx.taken.append(d)
+        var k = self.union_k[j]
+        var c = (k - 1 - pick(data, 3)) if first else (k + pick(data, 3))
+        var a = self.exprs[e].text if first else dtext
+        var b = dtext if first else self.exprs[e].text
+        self.exprs[e].text = String("u", j, "(", a, ", ", b, ", ", lit(c), ")")
+        self.exprs[e].tys.append(-7)  # (for STAT_UNION)
+        if bad >= 0:
+            return self.mark(e)
+        if near:
+            return self.mark_near(e)
         return e
 
     def gen_reinit(
@@ -8220,7 +8545,10 @@ struct Program(Movable):
         ctx.excl[v] = True
         ctx.touched[v] = True
         ctx.taken.append(p)
-        return self.spell(data, ctx, v, p % 64 - 1, True)
+        var e = self.spell(data, ctx, v, p % 64 - 1, True)
+        if not recv:
+            e = self.union_wrap(data, ctx, e, v, p % 64 - 1, True, True)
+        return e
 
     def callable_here(
         mut self, ctx: Ctx, m: Int, recv: Int, stmt_root: Bool
@@ -10268,8 +10596,12 @@ struct Program(Movable):
                 return self.add(
                     E_MOVE, v, ty, [], [], String(ctx.names[v], "^")
                 )
+            var fresh = not ctx.touched[v]
             ctx.touched[v] = True
             var place = self.spell(data, ctx, v, c.atom_fields[i])
+            place = self.union_wrap(
+                data, ctx, place, v, c.atom_fields[i], False, fresh
+            )
             if mode == A_COPY:
                 var text = String(self.exprs[place].text, ".copy()")
                 return self.add(E_COPY, 0, ty, [place], [], text^)
@@ -11291,7 +11623,7 @@ struct Program(Movable):
         if kind == E_LIT:
             return self.new_int(a)
         if kind == E_VAR:
-            self.stats[STAT_REF] += len(self.exprs[e].tys)
+            self.count_refs(e)
             return self.read_place(e, frame)
         if kind == E_FMOVE:  # (the field is reassigned before any use)
             self.stats[STAT_MOVE] += 1
@@ -11328,7 +11660,7 @@ struct Program(Movable):
                 return self.eval(kids[2], frame, targs)
             return self.eval(kids[3], frame, targs)
         if kind == E_FIELD:
-            self.stats[STAT_REF] += len(self.exprs[e].tys)
+            self.count_refs(e)
             var v = self.eval(kids[0], frame, targs)
             return self.vkids[v][a]
         if kind == E_CONV:
@@ -11440,6 +11772,17 @@ struct Program(Movable):
         return self.call(
             -1, a, -1, kids, convs, frame, targs, f_targs, pidx, keyed
         )
+
+    def count_refs(mut self, e: Int):
+        """A place's spelling, for the stats: through a `ref` (1), a `mut
+        self` accessor (-8), a union origin (-7)."""
+        for t in self.exprs[e].tys:
+            if t == -7:
+                self.stats[STAT_UNION] += 1
+            elif t == -8:
+                self.stats[STAT_MUT_ACC] += 1
+            else:
+                self.stats[STAT_REF] += 1
 
     def eval_arg(
         mut self,
@@ -11566,7 +11909,7 @@ struct Program(Movable):
         for i in range(len(args)):
             var j = pidx[i] if keyed else i
             if convs[j] == CONV_MUT:
-                self.stats[STAT_REF] += len(self.exprs[args[i]].tys)
+                self.count_refs(args[i])
                 callee[j] = self.read_place(args[i], frame)
                 has_mut = True
             else:
@@ -11770,7 +12113,7 @@ struct Program(Movable):
             frame.append(self.eval(e, frame, targs) if e >= 0 else -1)
         elif kind == S_ASSIGN:
             self.stats[STAT_ASSIGN] += 1
-            self.stats[STAT_REF] += len(self.exprs[self.stmts[s].target].tys)
+            self.count_refs(self.stmts[s].target)
             var v = self.eval(e, frame, targs)
             self.write_place(self.stmts[s].target, v, frame)
         elif kind == S_VSET:
@@ -11806,7 +12149,7 @@ struct Program(Movable):
             self.ret_value = self.eval(e, frame, targs)
             return SIG_RETURN
         elif kind == S_REF:  # (another spelling of a place)
-            self.stats[STAT_REF] += 1
+            self.stats[STAT_REF if self.stmts[s].a == 0 else STAT_HOLDER] += 1
         elif kind == S_RAISE:
             self.stats[STAT_RAISE] += 1
             var slot = self.stmts[s].target
@@ -12157,6 +12500,19 @@ struct Program(Movable):
                 )
             return String(died, indent, "return ", self.exprs[s.e].text, "\n")
         if s.kind == S_REF:
+            if s.a == 1:
+                return String(
+                    indent,
+                    "var ",
+                    s.name,
+                    " = H(Pointer(to=",
+                    self.exprs[s.e].text,
+                    "))\n",
+                )
+            if s.a == 2:
+                return String(
+                    indent, "var ", s.name, " = ", self.exprs[s.e].text, "\n"
+                )
             return String(
                 indent, "ref ", s.name, " = ", self.exprs[s.e].text, "\n"
             )
@@ -12550,6 +12906,20 @@ struct Program(Movable):
                 s += String("(", self.structs[st].k_values[i], ")\n")
             s += bindings
             for f in range(len(self.structs[st].fields)):
+                if not self.muts[st][f]:
+                    continue
+                s += String(
+                    "\n    def f",
+                    f,
+                    "_mut(mut self) -> ref[self.f",
+                    f,
+                    "] ",
+                    self.ty_str(self.structs[st].fields[f], names, -1),
+                    ":\n        return self.f",
+                    f,
+                    "\n",
+                )
+            for f in range(len(self.structs[st].fields)):
                 if not self.structs[st].refs[f]:
                     continue
                 var bad = self.bad_ref == st * 64 + f
@@ -12775,6 +13145,41 @@ struct Program(Movable):
                     else:
                         s += self.exprs[pd.items[i]].text
                 s += ")\n\n\n"
+        if self.holder:
+            s += String(
+                "@fieldwise_init\n",
+                "struct H[mut: Bool, //, T: AnyType, o: Origin[mut=mut]](\n",
+                "    ImplicitlyCopyable\n",
+                "):\n",
+                "    var p: Pointer[Self.T, Self.o]\n\n\n",
+                "def at[\n",
+                "    mut: Bool, //, T: AnyType, o: Origin[mut=mut]\n",
+                "](h: H[T, o]) -> ref[o] T:\n",
+                "    return h.p[]\n\n\n",
+            )
+        for j in range(len(self.union_k)):
+            var bad = j == self.bad_union
+            var k = lit(self.union_k[j])
+            s += String(
+                "def u",
+                j,
+                "[T: AnyType](ref p0: T, ref p1: T, p2: Int) -> ref[",
+                "p0" if bad else "p0, p1",
+                "] T:\n",
+            )
+            var mark = MARK if bad else ""
+            if self.union_form[j] == 0:
+                s += String(
+                    "    if p2 < ",
+                    k,
+                    ":\n        return p0\n    return p1",
+                    mark,
+                    "\n\n\n",
+                )
+            else:
+                s += String(
+                    "    return p0 if p2 < ", k, " else p1", mark, "\n\n\n"
+                )
         for i in range(len(self.entries)):
             s += String("def run_f", i, "(a: Int, b: Int, c: Int) -> Int:\n")
             s += self.body_text(self.entries[i], "    ")

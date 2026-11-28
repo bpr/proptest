@@ -3136,12 +3136,162 @@ and 150 kwarg mutants, and 150 conv and 150 overload near misses (seeds
 programs, 743 mutants, 200 near misses) found only the generator's
 problems above; no Mojo bug.
 
+## Union origins and `mut self` accessors
+
+A function can return a reference to one of several arguments, with
+their union as its origin: the manual's `pick_one`, `def pick_one(cond:
+Bool, ref a: String, ref b: String) -> ref[a, b] String`. The result
+keeps both alive and is mutable only if both are. An accessor can also
+take `mut self` instead of `ref self`. Probes on 2026112705 and
+2026112805:
+- `u(x, y, c)` with `def u[T: AnyType](ref p0: T, ref p1: T, p2: Int)
+  -> ref[p0, p1] T` reads, copies (`.copy()`), passes `mut` and assigns
+  (`u(x, y, 1).f1 = 9`, `u(x, y, 1) = S(7, 7)`) the place it returns,
+  for struct and Int places, fields of one variable (`u(q.a, q.b, 1)`)
+  included; the body can be `if`/`return` or a ternary of the two.
+- Declaring one origin, `-> ref[p0] T`, and returning p1 is "cannot
+  return reference with incompatible origin" at that `return`, even in a
+  function never called.
+- A moved argument is "use of uninitialized value 'y'", a read-only one
+  makes the result immutable ("value passed to mutable argument 'a' must
+  be mutable" for a `mut` parameter), and `u(x, y, 1)^` is "expression
+  does not designate a value with an origin".
+- 2026112705 rejects the same mutable place for two `ref` parameters,
+  `u(x, x, 1)` or `ra(x, x)` with `def ra(ref a: S, ref b: S)`, as
+  "aliasing values passed mutably"; 2026112805 accepts it (a plain `ref`
+  parameter can't be written through), and the changelog doesn't say.
+  Two `mut` parameters, or `mut` and read, still alias.
+- Mojo's bug: a mutable union-origin reference passed read counts as
+  passed mutably, so `rs(u(x, y, 1), x)` (rs reading both) is "aliasing
+  values passed mutably to 'a' argument and passed immutably to 'b'",
+  while `rs(one(x), x)` with a single origin compiles; so is `print(u(x,
+  y, 1).f0, x.f0)` and `rs(u(x, y, 1), u(x, y, 5))`. A `ref` binding of
+  the result doesn't help. When one argument is read-only the result is
+  immutable and it compiles. The maintainers' explanation of #7781 (a
+  ternary of places, whose origin is a union too) covers it: the check
+  compares each member of the union against the whole union. Posted as
+  a comment there.
+- `def f1_mut(mut self) -> ref[self.f1] Int` works like a `ref self`
+  accessor on a mutable variable, alongside reads of the variable in the
+  same call (`h(x.f1_mut(), x.f0)`, `rs(p.s, p.s_mut())`). On a read
+  parameter or a temporary it's "invalid use of mutating method on
+  rvalue".
+
+In FM, 2/3 of the programs (all for the ref_union kinds) declare one or
+two such functions, `uJ`, returning p0 if p2 < k for their own k. As
+with the bindings, the union is a spelling: where a place x is read (or
+copied) or passed `mut`, a quarter of the time it may be written `uJ(x,
+d, c)` or `uJ(d, x, c)`, d a decoy place of the same type and c a
+literal that makes uJ return x. The generator and the evaluator still
+see x; Mojo sees a reference to x or d, checking d's initialization,
+mutability and exclusivity too. So d is live and not used before in the
+statement, mutable for a `mut` argument, and touched (later arguments
+don't move it or pass it `mut`); for a `mut` argument, or when the
+result is mutable, it's excluded from the rest of the statement, and so
+is x. The latter is the workaround for the bug above (only when x
+wasn't used before in the statement; `DECL_FUZZ_NO_UNION_READ_WORKAROUND`
+turns it off: 7 of 400 stage 2 programs then fail to build, as
+`self.m5(u0(self, v2, (-1)), v2)` does). Only read parameters and `self`
+count as read-only (`Ctx.fixed`): other variables the generator makes
+read-only for a while (in a `try` body, a `comptime if`) are mutable to
+Mojo. A third of the fields (2/3 for ref_mut) get a `mut self` accessor
+`fK_mut()`, one more spelling of `x.fK` for a mutable x.
+
+| Kind | What | Mojo's error, or why it's valid |
+|---|---|---|
+| ref_union | a read parameter as the decoy of a `mut` argument; a moved variable as a decoy; `uJ` declared `-> ref[p0] T` | must be mutable; use of uninitialized value; incompatible origin |
+| ref_mut | `p.fK_mut()` on a read parameter | invalid use of mutating method on rvalue |
+| near ref_union | `uJ(x.f0, x.f1, c)` (disjoint fields), a read-only decoy for a read, or `uJ(x, x, c)` | disjoint; an immutable union; two `ref` parameters may share a place (2026112805) |
+
+The first ref_union mutants included `uJ(x, x, c)` for a mutable x,
+rejected on 2026112705: all 81 of the 150 were accepted on 2026112805,
+which is how the change above showed up. It's a near miss now. The
+first ref_mut mutants called `fK_mut()` on variables a `try` body had
+made read-only to the generator only (8 of 150 accepted), hence
+`Ctx.fixed`.
+
+In 1,000 stage 2 programs (seed 9451), places spelled through a union
+are evaluated 5,225 times, in 208 programs, and through a `mut self`
+accessor 1,737 times, in 80.
+
+**Validation**, on nightly 1.3.0.dev2026112805, with the final generator:
+everything OK, 600 stage 2 programs, 300 mutants and 300 near misses of
+all kinds, 300 ref_union and 300 ref_mut mutants, 300 ref_union near
+misses, 150 ambiguous, conv and overload mutants and 150 conv and
+overload near misses (the last step's kinds, first validated on
+2026112705), 150 of the older ref, alias and mut_read mutants and 150
+ref_reinit, disjoint and read_alias near misses (seeds 9431-9448). One
+of those near misses was a RUN_FAIL at -O0, `LEDGER_MAP_FAILED`: the
+ledger's fixed address was taken in that process, and the program was
+OK when run again. Without the workaround, 7 of 400 stage 2 programs
+fail to build as above. The first rounds (seeds 9411-9417, 1,350
+programs) found the two generator problems above, the bug, and the
+change in 2026112805.
+
+## References in structs: a `Pointer` holder
+
+A struct can hold a reference as a `Pointer` field, the struct then
+parametric over its origin:
+
+```mojo
+@fieldwise_init
+struct H[mut: Bool, //, T: AnyType, o: Origin[mut=mut]](ImplicitlyCopyable):
+    var p: Pointer[Self.T, Self.o]
+
+
+def at[mut: Bool, //, T: AnyType, o: Origin[mut=mut]](h: H[T, o]) -> ref[o] T:
+    return h.p[]
+```
+
+Probes on 2026112805:
+- `var h = H(Pointer(to=x))` infers T and o; `h.p[]` and `at(h)` read
+  and write x (`at(h).f0 = 5`, `at(hi) = 9` for a holder of the Int
+  `x.f1`), and a copy `var h2 = h` points at x too. It all works at
+  compile time as well.
+- Mojo checks a use through the holder as a use of x: after `var y =
+  x^`, `h.p[].f0` is "use of uninitialized value 'x'" (and fine once x is
+  assigned again: it reads the new value); `g(x, h.p[])` with g's first
+  parameter `mut` is "aliasing values passed mutably ... and passed
+  immutably", and so is `g(at(h), x)`; a holder of a read parameter is
+  immutable ("expression must be mutable in assignment").
+- The holder value itself carries the origin: `gh(x, h)`, gh taking a
+  `mut` S and an H, is "aliasing values passed mutably to 'a' argument
+  and passed mutably to 'h' argument" (a read H can write through its
+  pointer).
+- A holder of a temporary, `H(Pointer(to=S(1, 2)))` or of a read Int
+  argument (which a `ref` binding rejects: no memory origin), compiles;
+  the temporary lives as long as the pointer is used, as with a `ref`
+  binding (a destructor that prints shows it).
+
+In FM, 2/3 of the programs declare H and `at`. Half of the `ref`
+statements are holders instead: `var hN = H(Pointer(to=<place>))`, or,
+when a holder of the same place is in scope, a copy of it, `var hN =
+hM`. Each adds two bindings to the place, `hN.p[]` and `at(hN)`, which
+`spell` uses like `rN`: with `.fK`, `.fK_ref()`, in reads, copies, `mut`
+arguments and assignments. So the binding mutants (use_moved through a
+binding, mut_read and assign_read through a read one, alias, ref_move)
+and the ref_reinit near miss reach references embedded in values
+without new kinds.
+
+In 1,000 stage 2 programs (seed 9481), 2,791 holders are made, in 104
+programs.
+
+**Validation**, on nightly 1.3.0.dev2026112805: everything OK, 300 stage
+2 programs, 300 mutants and 300 near misses of all kinds, 200 ref,
+use_moved, mut_read, assign_read and alias mutants, and 200 ref_reinit,
+disjoint, read_alias and reinit near misses (seeds 9471-9475), then
+with the formatted generator 300 stage 2 programs, 200 mutants and 200
+near misses of all kinds (seeds 9491-9493). No new bug: through holders, Mojo's initialization, mutability
+and exclusivity checks matched the generator's, as through bindings.
+
 ## Beyond the paths
 
 Mojo features FM leaves out for now:
-- **More ownership:** functions returning a union of origins
-  (`-> ref[a, b] T`), where the place depends on a value; `mut self`
-  accessors; refs stored in structs (`Pointer`, `Span`).
+- **More ownership:** holders passed to and returned from functions
+  (`-> H[T, o]`), stored in other structs or reassigned to another
+  place, `Span`s; union-origin results whose place depends on a run-time
+  value (FM's pick a literal), bound with `ref`, or as methods
+  (`ref[self, other]`).
 - **More overloading and conversions:** overloaded methods, generic
   overloads (a generic one taking a type exactly against a concrete one
   that converts), overloads differing only in read, `var` and `mut`,
