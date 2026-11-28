@@ -3020,15 +3020,134 @@ near misses (seeds 9121-9127). The first rounds (seeds 9101-9105: 300
 stage 2 programs, 150 variant mutants, 350 near misses, 200 mutants)
 found only the mutant design problem above; no Mojo bug.
 
+## Overloading and `@implicit` conversions
+
+A struct's `@implicit` constructor from A lets a value of type A stand
+where the struct is expected; functions of one name with different
+parameter types are overloads, and a call picks one. Neither is FJ's
+(it has no overloading), and the manual doesn't specify the resolution
+rules, so FM probed them on 2026112705 and models what it found:
+- Conversions apply to an argument passed read or `var` (the
+  constructor reads it: a variable of A passed for a `var b: B` isn't
+  moved, and stays usable), to a field-wise constructor's arguments, to
+  a returned value, an assignment, and a typed `var`. Not to a `mut` or
+  `ref` parameter ("l-value of type 'A' cannot be converted to
+  reference"), nor to a type parameter's (T is inferred as A).
+- One conversion per argument: with `@implicit` B from A and C from B,
+  an A passed for a C "cannot be converted from 'A' to 'C'".
+- Resolution counts the conversions each candidate needs and picks the
+  one needing the fewest: an exact overload beats one that converts, and
+  a generic one that takes the type exactly (`k[T: Tr](t: T)`) beats a
+  concrete one that converts; of two exact ones, the concrete one wins.
+  Candidates that tie are "ambiguous call to 'f', each candidate
+  requires 1 implicit conversion", unless a tie break decides, none of
+  which the changelog mentions:
+  - among constructors, the one that isn't `@implicit` beats
+    `@implicit` ones (`E(a)` with `E(q: B)` field-wise and `@implicit
+    E(p0: D)`, A converting to both, calls the field-wise one; two
+    `@implicit` ones, or two that aren't, tie);
+  - one that doesn't raise beats one that does, even where raising is
+    allowed;
+  - an argument that isn't converted prefers a `var` parameter if it's
+    a value (a call, `x^`, `x.copy()`) and a read one if it's a place
+    (`f(var a: A, b: B)` against `f(a: A, d: D)`, with B and D from
+    A: `f(A(1), A(2))` calls the first, `f(x, A(2))` the second); a
+    converted argument's convention doesn't count.
+- A `Variant` parameter takes any type with one conversion (its
+  constructor is `@implicit` over any T, checked when the function is
+  instantiated): `f(v: Variant[B, C])` and `f(d: D)` with D from A make
+  `f(a)` ambiguous.
+- Functions can't overload on the return type ("cannot overload on
+  return type"), nor on a parameter read in one and `mut` in the other
+  ("cannot overload on argument conventions"); read and `var`, or
+  `var` and `mut`, can (`f(x)` calls the read or `mut` one, `f(A(1))`
+  and `f(x^)` the `var` one; for an Int, `f(3)` calls the read one).
+  And a `@fieldwise_init` struct can't also
+  declare an initializer with the fields' signature ("has an explicitly
+  declared fieldwise initializer").
+- A candidate whose `mut` parameter is given a value (not a place)
+  isn't viable, whatever the types.
+- A raising `@implicit` constructor makes the converting call raise.
+
+In FM, 2/3 of the programs (all for the conversion kinds, which also get
+three to five structs, mostly without parameters) declare one to four
+`@implicit` constructors between struct types without parameters (not
+B from A when B's only field is an A). Each is a function of the program
+(`FnDecl.conv`, named after its struct, ranked like a function, its body
+drawn like one) written in its struct as `@implicit def __init__(out
+self, p0: A):`, its returns `self = e` (`return` after an early one).
+Half of them start from a type that already converts to another, or
+that another converts to, so that candidates can tie and chains form.
+An argument of a non-generic function or of a field-wise constructor
+(not `mut`), or a returned value, of a type B may be an A then (E_CONV,
+the constructor reading it: no copy, no move); `B(a)` calls the
+constructor explicitly (R_CALL). In 2/3 of the programs a function
+without parameters of its own is overloaded by one or two functions of
+its name with other parameter types; none of them has defaults (the
+first one's are dropped), so that a call's arguments are all positional
+or all named alike.
+
+`resolve` models the rules above; where tied candidates differ in a way
+it doesn't model, it takes the call as resolved, so that a mutant isn't
+counted on being ambiguous. A call of an overloaded function or a
+constructor of a struct with `@implicit` ones is checked: if its
+arguments make it pick another candidate, or tie (even where a tie
+break would pick the intended one), they're drawn again without
+conversions, which always resolves (the candidates' types differ, and
+an exact one is the only one needing none). For a
+mutant, an argument of another type than its parameter's mustn't be
+taken by any candidate (STUCK if it is), and no mutant changes a type to
+one that converts to the type expected (type, variant), nor the type of
+a converted value. The kwarg mutant leaves overloaded functions alone
+(another might take a call missing an argument). The evaluator runs a
+conversion as a call of its constructor.
+
+| Kind | What | Mojo's error, or why it's valid |
+|---|---|---|
+| conv | an A for a C, C converting from a B that converts from A but not from A; or a place of type A for a `mut` B, B converting from A | cannot be converted; l-value cannot be converted to reference |
+| ambiguous | a call whose arguments' types make candidates tie for the fewest conversions, alike (no tie break applies, none has a `mut` parameter: that takes only a place) | ambiguous call |
+| overload | a function's copy with the same parameter types, perhaps another return type or one parameter read instead of `mut` (or the other way round) | redefinition of function |
+| near conv | a variable that isn't ImplicitlyCopyable passed by conversion for a `var` parameter (or returned), without `^` or `.copy()` | the constructor only reads it |
+| near overload | a call (or constructor call) that another candidate could take too, with more conversions | the fewest conversions win |
+
+In 1,000 stage 2 programs (seed 9341), 161 declare an `@implicit`
+constructor and 160 overload a function; conversions run 668 times, in
+44 programs, and calls of overloaded functions or of constructors with
+`@implicit` ones 10,868 times, in 157. (Conversions need two struct
+types without parameters, which only the conversion kinds ask for.)
+
+The first rounds' mutants found what the rules above say beyond the
+count of conversions: of 93 ambiguous mutants, 27 were accepted and 4
+reported at a `def` ("function instantiation failed": a Variant
+overload picked); they tied a raising candidate with one that doesn't,
+a `var` parameter with a read one for a value or a place, or a
+candidate whose `mut` parameter can't take the argument passed (a
+value). And 20 of 100 overload mutants changed a parameter between read
+and `var`, which Mojo accepts as an overload. The
+generator had a bug of its own there too: the field-wise constructor's
+candidate number collided with `resolve`'s -1 and -2 for the first two
+structs.
+
+**Validation**, on nightly 1.3.0.dev2026112705, with the final generator:
+everything OK, 500 stage 2 programs, 300 mutants and 300 near misses of
+all kinds, 103 ambiguous, 150 conv, 150 overload, 150 type, 150 variant
+and 150 kwarg mutants, and 150 conv and 150 overload near misses (seeds
+9331-9337, 9351-9355). The earlier rounds (seeds 9311-9324: 350 stage 2
+programs, 743 mutants, 200 near misses) found only the generator's
+problems above; no Mojo bug.
+
 ## Beyond the paths
 
 Mojo features FM leaves out for now:
 - **More ownership:** functions returning a union of origins
   (`-> ref[a, b] T`), where the place depends on a value; `mut self`
   accessors; refs stored in structs (`Pointer`, `Span`).
-- **Overloading and `@implicit` conversions:** Mojo's resolution rules
-  aren't fully specified, so the evaluator would have to restrict itself
-  to unambiguous overload sets.
+- **More overloading and conversions:** overloaded methods, generic
+  overloads (a generic one taking a type exactly against a concrete one
+  that converts), overloads differing only in read, `var` and `mut`,
+  `@implicit` constructors from Int, ones that raise or take `var`
+  arguments, and conversions in typed `var` declarations and
+  assignments.
 - **More of the type system:** defaults and keywords on methods (a
   trait's defaults apply through it, an implementation's directly),
   positional-only parameters, `where` relating two value parameters

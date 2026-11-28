@@ -182,6 +182,27 @@
 # when the function is instantiated, so no mutant changes the type of a
 # Variant position or of a payload.
 #
+# Conversions and overloading: in 2/3 of the programs, struct types
+# without parameters get `@implicit` constructors from others, `@implicit
+# def __init__(out self, p0: S1)` in S2, whose body's returns are `self =
+# e` (a function of the program, ranked like one). A call's argument
+# (non-generic functions and field-wise constructors, not `mut` ones) or a
+# returned value of type S2 may be an S1 then, which the constructor
+# reads; `S2(e)` calls it explicitly. In 2/3 of the programs a function
+# without parameters of its own is overloaded, by functions of its name
+# with other parameter types and no defaults. Mojo picks the candidate
+# needing the fewest conversions (a Variant parameter takes any type,
+# with one); of several, the one that isn't an `@implicit` constructor if
+# only one isn't, else the call is ambiguous. `resolve` does the same,
+# and a call whose arguments make it pick another candidate, or tie, gets
+# them drawn again without conversions; no mutant changes an argument's
+# type to one that converts. The conv mutant passes a type that converts
+# only through another, or a converting place for a `mut` parameter; the
+# ambiguous mutant makes candidates tie; the overload mutant redefines a
+# function with its parameter types. The near misses pass a variable that
+# isn't ImplicitlyCopyable by conversion for a `var` parameter, and make
+# calls that another candidate could take too.
+#
 # Exceptions: half of the functions raise, `raises` (Error) or `raises
 # Xk` (X0, X1 are counted error types with a `code`), with `if c: raise
 # Xk(e)` in their bodies. A call of a raising function goes only where
@@ -395,6 +416,10 @@ comptime E_VNEW = 15
 comptime E_VGET = 16
 """`v[A]`, where the context knows v holds an A: a = the alternative,
 kids: the variable."""
+comptime E_CONV = 17
+"""An implicit conversion, `e` where a B is expected, e of a type A that
+B has an `@implicit` constructor from: a = that constructor (a function,
+FnDecl.conv), kids: e."""
 comptime E_VALN = 13
 """`V[k].n` or `Self.n`: a value parameter (tys[0] is the struct type)."""
 comptime E_PACK = 14
@@ -601,7 +626,12 @@ comptime STAT_KWARG = 43
 """Calls with a keyword argument, or using a default."""
 comptime STAT_VARIANT = 44
 """`isa` tests run."""
-comptime N_STATS = 45
+comptime STAT_CONV = 45
+"""Implicit conversions run."""
+comptime STAT_OVERLOAD = 46
+"""Calls of an overloaded function, or of a constructor of a struct with
+`@implicit` ones."""
+comptime N_STATS = 47
 comptime STAT_NAMES: List[String] = [
     "own",
     "required",
@@ -648,6 +678,8 @@ comptime STAT_NAMES: List[String] = [
     "ext",
     "kwarg",
     "variant",
+    "conv",
+    "overload",
 ]
 
 # Stage 3: ill-typed mutants (DECL_FUZZ_MUTANTS=1). Each program gets one
@@ -804,7 +836,22 @@ is expected, not a Variant: "cannot be converted". (A Variant of another
 order, `Variant[B, A](a)` for a `Variant[A, B]`, isn't an error there:
 Variant's constructor is `@implicit` over any type, checked only when the
 function is instantiated.)"""
-comptime N_MU = 47
+comptime MU_CONV = 47
+"""A value of type A where a B is expected, B with an `@implicit`
+constructor from a type that has one from A but none from A itself (one
+conversion only: "cannot be converted from 'A' to 'B'"), or a place of a
+type B converts from passed for a `mut` B ("l-value of type 'A' cannot be
+converted to reference")."""
+comptime MU_AMBIG = 48
+"""A call of an overloaded function (or of a struct's `@implicit`
+constructors) whose arguments make two candidates tie for the fewest
+conversions: "ambiguous call"."""
+comptime MU_OVERLOAD = 49
+"""Another function with a function's name and parameter types, the same
+signature or one differing only in its return type or in one parameter
+read instead of `mut` (or the other way round): "redefinition of
+function". (Read and `var`, or `var` and `mut`, may overload.)"""
+comptime N_MU = 50
 comptime MU_NAMES: List[String] = [
     "type",
     "use_moved",
@@ -853,6 +900,9 @@ comptime MU_NAMES: List[String] = [
     "teq",
     "kwarg",
     "variant",
+    "conv",
+    "ambiguous",
+    "overload",
 ]
 comptime MU_ODDS = 6
 """Each chance to apply the mutation is taken 1 time in MU_ODDS."""
@@ -952,7 +1002,14 @@ evaluates them as written."""
 comptime NR_VARIANT = 27
 """`v[A]` in the `else` of `if v.isa[B]():`, with two alternatives (v
 holds an A there)."""
-comptime N_NR = 28
+comptime NR_CONV = 28
+"""A variable of a type that isn't ImplicitlyCopyable passed by
+conversion for an owned (`var`) parameter, without `^` or `.copy()`: the
+`@implicit` constructor only reads it."""
+comptime NR_OVERLOAD = 29
+"""A call that another candidate (an overload, or another constructor)
+could take too, with more conversions."""
+comptime N_NR = 30
 comptime NR_NAMES: List[String] = [
     "disjoint",
     "read_alias",
@@ -982,6 +1039,8 @@ comptime NR_NAMES: List[String] = [
     "teq",
     "kwarg",
     "variant",
+    "conv",
+    "overload",
 ]
 comptime MARK_NEAR = "@@N@@"
 """In generated text, marks the line of the near miss."""
@@ -1355,6 +1414,10 @@ struct FnDecl(Copyable):
     default_expr), or -1; the ones with one are the last."""
     var kwonly: Int
     """The first keyword-only parameter (`*,` before it), or -1."""
+    var conv: Int
+    """For an `@implicit` constructor of struct conv (written in its body:
+    `@implicit def __init__(out self, p0: A)`, its single parameter, the
+    body's returns `self = e`), else -1. Its name is the struct's."""
 
 
 @fieldwise_init
@@ -1838,6 +1901,15 @@ struct Program(Movable):
     var carry_ty: Int
     """...and the type of X2's field `val` (a concrete Copyable struct), or
     -1."""
+    var no_conv: Int
+    """While positive, arguments and returns get no implicit conversions."""
+    var conv_body: Bool
+    """Whether the body being drawn is an `@implicit` constructor's (whose
+    result is assigned to self, never converted)."""
+    var init_text: Bool
+    """While such a body is written: returns are `self = e`."""
+    var dup_fn: Int
+    """For MU_OVERLOAD, the function redefining another, or -1."""
 
     def __init__(out self):
         self.tkind = []
@@ -1887,6 +1959,10 @@ struct Program(Movable):
         self.exceptions = False
         self.n_err = N_ERR
         self.carry_ty = -1
+        self.no_conv = 0
+        self.conv_body = False
+        self.init_text = False
+        self.dup_fn = -1
         self.facts = []
         self.vfacts = []
         self.vfacts_assert = []
@@ -3631,7 +3707,10 @@ struct Program(Movable):
         # struct headers: capability, fields over earlier structs only
         # (acyclic, like FJ's fields) that are at least as capable,
         # conformances, associated constants
-        var n_structs = data.draw(integers(1, 5))
+        # (at least three, mostly without parameters, for the conversion
+        # kinds: conversions are between those)
+        var conv_kind = self.conv_kind()
+        var n_structs = data.draw(integers(3 if conv_kind else 1, 5))
         var vwhere_kind = self.mutant == MU_VWHERE or self.near == NR_VWHERE
         var cond_kind = self.cond_kind()
         var swhere_kind = self.mutant == MU_SWHERE or self.near == NR_SWHERE
@@ -3649,11 +3728,15 @@ struct Program(Movable):
         )
         for s in range(n_structs):
             # (2/3 for the where kinds, which need conditional conformances)
-            var generic = data.draw(integers(0, 2)) < (2 if where_kind else 1)
+            var generic = data.draw(integers(0, 2)) < (
+                2 if where_kind else (0 if conv_kind else 1)
+            )
             # a value parameter for 1/4 of the others (3/4 for the value
-            # kinds), with one or two values
-            var valued = not generic and data.draw(integers(0, 3)) < (
-                3 if value_kind else 1
+            # kinds, none for the conversion kinds), with one or two values
+            var valued = (
+                not generic
+                and not conv_kind
+                and data.draw(integers(0, 3)) < (3 if value_kind else 1)
             )
             var values = List[Int]()
             if valued:
@@ -3991,17 +4074,30 @@ struct Program(Movable):
         for s in range(n_structs):
             if self.structs[s].valued:
                 valued_structs.append(s)
+        # (for the overload kinds, the first one has no parameters of its
+        # own, to be overloaded)
+        var ovl_kind = self.mutant == MU_AMBIG or self.near == NR_OVERLOAD
         for f in range(
-            data.draw(integers(2 if vwhere_kind or teq_kind else 0, 3))
+            data.draw(
+                integers(
+                    2 if vwhere_kind or teq_kind else (1 if ovl_kind else 0),
+                    3,
+                )
+            )
         ):
+            var plain_fn = ovl_kind and f == 0 and not teq_kind
             var bounds = List[Int]()
-            for _ in range(data.draw(integers(1 if teq_kind else 0, 2))):
+            for _ in range(
+                data.draw(integers(1 if teq_kind else 0, 0 if plain_fn else 2))
+            ):
                 bounds.append(pick(data, n_traits))
             # a value parameter for half of them (3/4 for the value kinds)
             var vi = -1
             var vs = -1
-            if len(valued_structs) > 0 and data.draw(integers(0, 3)) < (
-                3 if value_kind else 2
+            if (
+                len(valued_structs) > 0
+                and not plain_fn
+                and data.draw(integers(0, 3)) < (3 if value_kind else 2)
             ):
                 vs = valued_structs[pick(data, len(valued_structs))]
                 if len(bounds) == 2:
@@ -4080,8 +4176,11 @@ struct Program(Movable):
             # parameter, W, that no parameter mentions, so calls write it:
             # its bound has a make the body can build W values with
             var wparam = -1
-            if len(bounds) < 3 and data.draw(integers(0, 5)) < (
-                3 if self.mutant == MU_INFER else 1
+            if (
+                len(bounds) < 3
+                and not plain_fn
+                and data.draw(integers(0, 5))
+                < (3 if self.mutant == MU_INFER else 1)
             ):
                 var ws = List[Int]()
                 for u in range(n_traits):
@@ -4263,13 +4362,182 @@ struct Program(Movable):
                     teq_form^,
                     defaults^,
                     kwonly,
+                    -1,
                 )
             )
+        self.draw_conversions(data, n_structs)
+        self.draw_overloads(data, n_structs, mut_often)
         # variadic pack functions, in 3/4 of the programs (all for
         # pack_bound)
         if self.mutant == MU_PACK_BOUND or data.draw(integers(0, 3)) > 0:
             for _ in range(data.draw(integers(1, 2))):
                 self.draw_pack(data)
+
+    def conv_kind(self) -> Bool:
+        """Whether the mutant or near miss is about conversions."""
+        return (
+            self.mutant == MU_CONV
+            or self.mutant == MU_AMBIG
+            or self.near == NR_CONV
+            or self.near == NR_OVERLOAD
+        )
+
+    def draw_conversions(
+        mut self, mut data: ConjectureData, n_structs: Int
+    ) raises:
+        """`@implicit` constructors between struct types without
+        parameters, B from A, in 2/3 of the programs (all for the
+        conversion kinds): one to four, half of them from a type that already
+        converts to another (so that candidates can tie) or from one that
+        another converts to (chains). Not when B's only field is an A (the
+        field-wise constructor would have the same signature)."""
+        var kind = self.conv_kind()
+        if not kind and data.draw(integers(0, 2)) == 0:
+            return
+        var plain = List[Int]()
+        for t in self.type_pool([], n_structs):
+            if self.plain_struct(t):
+                plain.append(t)
+        if len(plain) < 2:
+            return
+        for _ in range(data.draw(integers(2 if kind else 1, 4))):
+            var a = plain[pick(data, len(plain))]
+            var b = plain[pick(data, len(plain))]
+            var edges = List[Int]()
+            for g in range(len(self.fns)):
+                if self.fns[g].conv >= 0:
+                    edges.append(g)
+            if len(edges) > 0 and data.draw(booleans()):
+                var g = edges[pick(data, len(edges))]
+                if data.draw(booleans()):
+                    a = self.fns[g].params[0]
+                else:
+                    a = self.fns[g].ret
+            ref fields = self.structs[self.tid[b]].fields
+            if (
+                a == b
+                or self.conv_fn(a, b) >= 0
+                or (len(fields) == 1 and fields[0] == a)
+            ):
+                continue
+            self.fns.append(
+                FnDecl(
+                    self.structs[self.tid[b]].name,
+                    [],
+                    [a],
+                    [CONV_READ],
+                    b,
+                    data.draw(integers(0, MAX_RANK - 1)),
+                    -1,
+                    [],
+                    -1,
+                    [],
+                    [],
+                    -1,
+                    [],
+                    [],
+                    [],
+                    [-1],
+                    -1,
+                    self.tid[b],
+                )
+            )
+
+    def related(self, p: Int, pool: List[Int]) -> List[Int]:
+        """Types in pool that an overload's parameter could have instead of
+        p for calls to tie, or to have another viable candidate: one that
+        p converts to or from, one that a type converts to as well as to
+        p, or a Variant (which anything converts to)."""
+        var out = List[Int]()
+        for t in pool:
+            if t == p:
+                continue
+            var rel = (
+                self.conv_fn(t, p) >= 0
+                or self.conv_fn(p, t) >= 0
+                or self.tkind[t] == VARIANT
+            )
+            for f in range(len(self.fns)):
+                if (
+                    self.fns[f].conv >= 0
+                    and self.fns[f].ret == p
+                    and self.conv_fn(self.fns[f].params[0], t) >= 0
+                ):
+                    rel = True
+            if rel:
+                out.append(t)
+        return out^
+
+    def draw_overloads(
+        mut self, mut data: ConjectureData, n_structs: Int, mut_often: Bool
+    ) raises:
+        """In 2/3 of the programs (all for the ambiguous kind and the
+        overload near miss), one or two functions with the name of one
+        without parameters of its own (`def g0(p0: S1) -> Int` and `def
+        g0(p0: S2, p1: Int) -> S1`), with other parameter types; none of
+        them has defaults (the first one's are dropped). For those kinds,
+        mostly the first one's types with one related (`related`)."""
+        var kind = self.mutant == MU_AMBIG or self.near == NR_OVERLOAD
+        if not kind and data.draw(integers(0, 2)) == 0:
+            return
+        var bases = List[Int]()
+        for f in range(len(self.fns)):
+            if len(self.fns[f].bounds) == 0 and self.fns[f].conv < 0:
+                bases.append(f)
+        if len(bases) == 0:
+            return
+        var f = bases[pick(data, len(bases))]
+        var n = len(self.fns[f].params)
+        self.fns[f].defaults = List[Int](length=n, fill=-1)
+        self.fns[f].kwonly = -1
+        var pool = self.type_pool([], n_structs)
+        for _ in range(data.draw(integers(1, 2))):
+            var params = List[Int]()
+            var convs = List[Int]()
+            if kind and n > 0 and data.draw(integers(0, 3)) > 0:
+                params = self.fns[f].params.copy()
+                var j = pick(data, n)
+                var rel = self.related(params[j], pool)
+                if len(rel) > 0:
+                    params[j] = rel[pick(data, len(rel))]
+                for _ in range(n):
+                    convs.append(draw_conv(data, mut_often))
+            else:
+                for _ in range(data.draw(integers(0, 3))):
+                    params.append(self.draw_sig_type(data, pool, -1))
+                    convs.append(draw_conv(data, mut_often))
+            var dup = False
+            for g in self.overloads(f):
+                if self.fns[g].params == params:
+                    dup = True
+            if dup:
+                continue
+            var raise_ty = self.fns[f].raise_ty if data.draw(booleans()) else -1
+            var m = len(params)
+            var name = self.fns[f].name
+            var ret = self.draw_sig_type(data, pool, -1)
+            self.fns.append(
+                FnDecl(
+                    name^,
+                    [],
+                    params^,
+                    convs^,
+                    ret,
+                    data.draw(integers(0, MAX_RANK)),
+                    -1,
+                    [],
+                    raise_ty,
+                    [],
+                    [],
+                    -1,
+                    [],
+                    [],
+                    [],
+                    List[Int](length=m, fill=-1),
+                    -1,
+                    -1,
+                )
+            )
 
     def int_method(self, m: Int) -> Bool:
         """Whether trait method m can combine a pack's elements: called on
@@ -4725,10 +4993,13 @@ struct Program(Movable):
             and self.tkind[ty] != VARIANT
             and self.chance(data, MU_TYPE)
         ):
+            # (not one that converts to ty)
             var others = List[Int]()
             for t in ctx.pool:
-                if t != ty:
+                if t != ty and self.conv_fn(t, ty) < 0:
                     others.append(t)
+            if len(others) == 0:
+                return self.gen(data, ctx, ty, size, pos, False, stmt_root)
             var saved = ctx.copy()
             self.mutated = True
             try:
@@ -4796,8 +5067,10 @@ struct Program(Movable):
             if v >= len(ctx.types) or not ctx.live[v] or ctx.excl[v]:
                 continue
             var at = self.alt_type(ctx.types[v], (x // 2) % 16)
-            if at != ty and (
-                pos == P_READ or self.cap_of(at, ctx.bounds) >= CAP_C
+            if (
+                at != ty
+                and self.conv_fn(at, ty) < 0
+                and (pos == P_READ or self.cap_of(at, ctx.bounds) >= CAP_C)
             ):
                 cands.append(x)
         if len(cands) == 0 or not self.chance(data, MU_VARIANT):
@@ -4806,6 +5079,399 @@ struct Program(Movable):
         var v = x // 32
         var at = self.alt_type(ctx.types[v], (x // 2) % 16)
         return self.mark(self.vget_expr(data, ctx, x, at, pos))
+
+    # ---- implicit conversions and overloading
+
+    def conv_fn(self, a: Int, b: Int) -> Int:
+        """B's `@implicit` constructor from A (types a, b), or -1."""
+        for f in range(len(self.fns)):
+            if (
+                self.fns[f].conv >= 0
+                and self.fns[f].params[0] == a
+                and self.fns[f].ret == b
+            ):
+                return f
+        return -1
+
+    def convs_into(self, b: Int, rank: Int) -> List[Int]:
+        """Type b's `@implicit` constructors below rank."""
+        var out = List[Int]()
+        for f in range(len(self.fns)):
+            if (
+                self.fns[f].conv >= 0
+                and self.fns[f].ret == b
+                and self.fns[f].rank < rank
+            ):
+                out.append(f)
+        return out^
+
+    def plain_struct(self, ty: Int) -> Bool:
+        """Whether ty is a struct type without parameters: implicit
+        conversions are only between those."""
+        if self.tkind[ty] != STRUCT:
+            return False
+        ref sd = self.structs[self.tid[ty]]
+        return not sd.generic and not sd.valued
+
+    def ctors(self, s: Int) -> List[Int]:
+        """Struct s's constructors, as candidates: its field-wise one,
+        -(s + 100) (apart from resolve's -1 and -2), and its `@implicit`
+        ones."""
+        var out: List[Int] = [-(s + 100)]
+        for g in range(len(self.fns)):
+            if self.fns[g].conv == s:
+                out.append(g)
+        return out^
+
+    def overloads(self, f: Int) -> List[Int]:
+        """The candidates a call of function f is resolved among: the
+        functions of its name, or for an `@implicit` constructor, its
+        struct's constructors."""
+        if self.fns[f].conv >= 0:
+            return self.ctors(self.fns[f].conv)
+        var out = List[Int]()
+        for g in range(len(self.fns)):
+            if self.fns[g].conv < 0 and self.fns[g].name == self.fns[f].name:
+                out.append(g)
+        return out^
+
+    def cand_params(self, c: Int) -> List[Int]:
+        if c >= 0:
+            return self.fns[c].params.copy()
+        return self.structs[-c - 100].fields.copy()
+
+    def cand_convs(self, c: Int) -> List[Int]:
+        if c >= 0:
+            return self.fns[c].convs.copy()
+        return List[Int](
+            length=len(self.structs[-c - 100].fields), fill=CONV_VAR
+        )
+
+    def conv_cost(self, at: Int, pt: Int, conv: Int) -> Int:
+        """The conversions an argument of type at needs for a parameter of
+        type pt passed conv, or -1 if it can't be: an `@implicit`
+        constructor's, or Variant's (over any type: whether it's an
+        alternative is checked when the function is instantiated)."""
+        if at == pt:
+            return 0
+        if conv == CONV_MUT:
+            return -1
+        if self.tkind[pt] == VARIANT or self.conv_fn(at, pt) >= 0:
+            return 1
+        return -1
+
+    def resolve(self, cands: List[Int], tys: List[Int], mut tied: Bool) -> Int:
+        """The candidate a call with arguments of types tys (positional)
+        picks: the one needing the fewest conversions; of several (tied
+        is then True), the one that isn't an `@implicit` constructor if
+        only one isn't, or the one that doesn't raise if only one
+        doesn't; an argument that isn't converted prefers a `var`
+        parameter if it's a value, a read one if it's a place. -1 if none
+        can take them, -2 if it's ambiguous: the tied ones are alike
+        (when they aren't, but no tie break above decides, Mojo may still
+        break the tie, so the first is returned)."""
+        tied = False
+        var best = -1
+        var winners = List[Int]()
+        for c in cands:
+            var ps = self.cand_params(c)
+            if len(ps) != len(tys):
+                continue
+            var cs = self.cand_convs(c)
+            var total = 0
+            for j in range(len(ps)):
+                var k = self.conv_cost(tys[j], ps[j], cs[j])
+                if k < 0:
+                    total = -1
+                    break
+                total += k
+            if total < 0:
+                continue
+            if best < 0 or total < best:
+                best = total
+                winners = [c]
+            elif total == best:
+                winners.append(c)
+        if len(winners) == 0:
+            return -1
+        if len(winners) == 1:
+            return winners[0]
+        tied = True
+        var plain = List[Int]()
+        var safe = List[Int]()
+        for c in winners:
+            if c < 0 or self.fns[c].conv < 0:
+                plain.append(c)
+            if c < 0 or self.fns[c].raise_ty == -1:
+                safe.append(c)
+        if len(plain) == 1:
+            return plain[0]
+        if len(safe) == 1:
+            return safe[0]
+        if (len(plain) > 0 and len(plain) < len(winners)) or (
+            len(safe) > 0 and len(safe) < len(winners)
+        ):
+            return winners[0]
+        for j in range(len(tys)):
+            var seen = -1
+            for c in winners:
+                var ps = self.cand_params(c)
+                if ps[j] != tys[j]:
+                    continue
+                var cv = self.cand_convs(c)[j]
+                if seen >= 0 and cv != seen:
+                    return winners[0]
+                seen = cv
+        return -2
+
+    def viable_others(self, cands: List[Int], c: Int, tys: List[Int]) -> Bool:
+        """Whether a candidate other than c could take arguments of types
+        tys too (with more conversions)."""
+        for d in cands:
+            if d == c:
+                continue
+            var ps = self.cand_params(d)
+            if len(ps) != len(tys):
+                continue
+            var cs = self.cand_convs(d)
+            var ok = True
+            for j in range(len(ps)):
+                if self.conv_cost(tys[j], ps[j], cs[j]) < 0:
+                    ok = False
+            if ok:
+                return True
+        return False
+
+    def arg_ty(self, k: Int) -> Int:
+        """The type of argument k as written (before a conversion)."""
+        if self.exprs[k].kind == E_CONV:
+            return self.exprs[self.exprs[k].kids[0]].ty
+        return self.exprs[k].ty
+
+    def resolution(
+        self, cands: List[Int], target: Int, params: List[Int], kids: List[Int]
+    ) -> Int:
+        """Whether a call of target with arguments kids (by parameter, all
+        given) for its parameters params is resolved as intended: 0 if
+        it picks target without a tie, 1 if not; for a mutant (an
+        argument of another type than its parameter's, not converted), 0
+        if no candidate takes it (or it's ambiguous), 1 if one does."""
+        var tys = List[Int]()
+        var off = False
+        for j in range(len(kids)):
+            tys.append(self.arg_ty(kids[j]))
+            if self.exprs[kids[j]].ty != params[j]:
+                off = True
+        var tied = False
+        var r = self.resolve(cands, tys, tied)
+        if off:
+            return 1 if r >= 0 else 0
+        return 0 if r == target and not tied else 1
+
+    def gen_conv(
+        mut self,
+        mut data: ConjectureData,
+        mut ctx: Ctx,
+        ty: Int,
+        conv: Int,
+        size: Int,
+    ) raises -> Int:
+        """For a position that converts (a call's argument passed conv, or
+        a return), expecting ty: perhaps `e` of a type A that ty has an
+        `@implicit` constructor from (read: the constructor's parameter
+        is), else -1. The conv mutant: an A that converts only through
+        another type. The conv near miss: a variable that isn't
+        ImplicitlyCopyable, for an owned parameter."""
+        if self.no_conv > 0 or not self.plain_struct(ty):
+            return -1
+        if self.wants(MU_CONV) and not self.in_branch(ctx):
+            # (A -> B -> ty, no A -> ty)
+            var cands = List[Int]()
+            for f in self.convs_into(ty, MAX_RANK + 2):
+                var b = self.fns[f].params[0]
+                for g in range(len(self.fns)):
+                    if self.fns[g].conv < 0 or self.fns[g].ret != b:
+                        continue
+                    var a = self.fns[g].params[0]
+                    if (
+                        a != ty
+                        and self.conv_fn(a, ty) < 0
+                        and has(ctx.pool, a)
+                        and not has(cands, a)
+                    ):
+                        cands.append(a)
+            if len(cands) > 0 and self.chance(data, MU_CONV):
+                var a = cands[pick(data, len(cands))]
+                var e = self.conv_payload(data, ctx, a, size)
+                return self.mark(e)
+        var fs = self.convs_into(ty, ctx.rank)
+        var conv_kind = (
+            self.mutant == MU_CONV
+            or self.mutant == MU_AMBIG
+            or self.near == NR_CONV
+            or self.near == NR_OVERLOAD
+        )
+        if len(fs) == 0 or data.draw(integers(0, 2)) < (1 if conv_kind else 2):
+            return -1
+        var f = fs[pick(data, len(fs))]
+        var a = self.fns[f].params[0]
+        var inner = -1
+        if conv == CONV_VAR and self.wants_near(NR_CONV):
+            var vs = List[Int]()
+            for v in range(len(ctx.types)):
+                if (
+                    ctx.live[v]
+                    and not ctx.excl[v]
+                    and ctx.types[v] == a
+                    and self.cap_of(a, ctx.bounds) < CAP_IC
+                ):
+                    vs.append(v)
+            if len(vs) > 0 and self.near_chance(data, NR_CONV):
+                var v = vs[pick(data, len(vs))]
+                ctx.touched[v] = True
+                inner = self.mark_near(self.spell(data, ctx, v, -1))
+        if inner < 0:
+            inner = self.conv_payload(data, ctx, a, size)
+        var text = self.exprs[inner].text
+        return self.add(E_CONV, f, ty, [inner], [], text^)
+
+    def checked_args(
+        mut self,
+        mut data: ConjectureData,
+        mut ctx: Ctx,
+        cands: List[Int],
+        target: Int,
+        params: List[Int],
+        convs: List[Int],
+        size: Int,
+        mut_call: Bool,
+        convert: Bool,
+    ) raises -> List[Int]:
+        """gen_args, for a call resolved among cands as target (all its
+        arguments given): if they make it pick another (or tie), they're
+        drawn again without conversions; STUCK if a mutant's argument is
+        still taken by a candidate."""
+        if len(cands) < 2:
+            return self.gen_args(
+                data, ctx, params, convs, size, mut_call, convert
+            )
+        var saved = ctx.copy()
+        var state = self.mutation_state()
+        var kids = self.gen_args(
+            data, ctx, params, convs, size, mut_call, convert
+        )
+        if self.resolution(cands, target, params, kids) == 0:
+            return kids^
+        ctx = saved^
+        self.restore_mutation(state)
+        self.no_conv += 1
+        try:
+            kids = self.gen_args(
+                data, ctx, params, convs, size, mut_call, False
+            )
+        except err:
+            self.no_conv -= 1
+            raise err^
+        self.no_conv -= 1
+        if self.resolution(cands, target, params, kids) != 0:
+            raise Error("STUCK")
+        return kids^
+
+    def overload_near(
+        mut self,
+        mut data: ConjectureData,
+        cands: List[Int],
+        target: Int,
+        kids: List[Int],
+    ) raises -> Bool:
+        """Whether to make the overload near miss with this call: another
+        candidate could take its arguments too."""
+        if not self.wants_near(NR_OVERLOAD) or len(cands) < 2:
+            return False
+        var tys = List[Int]()
+        for k in kids:
+            tys.append(self.arg_ty(k))
+        return self.viable_others(cands, target, tys) and self.near_chance(
+            data, NR_OVERLOAD
+        )
+
+    def ambig_call(
+        mut self,
+        mut data: ConjectureData,
+        mut ctx: Ctx,
+        f: Int,
+        ty: Int,
+        size: Int,
+    ) raises -> Int:
+        """MU_AMBIG: a call of f (non-generic, no `mut` parameters) whose
+        arguments' types make candidates tie for the fewest conversions
+        (none of them, or several, the field-wise constructor), or -1."""
+        var cands = self.overloads(f)
+        var params = self.fns[f].params.copy()
+        var convs = self.fns[f].convs.copy()
+        if len(cands) < 2 or has(convs, CONV_MUT):
+            return -1
+        var n = len(params)
+        var opts = List[List[Int]]()
+        for j in range(n):
+            var o = List[Int]()
+            for t in ctx.pool:
+                if self.conv_cost(t, params[j], convs[j]) >= 0:
+                    o.append(t)
+            opts.append(o^)
+        var found = List[Int]()
+        for _ in range(8):
+            var tys = List[Int]()
+            for j in range(n):
+                tys.append(opts[j][pick(data, len(opts[j]))])
+            # (a `mut` parameter takes only a place: not counted)
+            var with_mut = False
+            for c in cands:
+                if c < 0 or not has(self.fns[c].convs, CONV_MUT):
+                    continue
+                var ps = self.cand_params(c)
+                if len(ps) != n:
+                    continue
+                var ok = True
+                for j in range(n):
+                    if (
+                        ps[j] != tys[j]
+                        and self.conv_cost(tys[j], ps[j], CONV_READ) < 0
+                    ):
+                        ok = False
+                if ok:
+                    with_mut = True
+            var tied = False
+            if not with_mut and self.resolve(cands, tys, tied) == -2:
+                found = tys^
+                break
+        if len(found) == 0 or not self.chance(data, MU_AMBIG):
+            return -1
+        var kids = List[Int]()
+        for j in range(n):
+            if found[j] == params[j]:
+                kids.append(self.gen_arg(data, ctx, found[j], convs[j], size))
+            else:
+                kids.append(self.gen_typed(data, ctx, found[j], size, P_READ))
+        var text = String(self.fns[f].name, "(", self.args_text(kids, 0), ")")
+        return self.mark(self.add(E_CALL, f, ty, kids^, [], text^))
+
+    def conv_payload(
+        mut self, mut data: ConjectureData, mut ctx: Ctx, a: Int, size: Int
+    ) raises -> Int:
+        """An expression of type a, read, to be converted: no mutant
+        changes its type (another type might convert too)."""
+        var mutant = self.mutant
+        if mutant == MU_TYPE or mutant == MU_VALUE or mutant == MU_VARIANT:
+            self.mutant = -1
+        var e: Int
+        try:
+            e = self.gen_typed(data, ctx, a, size, P_READ)
+        except err:
+            self.mutant = mutant
+            raise err^
+        self.mutant = mutant
+        return e
 
     def sw_needed(
         self, tys: List[Int], keys: List[Int], j: Int, base: List[Int]
@@ -5060,6 +5726,41 @@ struct Program(Movable):
             self.mark_impl = i
             self.mutated = True
             return
+        if kind == MU_OVERLOAD:
+            # a function's copy, perhaps with another return type or one
+            # parameter read instead of `mut` or the other way round
+            # (read and `var`, or `var` and `mut`, may overload: a place
+            # picks read or `mut`, a value `var`), written after it
+            var cands = List[Int]()
+            for f in range(len(self.fns)):
+                if self.fns[f].conv < 0:
+                    cands.append(f)
+            if len(cands) == 0:
+                return
+            var f = cands[pick(data, len(cands))]
+            var d = self.fns[f].copy()
+            var form = pick(data, 3)
+            if form == 1:
+                var others = List[Int]()
+                for t in self.fn_pool(f):
+                    if t != d.ret:
+                        others.append(t)
+                if len(others) > 0:
+                    d.ret = others[pick(data, len(others))]
+            elif form == 2:
+                var js = List[Int]()
+                for j in range(len(d.params)):
+                    if d.convs[j] == CONV_READ or d.convs[j] == CONV_MUT:
+                        js.append(j)
+                if len(js) > 0:
+                    var j = js[pick(data, len(js))]
+                    d.convs[j] = (
+                        CONV_MUT if d.convs[j] == CONV_READ else CONV_READ
+                    )
+            self.fns.append(d^)
+            self.dup_fn = len(self.fns) - 1
+            self.mutated = True
+            return
         if kind == MU_CAP:
             # (struct, the least capability of its fields)
             var cands = List[Int]()
@@ -5230,7 +5931,7 @@ struct Program(Movable):
         elif root:
             r = self.gen(data, ctx, ret, size, P_OWNED, True, True)
         else:
-            r = self.gen_typed(data, ctx, ret, size, P_OWNED, True)
+            r = self.gen_ret(data, ctx, ret, size)
         if self.keep_dead >= 0:
             # a mut_uninit mutant: Mojo reports the `mut` argument left
             # uninitialized at the return
@@ -5251,6 +5952,17 @@ struct Program(Movable):
             Body(stmts^, r, ctx.self_print, self.died, ctx.param_names.copy())
         )
         return len(self.bodies) - 1
+
+    def gen_ret(
+        mut self, mut data: ConjectureData, mut ctx: Ctx, ty: Int, size: Int
+    ) raises -> Int:
+        """A returned value, perhaps converted (not in an `@implicit`
+        constructor, whose result is assigned to self)."""
+        if not self.conv_body:
+            var e = self.gen_conv(data, ctx, ty, CONV_VAR, size)
+            if e >= 0:
+                return e
+        return self.gen_typed(data, ctx, ty, size, P_OWNED, True)
 
     def is_deinit_self(self, v: Int) -> Bool:
         """Whether v is self in a `deinit self` method's body: left moved,
@@ -5582,7 +6294,9 @@ struct Program(Movable):
             # decide is of that arm's type in the whole body)
             _ = self.refine_ctx(ctx)
             var ret = self.fns[f].ret
+            self.conv_body = self.fns[f].conv >= 0
             self.fns[f].body = self.gen_body(data, ctx^, ret)
+            self.conv_body = False
             self.facts = []
             self.vfacts = []
             self.vfacts_assert = []
@@ -6189,7 +6903,7 @@ struct Program(Movable):
             if ctx.kinds[v] == V_MUT and not ctx.live[v] and v != left:
                 out.append(self.gen_reinit(data, ctx, v))
         ctx.new_statement()
-        var e = self.gen_typed(data, ctx, ctx.ret, BODY_SIZE - 1, P_OWNED, True)
+        var e = self.gen_ret(data, ctx, ctx.ret, BODY_SIZE - 1)
         if left >= 0:
             e = self.mark(e)
         # (op 1: `_died()` first)
@@ -7618,8 +8332,10 @@ struct Program(Movable):
         convs: List[Int],
         size: Int,
         mut_call: Bool,
+        convert: Bool = False,
     ) raises -> List[Int]:
-        """A call's arguments, in order. For a move_copy near miss, after
+        """A call's arguments, in order (perhaps implicitly converted, with
+        convert). For a move_copy near miss, after
         an argument `x^` (not an Int), the later ones may use x: Mojo moves
         it at the call, after evaluating them. Not as a place passed read,
         which would borrow it (an aliasing error): such an argument gets
@@ -7638,7 +8354,14 @@ struct Program(Movable):
             var later = j < len(params) - 1
             if moved < 0 or not self.wants_near(NR_MOVE_COPY):
                 var k = self.gen_arg(
-                    data, ctx, params[j], convs[j], size, mut_call, later
+                    data,
+                    ctx,
+                    params[j],
+                    convs[j],
+                    size,
+                    mut_call,
+                    later,
+                    convert,
                 )
                 kids.append(k)
                 if (
@@ -7656,7 +8379,7 @@ struct Program(Movable):
             var saved = ctx.copy()
             var state = self.mutation_state()
             var k = self.gen_arg(
-                data, ctx, params[j], convs[j], size, mut_call, later
+                data, ctx, params[j], convs[j], size, mut_call, later, convert
             )
             ctx.live[moved] = False
             ctx.kinds[moved] = moved_kind
@@ -7674,7 +8397,14 @@ struct Program(Movable):
                     ctx.live[moved] = False
                     ctx.kinds[moved] = moved_kind
                     k = self.gen_arg(
-                        data, ctx, params[j], convs[j], size, mut_call, later
+                        data,
+                        ctx,
+                        params[j],
+                        convs[j],
+                        size,
+                        mut_call,
+                        later,
+                        convert,
                     )
             if self.uses_var(k, moved):
                 k = self.mark_near(k)
@@ -7696,10 +8426,23 @@ struct Program(Movable):
         size: Int,
         mut_call: Bool = False,
         later: Bool = False,
+        convert: Bool = False,
     ) raises -> Int:
-        """An argument; mut_call says the call has `mut` arguments, and
-        later that more arguments follow this one."""
+        """An argument; mut_call says the call has `mut` arguments, later
+        that more arguments follow this one, and convert that it may be
+        implicitly converted."""
         if conv == CONV_MUT:
+            # MU_CONV: a place of a type that converts to ty (a reference
+            # can't be converted)
+            if convert and self.wants(MU_CONV) and not self.in_branch(ctx):
+                var froms = List[Int]()
+                for f in self.convs_into(ty, MAX_RANK + 2):
+                    var a = self.fns[f].params[0]
+                    if len(self.mut_places(ctx, a)) > 0:
+                        froms.append(a)
+                if len(froms) > 0 and self.chance(data, MU_CONV):
+                    var a = froms[pick(data, len(froms))]
+                    return self.mark(self.take_place(data, ctx, a))
             return self.take_place(data, ctx, ty)
         if conv == CONV_READ and ty != self.int_ty:
             # near misses: a read argument that is a field disjoint from a
@@ -7751,6 +8494,10 @@ struct Program(Movable):
             if len(bad) > 0 and self.chance(data, MU_ALIAS):
                 var p = bad[pick(data, len(bad))]
                 return self.mark(self.spell(data, ctx, p // 64, p % 64 - 1))
+        if convert:
+            var e = self.gen_conv(data, ctx, ty, conv, size)
+            if e >= 0:
+                return e
         return self.gen_typed(
             data, ctx, ty, size, P_OWNED if conv == CONV_VAR else P_READ
         )
@@ -9581,7 +10328,16 @@ struct Program(Movable):
                 near = True
             var fts = self.fields_of(ty)
             var vars = List[Int](length=len(fts), fill=CONV_VAR)
-            var kids = self.gen_args(data, ctx, fts, vars, sub, False)
+            # (a struct without parameters: its fields may be converted,
+            # and it may have `@implicit` constructors too)
+            var plain = self.plain_struct(ty)
+            var cands = self.ctors(self.tid[ty]) if plain else List[Int]()
+            var target = -(self.tid[ty] + 100)
+            var kids = self.checked_args(
+                data, ctx, cands, target, fts, vars, sub, False, plain
+            )
+            if self.overload_near(data, cands, target, kids):
+                near = True
             kids = self.where_copies(kids)
             var text = String(
                 self.cty(ty, ctx) if bad == "" else bad,
@@ -9957,6 +10713,15 @@ struct Program(Movable):
             ctx.raised.append(r)
         var targs = List[Int]()
         var n_tp = len(self.fns[f].bounds)
+        if (
+            n_tp == 0
+            and self.wants(MU_AMBIG)
+            and not self.in_branch(ctx)
+            and not self.in_const_if(ctx)
+        ):
+            var amb = self.ambig_call(data, ctx, f, ty, half)
+            if amb >= 0:
+                return amb
         if n_tp > 0:
             targs = self.call_assignment(f, ty, ctx)
             for i in range(n_tp):
@@ -10177,7 +10942,13 @@ struct Program(Movable):
             if given[j]:
                 gparams.append(params[j])
                 gconvs.append(convs[j])
-        var gkids = self.gen_args(data, ctx, gparams, gconvs, half, mut_call)
+        # (a function without parameters of its own: its arguments may be
+        # converted, and it may be overloaded)
+        var cands = self.overloads(f) if n_tp == 0 else List[Int]()
+        var gkids = self.checked_args(
+            data, ctx, cands, f, gparams, gconvs, half, mut_call, n_tp == 0
+        )
+        var onear = self.overload_near(data, cands, f, gkids)
         var kids = List[Int](length=len(params), fill=-1)
         var gi = 0
         for j in range(len(params)):
@@ -10267,7 +11038,7 @@ struct Program(Movable):
                     gap = True
             if out_of_order or gap:
                 knear = True
-        if vnear or tnear or knear:
+        if vnear or tnear or knear or onear:
             return self.mark_near(e)
         return self.mark(e) if (
             bad_i >= 0 or vbad or no_infer or cond_bad or use_j >= 0 or kw_bad
@@ -10333,7 +11104,12 @@ struct Program(Movable):
         var n = len(kids)
         var extra = String()
         var bare_last = False
-        if self.wants(MU_KWARG) and not self.in_branch(ctx):
+        # (not for an overloaded function: another might take the call)
+        if (
+            self.wants(MU_KWARG)
+            and not self.in_branch(ctx)
+            and len(self.overloads(f)) < 2
+        ):
             var forms = List[Int]()
             forms.append(0)
             if q > 0:
@@ -10555,6 +11331,9 @@ struct Program(Movable):
             self.stats[STAT_REF] += len(self.exprs[e].tys)
             var v = self.eval(kids[0], frame, targs)
             return self.vkids[v][a]
+        if kind == E_CONV:
+            self.stats[STAT_CONV] += 1
+            return self.call(-1, a, -1, kids, [CONV_READ], frame, targs, [])
         if kind == E_VNEW:
             var moved = List[Int]()
             var x = self.eval_arg(kids[0], frame, targs, moved)
@@ -10583,6 +11362,8 @@ struct Program(Movable):
             if self.tkind[ty] == RES:
                 self.stats[STAT_RES] += 1
                 return self.new_value(-2, 0, vals^)
+            if self.plain_struct(ty) and len(self.ctors(self.tid[ty])) > 1:
+                self.stats[STAT_OVERLOAD] += 1
             return self.new_value(self.tid[ty], 0, vals^)
         if kind == E_METHOD:
             if self.tkind[self.exprs[kids[0]].ty] == ASSOC:
@@ -10630,6 +11411,8 @@ struct Program(Movable):
                 tys.append(self.subst(self.exprs[k].ty, targs))
             return self.pack_eval(a, vals, tys)
         # E_CALL
+        if len(self.fns[a].bounds) == 0 and len(self.overloads(a)) > 1:
+            self.stats[STAT_OVERLOAD] += 1
         if len(self.fns[a].bounds) > 0:
             self.stats[STAT_GENERIC] += 1
         if has(self.fns[a].bounds, -1):
@@ -11362,6 +12145,16 @@ struct Program(Movable):
             return text^
         if s.kind == S_RETURN:
             var died = String(indent, "_died()\n") if s.a == 1 else String()
+            if self.init_text:
+                return String(
+                    died,
+                    indent,
+                    "self = ",
+                    self.exprs[s.e].text,
+                    "\n",
+                    indent,
+                    "return\n",
+                )
             return String(died, indent, "return ", self.exprs[s.e].text, "\n")
         if s.kind == S_REF:
             return String(
@@ -11513,7 +12306,10 @@ struct Program(Movable):
             s += self.stmt_text(st, indent)
         if body.died:
             s += String(indent, "_died()\n")
-        s += String(indent, "return ", self.exprs[body.ret].text, "\n")
+        if self.init_text:
+            s += String(indent, "self = ", self.exprs[body.ret].text, "\n")
+        else:
+            s += String(indent, "return ", self.exprs[body.ret].text, "\n")
         return s^
 
     def sig_text(
@@ -11728,6 +12524,17 @@ struct Program(Movable):
                 )
             if counted:
                 s += self.counted_text(st, names)
+            for f in range(len(self.fns)):
+                if self.fns[f].conv != st:
+                    continue
+                s += String(
+                    "\n    @implicit\n    def __init__(out self, p0: ",
+                    self.ty_str(self.fns[f].params[0], names, -1),
+                    "):\n",
+                )
+                self.init_text = True
+                s += self.body_text(self.fns[f].body, "        ")
+                self.init_text = False
             for i in range(len(self.structs[st].k_traits)):
                 s += String(
                     "    comptime K",
@@ -11858,6 +12665,8 @@ struct Program(Movable):
             self.alias_ty = -1
         var prefixes = materialize[CONV_PREFIX]()
         for f in range(len(self.fns)):
+            if self.fns[f].conv >= 0:
+                continue  # (in its struct)
             var fn_names = self.fn_names(f)
             ref fd = self.fns[f]
             s += String("def ", fd.name)
@@ -11924,7 +12733,7 @@ struct Program(Movable):
             if len(conds) > 0:
                 s += " where " + " and ".join(conds)
             s += ":"
-            if f == self.sw_fn:
+            if f == self.sw_fn or f == self.dup_fn:
                 s += MARK
             if f == self.sw_near_fn:
                 s += MARK_NEAR
