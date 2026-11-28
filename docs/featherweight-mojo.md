@@ -3284,6 +3284,95 @@ with the formatted generator 300 stage 2 programs, 200 mutants and 200
 near misses of all kinds (seeds 9491-9493). No new bug: through holders, Mojo's initialization, mutability
 and exclusivity checks matched the generator's, as through bindings.
 
+## More patterns: `ref` names, `Optional`, `comptime match`
+
+The reference ("Compound statements") lists the patterns Mojo has:
+literals, `_`, names, `|`, `== e`, tuples, struct and initializer-list
+patterns, enum cases (`.Some(x)`, `.None`) and lists
+(`[first, *middle, last]`), with `as` and `var`/`ref` names; `if case`,
+`while case`; and `comptime match`, whose subject is a compile-time
+value. Probes on 2026112805:
+- **`ref` names.** `case S(f0=ref x, f1=_) = v` (or in a `match v:`)
+  binds a reference to `v.f0` that writes through (`x = 5` changes
+  `v.f0`), where a plain name is read-only. On a read parameter it's
+  immutable ("expression must be mutable in assignment"); after `var w
+  = v^` it's "use of uninitialized value 'v'", like a `ref` binding.
+- **Optional.** `match Optional[S](e):` with `case .Some(S(f0=x, f1=_)):`
+  and `case .None:`, `if case .Some(s) = f(...)`, `.Some(3)`, `.Some(==
+  3 | 4)`, `.Some(var r)` (moving a Movable payload out of a temporary),
+  `.Some(ref s)` on a variable, all work. A case Optional doesn't have
+  is "'Nope' is not a case of 'Optional[S]'"; `.Some(s)` on a struct is
+  "cannot resolve inferred member without a contextual type".
+- **`comptime match`** works on a function's value parameter and on
+  `Self.n` (`comptime match Self.n - 1:` with `case 2:`, `case 3 | -1:`,
+  `case _:`), at compile time too. The cases that aren't selected are
+  still checked (a use after a move in one is reported), as `comptime
+  if`'s dead branch is here. A name case binds the value (`case x:
+  return x`).
+
+In FM:
+- **`ref` names:** a struct pattern on a variable may bind a field with
+  `ref bK` (PK_REF), a binding that isn't read-only (`Ctx.ref_ro`), so
+  the write spellings use it too.
+- **Optional subjects:** a `case` clause or a `match` may take a
+  temporary `Optional[T](e)`, `Optional[T](None)` (a quarter of the
+  time) or a ternary of the two (E_OPT; the evaluator keeps a value
+  with whether it's Some), with cases `.Some(p)` (p any pattern for T)
+  and `.None` (PK_SOME, PK_NONE). A `match` has `.None` once, and after
+  `.Some(<irrefutable>)` only `.None`: no unreachable cases, as for the
+  other subjects; nor a literal twice inside `.Some` (#7828).
+- **`comptime match n + d:`** (S_CMATCH, d in -1..1) on the function's
+  value parameter or, in a body of a struct with one, on `Self.n`, with
+  one to three cases of distinct literals, mostly near the values the
+  struct is used with, and perhaps `case _:`. As in a `comptime if`,
+  outer variables are read-only in the cases, which are drawn like a
+  constant `if`'s branches (no mutants), and not where conditional types
+  are (a case might decide one).
+
+| Kind | What | Mojo's error, or why it's valid |
+|---|---|---|
+| pat_ro | an assignment or `mut` argument through a name binding of a variable's field | expression must be mutable |
+| pat_enum | `.Nope(p)` (or `.Value`, `.none`, `.some`) on an Optional; `.Some(_)` on a struct | not a case of 'Optional[...]'; cannot resolve inferred member |
+| near pat_ref | a write through a `ref` name binding | it writes the subject's field |
+
+**Found: a `var` payload in a later case of a `match` on a temporary.**
+`match Optional[Int](3):` with `case .Some(100):` then `case
+.Some(var b):` is "use of uninitialized value '(pattern child)'" at the
+first case; `match (3, 4):` with `case (100, _):` then `case (var b,
+_):` is "use of uninitialized value '(tuple element)'". A plain name, a
+variable subject, a temporary struct, or `if case` / `elif case` work.
+It's #7767's family (a `var` moving part of a temporary while another
+pattern tests it), in a form that issue and its comments don't show
+([comment](https://github.com/modular/modular/issues/7767#issuecomment-7244837645)). The workaround: no `var` payload in a
+`match` on an Optional (DECL_FUZZ_NO_ENUM_VAR_WORKAROUND=1 lifts it: 6
+of 300 stage 2 programs then fail to build).
+
+**Found: #7609 more widely.** `guard case .Some(b) = Optional[T](x.copy())
+else:` in `def g[T: Copyable & Deinitable](x: T) -> Int where
+conforms_to(T, Writable)` crashes the compiler ("Crash parsing
+statement"), even when g is never called, on 2026112705 and 2026112805.
+#7609 (open, accepted) has `where conforms_to(T, Deinitable)` and a `var`
+binding of an argument; here the trait is any, the binding a plain name,
+the subject a temporary. `.Some(_)`, `if case`, or the trait in the bound
+compile ([comment](https://github.com/modular/modular/issues/7609#issuecomment-7244838095)). It came up as 4 BUILD_CRASHes
+among 150 pattern mutants, before the workaround for #7811 kept
+Optional payloads off types mentioning a type parameter in bodies with
+a `where` (which also avoids this).
+
+In 1,000 stage 2 programs (seed 9561), 117 write a `ref` name, 341 an
+Optional pattern and 108 a `comptime match`; Optional subjects are
+matched 1,823 times, in 180 programs, and `comptime match` runs 651
+times, in 24 (few functions with value parameters are called).
+
+**Validation**, on nightly 1.3.0.dev2026112805, with the final generator:
+everything OK, 400 stage 2 programs, 300 mutants and 300 near misses of
+all kinds, 200 of the older pattern mutants, 150 pat_enum and 217 pat_ro
+mutants, and 125 pat_ref near misses (seeds 9541-9559; those two kinds
+need a write to a bound field, which few attempts reach, so proptest
+gives up early). The rounds before (seeds 9511-9538) found the two
+bugs above and a generator bug: a `try` around a draw in `opt_type`
+caught proptest's stop, which then drew from a frozen test case.
+
 ## Beyond the paths
 
 Mojo features FM leaves out for now:
@@ -3311,5 +3400,8 @@ Mojo features FM leaves out for now:
   values used through a trait both arms conform to (`id(p).get()`),
   conditions on Bool parameters, and `mut` packs (`bump(*args, *args)`,
   "aliasing values passed mutably").
-- **More patterns:** enum cases (`Optional`, `__enum`), list patterns,
-  `ref` names, `while case`, `comptime match`, clauses in `comptime if`.
+- **More patterns:** list patterns (FM has no lists), `while case`
+  (a subject that changes per iteration), `__enum` types of the
+  program's own, Optional variables and results, `as`, initializer-list
+  patterns, type cases in `comptime match` (`case == Int:`), and clauses
+  in `comptime if`.

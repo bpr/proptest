@@ -225,6 +225,17 @@
 # `var hN = hM`, whose `hN.p[]` and `at(hN)` are bindings like `rN`: a
 # reference embedded in a value, which Mojo checks as it checks a binding.
 #
+# More patterns: a struct pattern on a variable may bind a field with `ref
+# bK` (writable through, where a plain name is read-only); a `case` clause
+# or a `match` may take a temporary Optional, `Optional[T](e)`,
+# `Optional[T](None)` or a ternary of the two, with `.Some(p)` and `.None`
+# cases (no `var` payload in a `match`: modular/modular#7767's form); and a
+# body with a value parameter, a function's n or a struct's `Self.n`, may
+# have `comptime match n + d:` with literal cases, drawn like `comptime
+# if`'s branches. The pat_ro mutant writes through a read-only name
+# binding, pat_enum writes `.Nope(p)` or `.Some(_)` on a struct; the
+# pat_ref near miss writes through a `ref` one.
+#
 # Exceptions: half of the functions raise, `raises` (Error) or `raises
 # Xk` (X0, X1 are counted error types with a `code`), with `if c: raise
 # Xk(e)` in their bodies. A call of a raising function goes only where
@@ -438,6 +449,9 @@ comptime E_VNEW = 15
 comptime E_VGET = 16
 """`v[A]`, where the context knows v holds an A: a = the alternative,
 kids: the variable."""
+comptime E_OPT = 18
+"""`Optional[T](e)` (a = 1, kids: e) or `Optional[T](None)` (a = 0), T its
+type (only as a pattern's subject)."""
 comptime E_CONV = 17
 """An implicit conversion, `e` where a B is expected, e of a type A that
 B has an `@implicit` constructor from: a = that constructor (a function,
@@ -502,6 +516,12 @@ comptime S_ISA = 19
 orelse."""
 comptime S_VSET = 20
 """`v.set[A](e)` (target = v's slot, e = the value, a = the alternative)."""
+comptime S_CMATCH = 21
+"""`comptime match n + d:` (e = n, an E_VALN; a = d, name = the subject),
+its S_CMCASE cases (body)."""
+comptime S_CMCASE = 22
+"""`case k:`, `case k | l:` or `case _:` (a = how many literals, target and
+e2 = them), body."""
 
 # patterns (PatNode.kind)
 comptime PK_WILD = 0
@@ -520,6 +540,13 @@ comptime PK_STRUCT = 6
 """`Head(f=p, ...)` (name: the head): fields and their patterns, kids."""
 comptime PK_TUPLE = 7
 """`(p, ...)`: the elements' patterns, kids."""
+comptime PK_REF = 8
+"""`ref name`: a `ref` binding to a field of a variable subject, which
+writes through (push False)."""
+comptime PK_SOME = 9
+"""`.Some(p)` (an Optional's; name = the case's name, kids: p)."""
+comptime PK_NONE = 10
+"""`.None`."""
 
 # clauses of an `if`, `guard` or `case`
 comptime CL_BOOL = 0
@@ -660,7 +687,11 @@ comptime STAT_MUT_ACC = 48
 """Places read or passed through a `mut self` accessor."""
 comptime STAT_HOLDER = 49
 """Holders (`var hN = H(Pointer(to=x))`) made."""
-comptime N_STATS = 50
+comptime STAT_OPTIONAL = 50
+"""Optional subjects matched against `.Some` or `.None`."""
+comptime STAT_CMATCH = 51
+"""`comptime match` statements run."""
+comptime N_STATS = 52
 comptime STAT_NAMES: List[String] = [
     "own",
     "required",
@@ -712,6 +743,8 @@ comptime STAT_NAMES: List[String] = [
     "union",
     "mut_accessor",
     "holder",
+    "optional",
+    "cmatch",
 ]
 
 # Stage 3: ill-typed mutants (DECL_FUZZ_MUTANTS=1). Each program gets one
@@ -892,7 +925,15 @@ of uninitialized value"), or the function declared with one origin,
 comptime MU_REF_MUT = 51
 """A `mut self` accessor (`x.f0_mut()`) on a read-only variable: "invalid
 use of mutating method on rvalue"."""
-comptime N_MU = 52
+comptime MU_PAT_RO = 52
+"""A write (an assignment, a `mut` argument) through a pattern's name
+binding of a variable's field, which is read-only: "expression must be
+mutable"."""
+comptime MU_PAT_ENUM = 53
+"""An enum-case pattern for a case Optional doesn't have (`.Nope(p)`:
+"'Nope' is not a case of 'Optional[S1]'"), or on a struct subject
+(`.Some(_)`: "cannot resolve inferred member")."""
+comptime N_MU = 54
 comptime MU_NAMES: List[String] = [
     "type",
     "use_moved",
@@ -946,6 +987,8 @@ comptime MU_NAMES: List[String] = [
     "overload",
     "ref_union",
     "ref_mut",
+    "pat_ro",
+    "pat_enum",
 ]
 comptime MU_ODDS = 6
 """Each chance to apply the mutation is taken 1 time in MU_ODDS."""
@@ -1058,7 +1101,10 @@ variable (`u0(x.f0, x.f1, 1)`), a read-only decoy for a read (the result
 is then immutable), or the place twice (`u0(x, x, 1)`: since nightly
 2026112805, two `ref` parameters may take one mutable place; 2026112705
 rejected it as aliasing)."""
-comptime N_NR = 31
+comptime NR_PAT_REF = 31
+"""A write through a pattern's `ref` name binding (`case S1(f0=ref b3) =
+v` then `b3 = e`): it writes the subject's field."""
+comptime N_NR = 32
 comptime NR_NAMES: List[String] = [
     "disjoint",
     "read_alias",
@@ -1091,6 +1137,7 @@ comptime NR_NAMES: List[String] = [
     "conv",
     "overload",
     "ref_union",
+    "pat_ref",
 ]
 comptime MARK_NEAR = "@@N@@"
 """In generated text, marks the line of the near miss."""
@@ -4788,7 +4835,7 @@ struct Program(Movable):
         var k = self.exprs[e].kind
         if k == E_LIT or k == E_K or k == E_VALN:
             return True
-        if k != E_BIN and k != E_TERN:
+        if k != E_BIN and k != E_TERN and k != E_OPT:
             return False
         for kid in self.exprs[e].kids:
             if not self.is_const(kid):
@@ -7665,7 +7712,7 @@ struct Program(Movable):
                 var src = String(ctx.ref_names[b].split(".")[0])
                 var e = self.add(E_LIT, 0, self.int_ty, [], [], src^)
                 return self.holder_stmt(ctx, v, f, e, 2)
-        var e = self.spell(data, ctx, v, f, True)
+        var e = self.spell(data, ctx, v, f, True, True)
         if mode == 1:
             return self.holder_stmt(ctx, v, f, e, 1)
         var name = String("r", ctx.counter)
@@ -7725,6 +7772,7 @@ struct Program(Movable):
         v: Int,
         f: Int,
         write: Bool = False,
+        bind: Bool = False,
     ) raises -> Int:
         """The place `v` or `v.f<f>` (as place_expr), perhaps spelled
         through a `ref`: an accessor `v.f<f>_ref()`, a binding to the place,
@@ -7734,6 +7782,34 @@ struct Program(Movable):
         to the place (or bind it), not through a pattern's binding, which
         is read-only."""
         var e = self.place_expr(ctx, v, f)
+        # a write (not a binding) through a pattern's name binding of the
+        # place: a read-only one for pat_ro, a `ref` one for the near miss
+        if write and not bind:
+            var ro = List[Int]()
+            var rw = List[Int]()
+            for b in range(len(ctx.ref_names)):
+                if (
+                    ctx.ref_var[b] == v
+                    and ctx.ref_field[b] == f
+                    and ctx.ref_names[b].startswith("b")
+                ):
+                    if ctx.ref_ro[b]:
+                        ro.append(b)
+                    else:
+                        rw.append(b)
+            if (
+                len(ro) > 0
+                and self.wants(MU_PAT_RO)
+                and not self.in_branch(ctx)
+                and not self.in_const_if(ctx)
+                and self.chance(data, MU_PAT_RO)
+            ):
+                self.exprs[e].text = ctx.ref_names[ro[pick(data, len(ro))]]
+                return self.mark(e)
+            if len(rw) > 0 and self.near_chance(data, NR_PAT_REF):
+                self.exprs[e].text = ctx.ref_names[rw[pick(data, len(rw))]]
+                self.exprs[e].tys = [1]
+                return self.mark_near(e)
         var texts: List[String] = [self.exprs[e].text]
         var vty = ctx.types[v]
         var acc = self.has_accessor(vty, f)
@@ -7975,6 +8051,28 @@ struct Program(Movable):
                 for f in range(len(fs)):
                     t_var.append(v)
                     t_field.append(f)
+        # (pat_ro and pat_ref: assignments to places a pattern's name
+        # binds, often)
+        var bound_writes = False
+        if self.wants(MU_PAT_RO) or self.wants_near(NR_PAT_REF):
+            var bv = List[Int]()
+            var bf = List[Int]()
+            for i in range(len(t_var)):
+                for b in range(len(ctx.ref_names)):
+                    if (
+                        ctx.ref_var[b] == t_var[i]
+                        and ctx.ref_field[b] == t_field[i]
+                        and t_field[i] >= 0
+                        and ctx.live[t_var[i]]
+                        and ctx.ref_names[b].startswith("b")
+                    ):
+                        bv.append(t_var[i])
+                        bf.append(t_field[i])
+                        break
+            if len(bv) > 0:
+                t_var = bv^
+                t_field = bf^
+                bound_writes = True
         if self.wants(MU_ASSIGN_READ):
             var places = List[Int]()
             for v in range(ctx.freeze_base, len(ctx.names)):
@@ -8055,10 +8153,24 @@ struct Program(Movable):
             kinds.append(S_CIF)
             if self.mutant == MU_VWHERE or self.near == NR_VWHERE:
                 kinds += [S_CIF, S_CIF]
+            # (`comptime match` on n: not where conditional types are,
+            # which a case might decide)
+            if self.cmatch_ok(ctx):
+                kinds += [S_CMATCH, S_CMATCH]
+        if (
+            self.cif_fn < 0
+            and ctx.depth < MAX_DEPTH
+            and ctx.in_finally == 0
+            and self.valued_self(ctx) >= 0
+            and self.cmatch_ok(ctx)
+        ):
+            kinds += [S_CMATCH, S_CMATCH]
         if len(mut_types) > 0:
             kinds += [S_EXPR, S_EXPR]
         if len(t_var) > 0:
             kinds += [S_ASSIGN, S_ASSIGN]
+            if bound_writes:
+                kinds += [S_ASSIGN, S_ASSIGN, S_ASSIGN, S_ASSIGN]
         # `if v.isa[A]():` and `v.set[A](e)` on Variant variables
         var isa_vars = List[Int]()
         var set_vars = List[Int]()
@@ -8112,6 +8224,8 @@ struct Program(Movable):
             return self.try_statement(data, ctx)
         if kind == S_CIF:
             return self.cif_statement(data, ctx)
+        if kind == S_CMATCH:
+            return self.cmatch_statement(data, ctx)
         if kind == S_ISA:
             return self.isa_statement(data, ctx, isa_vars)
         if kind == S_VSET:
@@ -9438,6 +9552,102 @@ struct Program(Movable):
         var text = self.prop_text(pr, vi, ctx.param_names)
         return self.add_stmt(Stmt(S_CIF, -1, -1, -1, key, body^, orelse^, text))
 
+    def cmatch_statement(
+        mut self, mut data: ConjectureData, mut ctx: Ctx
+    ) raises -> Int:
+        """`comptime match n + d:` (d in -1..1) on the function's value
+        parameter (`Self.n` in a struct's body), with one to three cases of distinct literals (`case k:`,
+        `case k | l:`), mostly ones the values n is used with give, and
+        perhaps a last `case _:`. As in a `comptime if`, outer variables
+        are read-only in the cases, which are drawn like a constant
+        `if`'s branches; the cases know nothing more about n."""
+        var vs: Int
+        var vty: Int
+        var vname: String
+        if self.cif_fn >= 0:
+            var f = self.cif_fn
+            var vi = self.vw_fn_index(f)
+            vs = self.tid[self.fns[f].params[vi]]
+            vty = self.intern(STRUCT, vs, self.intern(PARAM, vi, -1))
+            vname = ctx.param_names[vi].copy()
+        else:
+            vs = self.valued_self(ctx)
+            vty = ctx.self_ty
+            vname = "Self.n"
+        var subject = self.add(E_VALN, 0, self.int_ty, [], [vty], vname.copy())
+        var d = data.draw(integers(-1, 1))
+        var near = List[Int]()
+        for x in self.structs[vs].values.copy():
+            for y in [x + d - 1, x + d, x + d + 1]:
+                if not has(near, y):
+                    near.append(y)
+        var n = len(ctx.names)
+        var kinds = ctx.kinds.copy()
+        var freeze = ctx.freeze_base
+        for v in range(n):
+            ctx.kinds[v] = V_READ
+        ctx.freeze_base = n
+        ctx.const_if += 1
+        ctx.depth += 1
+        var used = List[Int]()
+        var cases = List[Int]()
+        var n_cases = data.draw(integers(1, 3))
+        for i in range(n_cases + 1):
+            var last = i == n_cases
+            if last and data.draw(booleans()):
+                break
+            var lits = List[Int]()
+            if not last:
+                for _ in range(data.draw(integers(1, 2))):
+                    var k = near[pick(data, len(near))] if data.draw(
+                        integers(0, 3)
+                    ) > 0 else data.draw(integers(-3, 7))
+                    if not has(used, k):
+                        used.append(k)
+                        lits.append(k)
+                if len(lits) == 0:
+                    continue
+            ctx.new_statement()
+            var body = self.gen_block(data, ctx, 2, False)
+            ctx.truncate(n)
+            var l1 = lits[0] if len(lits) > 0 else 0
+            var l2 = lits[1] if len(lits) > 1 else 0
+            cases.append(
+                self.add_stmt(
+                    Stmt(S_CMCASE, l1, -1, l2, len(lits), body^, [], "")
+                )
+            )
+        ctx.depth -= 1
+        ctx.const_if -= 1
+        for v in range(n):
+            ctx.kinds[v] = kinds[v]
+        ctx.freeze_base = freeze
+        if len(cases) == 0:
+            raise Error("STUCK")
+        var name = vname^
+        if d != 0:
+            name += String(" + ", d) if d > 0 else String(" - ", -d)
+        return self.add_stmt(
+            Stmt(S_CMATCH, -1, subject, -1, d, cases^, [], name^)
+        )
+
+    def cmatch_ok(self, ctx: Ctx) -> Bool:
+        """Whether a `comptime match` can go here: not where conditional
+        types are, which a case might decide."""
+        for t in ctx.types:
+            if self.tkind[t] == COND:
+                return False
+        return len(self.refined) == 0
+
+    def valued_self(self, ctx: Ctx) -> Int:
+        """In a body of a struct with a value parameter, the struct; else
+        -1."""
+        var t = ctx.self_ty
+        if t < 0 or self.tkind[t] != STRUCT:
+            return -1
+        var st = self.tid[t]
+        return st if self.structs[st].valued else -1
+
     def isa_statement(
         mut self, mut data: ConjectureData, mut ctx: Ctx, vars: List[Int]
     ) raises -> Int:
@@ -9523,6 +9733,11 @@ struct Program(Movable):
         var kinds: List[Int] = [PK_WILD, PK_BIND, PK_BIND]
         if place and field < 0:
             kinds = [PK_WILD]
+        if place and field >= 0:
+            # (`ref name`, writing through: twice for the pat_ref kinds)
+            kinds.append(PK_REF)
+            if self.mutant == MU_PAT_RO or self.near == NR_PAT_REF:
+                kinds += [PK_BIND, PK_REF]
         if allow_var and self.cap_of(ty, ctx.bounds) == CAP_IC:
             kinds.append(PK_VAR)
         if refutable and ty == self.int_ty:
@@ -9644,7 +9859,12 @@ struct Program(Movable):
     def irrefutable(self, p: Int) -> Bool:
         """Whether pattern p matches every value."""
         ref node = self.pats[p]
-        if node.kind == PK_WILD or node.kind == PK_BIND or node.kind == PK_VAR:
+        if (
+            node.kind == PK_WILD
+            or node.kind == PK_BIND
+            or node.kind == PK_VAR
+            or node.kind == PK_REF
+        ):
             return True
         if node.kind != PK_STRUCT and node.kind != PK_TUPLE:
             return False
@@ -9712,7 +9932,7 @@ struct Program(Movable):
                 ctx.ref_var.append(subj)
                 ctx.ref_field.append(node.b)
                 ctx.ref_depth.append(depth)
-                ctx.ref_ro.append(True)
+                ctx.ref_ro.append(node.kind != PK_REF)
 
     def subject_vars(mut self, ctx: Ctx) -> List[Int]:
         """Live variables a struct pattern can match (in place)."""
@@ -9749,6 +9969,101 @@ struct Program(Movable):
             e = self.add(E_COPY, 0, ty, [e], [], text^)
         return e
 
+    def opt_subject(
+        mut self, mut data: ConjectureData, mut ctx: Ctx, ty: Int
+    ) raises -> Int:
+        """A temporary Optional of payload type ty: `Optional[T](e)`,
+        `Optional[T](None)` (a quarter of the time), or (a quarter) a
+        ternary of the two."""
+        var t = self.cty(ty, ctx)
+        var form = data.draw(integers(0, 3))
+        var none = self.add(
+            E_OPT, 0, ty, [], [], String("Optional[", t, "](None)")
+        )
+        if form == 0:
+            return none
+        var x = self.gen_typed(data, ctx, ty, BODY_SIZE - 2, P_OWNED)
+        var some = self.add(
+            E_OPT,
+            1,
+            ty,
+            [x],
+            [],
+            String("Optional[", t, "](", self.exprs[x].text, ")"),
+        )
+        if form == 1:
+            # (the branches are owned values: no moves there)
+            ctx.no_move += 1
+            var l = self.gen_typed(data, ctx, self.int_ty, 1, P_READ)
+            var r = self.gen_typed(data, ctx, self.int_ty, 1, P_READ)
+            ctx.no_move -= 1
+            var op = pick(data, comptime (len(CMP_OPS)))
+            var ops = materialize[CMP_OPS]()
+            var a = some if data.draw(booleans()) else none
+            var b = none if a == some else some
+            var text = String(
+                "(",
+                self.exprs[a].text,
+                " if ",
+                self.exprs[l].text,
+                " ",
+                ops[op],
+                " ",
+                self.exprs[r].text,
+                " else ",
+                self.exprs[b].text,
+                ")",
+            )
+            return self.add(E_TERN, op, ty, [l, r, a, b], [], text^)
+        return some
+
+    def opt_pattern(
+        mut self,
+        mut data: ConjectureData,
+        mut ctx: Ctx,
+        ty: Int,
+        mut binds: List[Int],
+        none: Bool,
+        allow_var: Bool = True,
+    ) raises -> Int:
+        """`.Some(p)` (p for ty, refutable) or (with none) `.None`; for
+        the pat_enum mutant, a case Optional doesn't have."""
+        var name = String("None" if none else "Some")
+        if (
+            self.wants(MU_PAT_ENUM)
+            and not self.in_const_if(ctx)
+            and self.chance(data, MU_PAT_ENUM)
+        ):
+            var names: List[String] = ["Nope", "Value", "none", "some"]
+            name = String(MARK, names[pick(data, len(names))])
+            self.mutated = True
+        if none:
+            return self.add_pat(
+                PatNode(PK_NONE, ty, -1, -1, False, name^, [], [])
+            )
+        var k = self.sub_pattern(
+            data, ctx, ty, -1, False, 0, True, binds, allow_var
+        )
+        return self.add_pat(PatNode(PK_SOME, ty, -1, -1, False, name^, [], [k]))
+
+    def opt_type(mut self, mut data: ConjectureData, ctx: Ctx) raises -> Int:
+        """A payload type for an Optional subject (not an error's, nor a
+        conditional type), or -1. In a body with a `where`, not one that
+        mentions a type parameter: Mojo gives the payload the refined type
+        (modular/modular#7811), and a `guard` binding it crashes the
+        compiler (modular/modular#7609), unless
+        DECL_FUZZ_NO_WHERE_WORKAROUND=1."""
+        var tys = List[Int]()
+        for t in ctx.pool:
+            var k = self.tkind[t]
+            if self.where_workaround() and self.mentions_param(t):
+                continue
+            if k != ERR and k != COND and k != ASSOC:
+                tys.append(t)
+        if len(tys) == 0:
+            return -1
+        return tys[pick(data, len(tys))]
+
     def case_clause(
         mut self,
         mut data: ConjectureData,
@@ -9772,15 +10087,25 @@ struct Program(Movable):
         for t in ctx.pool:
             if self.pattern_ok(t):
                 structs.append(t)
-        var form = data.draw(integers(0, 2))
+        var form = data.draw(integers(0, 3))
         if form == 0 and len(vars) == 0:
             form = 1
         if form == 1 and len(structs) == 0:
             form = 2
+        var oty = self.opt_type(data, ctx) if form == 3 else -1
+        if form == 3 and oty < 0:
+            form = 2
         var binds = List[Int]()
         var cl: Clause
         var subj = -1
-        if form == 0:
+        if form == 3:
+            # `.Some(p)` or `.None` on a temporary Optional
+            var e = self.opt_subject(data, ctx, oty)
+            var p = self.opt_pattern(
+                data, ctx, oty, binds, data.draw(integers(0, 3)) == 0
+            )
+            cl = Clause(CL_CASE, 0, p, -1, -1, [e], "")
+        elif form == 0:
             subj = vars[pick(data, len(vars))]
             ctx.touched[subj] = True
             var p = self.subject_pattern(
@@ -9804,7 +10129,31 @@ struct Program(Movable):
                     raise Error("STUCK")
                 var text = String(self.exprs[e].text, ".copy()")
                 e = self.add(E_COPY, 0, ty, [e], [], text^)
-            var p = self.subject_pattern(data, ctx, ty, False, binds)
+            var p: Int
+            if (
+                self.wants(MU_PAT_ENUM)
+                and not self.in_const_if(ctx)
+                and self.chance(data, MU_PAT_ENUM)
+            ):
+                # (an enum case on a struct)
+                var w = self.add_pat(
+                    PatNode(PK_WILD, ty, -1, -1, False, "", [], [])
+                )
+                p = self.add_pat(
+                    PatNode(
+                        PK_SOME,
+                        ty,
+                        -1,
+                        -1,
+                        False,
+                        String(MARK, "Some"),
+                        [],
+                        [w],
+                    )
+                )
+                self.mutated = True
+            else:
+                p = self.subject_pattern(data, ctx, ty, False, binds)
             cl = Clause(CL_CASE, 0, p, -1, -1, [e], "")
         else:
             # a tuple of two or three temporaries, perhaps moved in
@@ -10087,16 +10436,26 @@ struct Program(Movable):
         for t in ctx.pool:
             if self.pattern_ok(t):
                 structs.append(t)
-        var form = data.draw(integers(0, 2))
+        var form = data.draw(integers(0, 3))
         if form == 0 and len(vars) == 0:
             form = 1
         if form == 1 and len(structs) == 0:
+            form = 2
+        var oty = self.opt_type(data, ctx) if form == 3 else -1
+        if form == 3 and oty < 0:
             form = 2
         var subj = -1
         var e = -1
         var ty = self.int_ty
         var name = String()
-        if form == 0:
+        # (an Optional's: whether `.Some(<irrefutable>)` and `.None` were
+        # cases)
+        var some_all = False
+        var none_seen = False
+        if form == 3:
+            ty = oty
+            e = self.opt_subject(data, ctx, oty)
+        elif form == 0:
             subj = vars[pick(data, len(vars))]
             ctx.touched[subj] = True
             ty = ctx.types[subj]
@@ -10129,6 +10488,26 @@ struct Program(Movable):
             elif form == 2:
                 p = self.sub_pattern(data, ctx, ty, -1, False, 0, True, binds)
                 self.fresh_literals(data, p, used)
+            elif form == 3:
+                # (`.None` once, and only it after `.Some(<irrefutable>)`:
+                # no unreachable cases; nor a literal twice, #7828)
+                var none = not none_seen and (
+                    some_all or data.draw(integers(0, 2)) == 0
+                )
+                # (a `var` payload in a case of a `match` on a temporary
+                # makes an earlier case's test "use of uninitialized value
+                # '(pattern child)'", as for tuples in modular/modular#7767:
+                # none, unless DECL_FUZZ_NO_ENUM_VAR_WORKAROUND=1)
+                p = self.opt_pattern(
+                    data,
+                    ctx,
+                    ty,
+                    binds,
+                    none,
+                    getenv("DECL_FUZZ_NO_ENUM_VAR_WORKAROUND") != "",
+                )
+                if self.pats[p].kind == PK_SOME:
+                    self.fresh_literals(data, self.pats[p].kids[0], used)
             else:
                 p = self.subject_pattern(data, ctx, ty, form == 0, binds)
             self.clauses.append(Clause(CL_CASE, 0, p, -1, -1, [], ""))
@@ -10139,6 +10518,13 @@ struct Program(Movable):
                 set.append(self.bool_clause(data, ctx))
                 ctx.no_move -= 1
             covered = len(set) == 1 and self.irrefutable(p)
+            if form == 3 and len(set) == 1 and not last:
+                ref node = self.pats[p]
+                if node.kind == PK_NONE:
+                    none_seen = True
+                elif self.irrefutable(node.kids[0]):
+                    some_all = True
+                covered = covered or (some_all and none_seen)
             self.csets.append(set^)
             var cs = len(self.csets) - 1
             var cfold = Int(self.const_clauses(cs))  # (a constant guard)
@@ -11663,6 +12049,14 @@ struct Program(Movable):
             self.count_refs(e)
             var v = self.eval(kids[0], frame, targs)
             return self.vkids[v][a]
+        if kind == E_OPT:
+            if a == 0:
+                return self.new_value(-4, 0, [])
+            var moved = List[Int]()
+            var x = self.eval_arg(kids[0], frame, targs, moved)
+            for v in moved:
+                frame[v] = -1
+            return self.new_value(-4, 1, [x])
         if kind == E_CONV:
             self.stats[STAT_CONV] += 1
             return self.call(-1, a, -1, kids, [CONV_READ], frame, targs, [])
@@ -11993,10 +12387,19 @@ struct Program(Movable):
         var node = self.pats[p].copy()
         if node.kind == PK_WILD:
             return True
-        if node.kind == PK_BIND or node.kind == PK_VAR:
+        if node.kind == PK_BIND or node.kind == PK_VAR or node.kind == PK_REF:
             if node.push:
                 frame.append(val)
             return True
+        if node.kind == PK_SOME or node.kind == PK_NONE:
+            if self.vtag[val] != -4:
+                raise Error("evaluator: an enum pattern on a non-Optional")
+            self.stats[STAT_OPTIONAL] += 1
+            if node.kind == PK_NONE:
+                return self.vint[val] == 0
+            return self.vint[val] == 1 and self.match_pat(
+                node.kids[0], self.vkids[val][0], frame, targs
+            )
         if node.kind == PK_LIT:
             return self.vint[val] == self.literal_values[node.a]
         if node.kind == PK_OR:
@@ -12217,6 +12620,16 @@ struct Program(Movable):
         elif kind == S_CONTINUE:
             self.stats[STAT_BREAK] += 1
             return SIG_CONTINUE
+        elif kind == S_CMATCH:
+            self.stats[STAT_CMATCH] += 1
+            var x = (
+                self.vint[self.eval(self.stmts[s].e, frame, targs)]
+                + self.stmts[s].a
+            )
+            for c in self.stmts[s].body.copy():
+                ref cs = self.stmts[c]
+                if cs.a == 0 or cs.target == x or (cs.a == 2 and cs.e2 == x):
+                    return self.exec_block(cs.body.copy(), frame, targs)
         elif kind == S_CIF:
             self.stats[STAT_CIF] += 1
             var key = self.stmts[s].a
@@ -12406,6 +12819,12 @@ struct Program(Movable):
             return node.name.copy()
         if node.kind == PK_VAR:
             return String("var ", node.name)
+        if node.kind == PK_REF:
+            return String("ref ", node.name)
+        if node.kind == PK_NONE:
+            return String(".", node.name)
+        if node.kind == PK_SOME:
+            return String(".", node.name, "(", self.pat_text(node.kids[0]), ")")
         if node.kind == PK_LIT:
             return self.literals[node.a].copy()
         if node.kind == PK_OR:
@@ -12620,6 +13039,19 @@ struct Program(Movable):
                 else:
                     text += String(indent, "except:", mark, "\n")
                 text += self.block_text(hs.body, inner)
+            return text^
+        if s.kind == S_CMATCH:
+            var text = String(indent, "comptime match ", s.name, ":\n")
+            var inner2 = String(inner, "    ")
+            for c in s.body:
+                ref cs = self.stmts[c]
+                var pat = String("_")
+                if cs.a >= 1:
+                    pat = String(cs.target)
+                if cs.a == 2:
+                    pat += String(" | ", cs.e2)
+                text += String(inner, "case ", pat, ":\n")
+                text += self.block_text(cs.body, inner2)
             return text^
         if s.kind == S_CIF:
             var text = String(indent, "comptime if ", s.name, ":\n")
