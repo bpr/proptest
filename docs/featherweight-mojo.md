@@ -3422,9 +3422,11 @@ In FM:
   conform to, so its values are receivers of those traits' methods
   (not ones whose signature has an associated type, whose binding the
   arms decide) and arguments for type parameters, as are the
-  conditional results of calls in a generic caller. B shares a trait
-  with V 3/4 of the time, and a valued struct with no trait gets one
-  half the time.
+  conditional results of calls in a generic caller, but not of static
+  methods: `(V[n] if n > 2 else W).make0(1)` is a run-time ternary of
+  types ("dynamic type values not permitted yet"). B shares a trait
+  with V 3/4 of the time (mostly one with a non-generic method
+  returning Int), and a valued struct with no trait gets one.
 - **`mut` packs:** a third of the pack functions (3/4 for the pack_mut
   kinds) are `mut *args`; a combining one may use a `mut self` Int
   method, a forwarding one passes `*args` once to another `mut` one (or
@@ -3456,9 +3458,121 @@ as the conditional type, never refined to an arm
 (DECL_FUZZ_NO_COND_VAR_WORKAROUND=1, #7830's switch, lifts it). To
 recheck when the fix reaches a nightly.
 
-COVERAGE
+**Found: an implicit copy into a conditional result type refined to
+an `ImplicitlyCopyable` arm needs the whole type to be
+`ImplicitlyCopyable`.** In `def f[n: Int](p: Int) -> (V[n] if n > 2 else
+Int)`, the `else` of `comptime if n > 2:` can't `return p` ("value of
+type 'V[n] if (n > Int(2)) else Int' cannot be implicitly copied"), nor
+`return q^` from a local Int, nor `return 5` ("cannot materialize comptime
+value"); `return p.copy()`, `p + 0`, `Int(p)` and `(5).copy()` compile. A
+`where` that decides the condition fails the same way with an
+ImplicitlyCopyable struct arm, unless the other arm is ImplicitlyCopyable
+too. And an ImplicitlyCopyable place passed to a `var` parameter of a
+conditional type is "cannot implicitly convert 'V[n]' value to 'V[n]'".
+Moves of non-copyable arms work. On 2026112705 and 2026112805
+([#7835](https://github.com/modular/modular/issues/7835)). The workaround: a returned value
+of an ImplicitlyCopyable arm, where the conditional result type isn't,
+gets `.copy()` (DECL_FUZZ_NO_COND_COPY_WORKAROUND=1 lifts it: 11 of 300
+stage 2 programs then fail to build); FM never
+passes `var` parameters of conditional types (#7830's workaround).
 
-**Validation** VALIDATION
+In 1,000 stage 2 programs (seed 9671), 100 declare a function with a
+conditional result type (129 in all) and 256 a `mut` pack function (276);
+conditional results are returned 198 times, in 9 programs, and `mut`
+pack calls run 963 times, in 196. Values of conditional types used
+through traits are rarer, since only functions with a value parameter
+have them, and few of those are called: in 402 cond_refine near misses
+(which draw conditional types more), 25 programs call methods on
+parameters of conditional types (51 calls) and 50 pass them to generic
+functions (64), though only one program runs such a call.
+
+**Validation**, on nightly 1.3.0.dev2026112805, with the final generator:
+everything OK, 400 stage 2 programs, 300 mutants and 300 near misses of
+all kinds, 150 cond_ret, 31 cond_meth and 150 pack_mut mutants, 300 of
+the older conditional and pack mutants (cond_arm, cond_use, pack_bound,
+alias, mut_read), 29 pack_mut and 285 cond_refine near misses (seeds
+9681-9689; cond_meth and the pack_mut near miss need a rare position, so
+proptest gives up early). The rounds before (seeds 9661-9669) found the
+bug above, static calls on conditional types (a generator bug), and
+another: a union's decoy (`uJ(d, x, c)`) was invisible to `uses_var`, so
+an `if`'s plan could move it before the condition (6 WRONG_LINE
+mutants).
+
+## More of `Variant`: `unwrap`, `replace`, ternaries, fields
+
+Probes on 2026112805, with `Variant[A, B]` over Copyable structs:
+- `var x = p^.unwrap[A]()` in the body of `if p.isa[A]():` (and
+  `p^.unwrap[B]()` in the `else`) consumes p: a use of p after it is "use
+  of uninitialized value 'p'", also when only one branch unwraps (p is
+  then perhaps moved), and so is an unwrap in a loop of a variable from
+  outside it. Without the `^`, `p.unwrap[A]()` is "value of type
+  'Variant[A, B]' cannot be implicitly copied" (unwrap takes `deinit
+  self`; an ImplicitlyCopyable Variant is copied); on a read parameter,
+  `p^` is "cannot transfer out of immutable reference"; on a `mut`
+  parameter, "'p' is uninitialized at return".
+- `var old = p.replace[B, A](B(9))` returns the A and leaves p holding the
+  B (`p[B]` reads it); on a read parameter it's "invalid use of mutating
+  method on rvalue", and through a `ref` to a variable it works. A wrong
+  `Tout` aborts at run time; a type that isn't an alternative is an
+  instantiation error, as for the constructor.
+- `(v[A].a if v.isa[A]() else 0)` works, and so does a field of a Variant
+  type (`s.f1[B].b`, `s.f1.isa[A]()`, copies of the struct).
+- Equality needs every alternative Equatable (`__eq__` has `where
+  Self.Ts.all_conforms_to[Equatable]()`), which FM's structs aren't, and a
+  Variant conforms to none of FM's traits, so it can't be an argument
+  for a type parameter: FM has neither.
+
+In FM:
+- **`unwrap`:** a third of the `isa` tests (half for the variant kinds)
+  consume v where they may (`consumable`: an owned, live variable, not
+  `deinit self`, not from outside the innermost loop or the `try` being
+  drawn, not bound out of a tuple, with no `ref` binding to it in
+  scope): the body begins with `var xN = v^.unwrap[A]()` (E_VUNWRAP over
+  the move of v), and the `else`, with two alternatives, with the other
+  one's; v is moved after the statement (perhaps only on some paths,
+  with three alternatives, which Mojo allows while it isn't used), as a
+  move statement leaves it.
+- **`replace`:** otherwise, on a mutable v, the body may begin with `var
+  xN = v.replace[B, A](e)` (E_VREPL; v isn't used in e), after which the
+  body knows v holds a B (B any alternative, A again too).
+- **Ternaries:** a quarter of the ternaries (half for the variant kinds)
+  where a Variant variable can be read are `(t if v.isa[A]() else e)`
+  (an E_TERN with op OP_ISA, its condition an E_ISA), drawn like the
+  statement: t knows v holds an A, e (two alternatives) the other, and v
+  and its `ref`s are read-only in both.
+- **Fields:** a quarter of the structs (half for the variant kinds) get
+  a field of a new Variant type over two earlier concrete structs, when
+  it's as capable as the struct; the type joins the pools.
+
+The evaluator moves v at an unwrap (an unwrap or a replace of another
+alternative than v holds is an evaluator error) and makes a new Variant
+value at a replace, as for `set`.
+
+| Kind | What | Mojo's error, or why it's valid |
+|---|---|---|
+| unwrap | `p^.unwrap[A]()` on a read parameter, or `v.unwrap[A]()` without the `^` (v not ImplicitlyCopyable) | cannot transfer out of immutable reference; cannot be implicitly copied |
+| vreplace | `p.replace[B, A](e)` on a read parameter | invalid use of mutating method on rvalue |
+| near vreplace | after `v.replace[B, A](e)` in the body of `if v.isa[A]():`, `v[B]` | v holds a B there |
+
+A use of v after an unwrap is the use_moved mutant's, which reaches it.
+
+In 1,000 stage 2 programs (seed 9731), 131 write an `isa` ternary (293
+in all), 51 a Variant field (58), 22 a `replace` and 3 an `unwrap`;
+ternaries on `isa` run 444 times, in 84 programs, and the tests 407
+times, in 45. The variant kinds draw them more: in 500 variant near
+misses (seed 9712), unwraps run 345 times in 38 programs, replaces 828
+times in 75 and `isa` ternaries 8,967 times in 300.
+
+**Validation**, on nightly 1.3.0.dev2026112805: everything OK, 700 stage
+2 programs, 300 mutants of all kinds, 148 unwrap, 96 vreplace, 150
+variant and 200 type and value mutants, and 600 near misses of all
+kinds, 350 variant and 64 vreplace near misses (seeds 9721-9729,
+9741-9742; vreplace needs a replace in a mutable variable's test, so
+proptest gives up early). The rounds before (seeds 9711-9718, all OK but
+one) and seed 9723 found one generator bug and no Mojo bug: a Variant
+field's type over `B0[S1]` was drawn before draw_bindings made S1 give
+up the conformance B0 needs, and `well_formed` didn't look inside
+Variant types.
 
 ## Beyond the paths
 
@@ -3478,9 +3592,10 @@ Mojo features FM leaves out for now:
   trait's defaults apply through it, an implementation's directly),
   positional-only parameters, `where` relating two value parameters
   (`where k > Self.n`), and extensions of library types (`SIMD`, `List`).
-- **More of `Variant`:** `unwrap` and `replace` (consuming and swapping
-  the payload), Variants as fields and type arguments, equality, and
-  `isa` in conditions of ternaries.
+- **More of `Variant`:** `isa` on fields (`s.f1.isa[A]()`), unwraps of
+  variables with `ref`s to them or in loops (with a reinitialization),
+  `set` and `replace` through a `mut` parameter's callers, and Equatable
+  alternatives for equality.
 - **More conditional types and packs:** conditions on Bool parameters
   (`p: V[1] if b else W`, refined by `comptime if b:`), fields and
   aliases of conditional types, conditional results bound to locals and

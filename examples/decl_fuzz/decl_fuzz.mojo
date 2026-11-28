@@ -176,11 +176,19 @@
 # made with `Variant[S1, B0[S1]](e)`, tested with `if v.isa[S1]():`, whose
 # body reads the payload, `v[S1]` (copied when owned), as does the `else`
 # when there are two alternatives (v is read-only in both branches), and
-# reset with `v.set[S1](e)`. The variant mutant reads `v[S1]` where
-# another type is expected; the near miss reads the other alternative in
-# an `else`. Variant's constructor is `@implicit` over any type, checked
-# when the function is instantiated, so no mutant changes the type of a
-# Variant position or of a payload.
+# reset with `v.set[S1](e)`. A test's body may begin by consuming v,
+# `var x = v^.unwrap[S1]()` (an owned v that may stay moved), or by
+# replacing its payload, `var x = v.replace[S0, S1](e)` (a mutable v),
+# after which it knows v holds an S0. Ternaries test too, `(t if
+# v.isa[S1]() else e)`, and a quarter of the structs have a field of a
+# Variant type over earlier structs. The variant mutant reads `v[S1]`
+# where another type is expected, the unwrap mutant consumes a read-only
+# parameter or leaves out the `^`, and the vreplace mutant replaces a
+# read-only parameter's payload; the near misses read the other
+# alternative in an `else`, or the new one after a `replace`. Variant's
+# constructor is `@implicit` over any type, checked when the function is
+# instantiated, so no mutant changes the type of a Variant position or of
+# a payload.
 #
 # Conversions and overloading: in 2/3 of the programs, struct types
 # without parameters get `@implicit` constructors from others, `@implicit
@@ -287,10 +295,13 @@
 # (that `comptime if`'s `else`), the parameter is of that arm's type;
 # elsewhere it's of the conditional type, which nothing converts to or
 # from, but which has the methods of the traits both arms conform to (and
-# goes for a type parameter bounded by one). Half of those functions
-# return a value of a conditional type: a body that doesn't decide it
-# ends with a `comptime if` on its proposition returning each arm (or
-# returns a value of that type). The mutants pass the other arm's type
+# goes for a type parameter bounded by one; no static ones, which Mojo
+# can't spell on it). Half of those functions return a value of a
+# conditional type: a body that doesn't decide it ends with a `comptime
+# if` on its proposition returning each arm (or returns a value of that
+# type); an ImplicitlyCopyable arm's value is returned with `.copy()`
+# (Mojo checks the implicit copy against the whole conditional type). The
+# mutants pass the other arm's type
 # (cond_arm), use a value of the conditional type as an arm's (cond_use),
 # return the other arm in such a `comptime if` (cond_ret), or call a
 # method only one arm has (cond_meth); the near miss uses one as an arm
@@ -470,6 +481,18 @@ comptime E_VALN = 13
 """`V[k].n` or `Self.n`: a value parameter (tys[0] is the struct type)."""
 comptime E_PACK = 14
 """A call of the variadic pack function a (Program.packs) on kids."""
+comptime E_ISA = 19
+"""`v.isa[A]()`, the condition of a ternary (an E_TERN with op OP_ISA):
+a = the alternative, kids: the variable."""
+comptime E_VUNWRAP = 20
+"""`v^.unwrap[A]()`, where the context knows v holds an A: a = the
+alternative, kids: the move of v."""
+comptime E_VREPL = 21
+"""`v.replace[B, A](e)`, where the context knows v holds an A: a = A's
+alternative * 16 + B's, kids: the variable, e."""
+comptime OP_ISA = 99
+"""An E_TERN's op for a condition `v.isa[A]()` (kids: the E_ISA twice,
+then the branches)."""
 
 # statement kinds
 comptime S_VAR = 0
@@ -708,7 +731,13 @@ comptime STAT_COND_TRAIT = 53
 trait both arms conform to."""
 comptime STAT_MUT_PACK = 54
 """Calls of a `mut` pack function."""
-comptime N_STATS = 55
+comptime STAT_UNWRAP = 55
+"""Variants unwrapped (`v^.unwrap[A]()`)."""
+comptime STAT_VREPLACE = 56
+"""Variants' payloads replaced (`v.replace[B, A](e)`)."""
+comptime STAT_VTERN = 57
+"""Ternaries on `v.isa[A]()` evaluated."""
+comptime N_STATS = 58
 comptime STAT_NAMES: List[String] = [
     "own",
     "required",
@@ -765,6 +794,9 @@ comptime STAT_NAMES: List[String] = [
     "cond_ret",
     "cond_trait",
     "mut_pack",
+    "unwrap",
+    "vreplace",
+    "vtern",
 ]
 
 # Stage 3: ill-typed mutants (DECL_FUZZ_MUTANTS=1). Each program gets one
@@ -964,7 +996,14 @@ comptime MU_PACK_MUT = 56
 """A `mut` pack call given a value that isn't a mutable place (an
 rvalue, a read-only variable: "must be mutable"), or one place twice
 ("aliasing values passed mutably")."""
-comptime N_MU = 57
+comptime MU_UNWRAP = 57
+"""`v^.unwrap[A]()` on a read-only Variant variable ("cannot transfer out
+of immutable reference"), or without the `^` on one that isn't
+ImplicitlyCopyable ("cannot be implicitly copied")."""
+comptime MU_VREPLACE = 58
+"""`v.replace[B, A](e)` on a read-only Variant variable: "invalid use of
+mutating method on rvalue"."""
+comptime N_MU = 59
 comptime MU_NAMES: List[String] = [
     "type",
     "use_moved",
@@ -1023,6 +1062,8 @@ comptime MU_NAMES: List[String] = [
     "cond_ret",
     "cond_meth",
     "pack_mut",
+    "unwrap",
+    "vreplace",
 ]
 comptime MU_ODDS = 6
 """Each chance to apply the mutation is taken 1 time in MU_ODDS."""
@@ -1141,7 +1182,10 @@ v` then `b3 = e`): it writes the subject's field."""
 comptime NR_PACK_MUT = 32
 """A `mut` pack call given two disjoint fields of one variable
 (`pk0(v.f0, v.f1)`)."""
-comptime N_NR = 33
+comptime NR_VREPLACE = 33
+"""After `v.replace[B, A](e)` in the body of `if v.isa[A]():`, `v[B]`: v
+holds a B there."""
+comptime N_NR = 34
 comptime NR_NAMES: List[String] = [
     "disjoint",
     "read_alias",
@@ -1176,6 +1220,7 @@ comptime NR_NAMES: List[String] = [
     "ref_union",
     "pat_ref",
     "pack_mut",
+    "vreplace",
 ]
 comptime MARK_NEAR = "@@N@@"
 """In generated text, marks the line of the near miss."""
@@ -2057,6 +2102,10 @@ struct Program(Movable):
     var conv_body: Bool
     """Whether the body being drawn is an `@implicit` constructor's (whose
     result is assigned to self, never converted)."""
+    var drawing_ret: Int
+    """The declared result type of the body being drawn."""
+    var replaced: List[Int]
+    """The Ctx.isa entries that a `replace` made (for NR_VREPLACE)."""
     var init_text: Bool
     """While such a body is written: returns are `self = e`."""
     var dup_fn: Int
@@ -2127,6 +2176,8 @@ struct Program(Movable):
         self.carry_ty = -1
         self.no_conv = 0
         self.conv_body = False
+        self.drawing_ret = -1
+        self.replaced = []
         self.init_text = False
         self.dup_fn = -1
         self.muts = []
@@ -3633,6 +3684,13 @@ struct Program(Movable):
             return self.conforms(
                 self.targ[ty], self.tid[ty], bounds
             ) and self.well_formed(self.targ[ty], bounds)
+        if kind == VARIANT:
+            # (a field's Variant type over `B0[S1]`, drawn before S1 gave up
+            # a conformance in draw_bindings)
+            for a in self.variants[self.tid[ty] - VARIANT_BASE]:
+                if not self.well_formed(a, bounds):
+                    return False
+            return True
         if kind != STRUCT or self.targ[ty] < 0:
             return True
         ref sd = self.structs[self.tid[ty]]
@@ -3824,6 +3882,16 @@ struct Program(Movable):
             convs.append(c)
         return self.draw_sig_type(data, pool, sig_own)
 
+    def variant_kind(self) -> Bool:
+        """Whether the kind drawn is about Variants (they get more)."""
+        return (
+            self.mutant == MU_VARIANT
+            or self.mutant == MU_UNWRAP
+            or self.mutant == MU_VREPLACE
+            or self.near == NR_VARIANT
+            or self.near == NR_VREPLACE
+        )
+
     def cond_kind(self) -> Bool:
         return (
             self.mutant == MU_COND_ARM
@@ -3867,15 +3935,32 @@ struct Program(Movable):
         var pool = self.type_pool([], n_structs)
         # (3/4 of the time one sharing a trait with V, so that a value of
         # the type is usable through it undecided)
+        # (mostly one with a non-generic method returning Int, which
+        # most positions can use)
         var sharing = List[Int]()
+        var sharing_int = List[Int]()
         for t in pool:
+            var shares = False
+            var with_int = False
             for x in range(len(self.traits)):
                 if self.conforms(t, x, []) and self.conforms(a, x, []):
-                    sharing.append(t)
-                    break
+                    shares = True
+                    for m in self.traits[x].methods:
+                        if (
+                            not self.methods[m].is_static
+                            and self.methods[m].ret == self.int_ty
+                            and not self.is_generic_method(m)
+                        ):
+                            with_int = True
+            if shares:
+                sharing.append(t)
+            if with_int:
+                sharing_int.append(t)
         var b = pool[pick(data, len(pool))]
         if len(sharing) > 0 and data.draw(integers(0, 3)) > 0:
             b = sharing[pick(data, len(sharing))]
+            if len(sharing_int) > 0 and data.draw(integers(0, 3)) > 0:
+                b = sharing_int[pick(data, len(sharing_int))]
         return self.cond(
             self.intern(PARAM, vi, -1), pr.c, pr.ge, pr.k, a, b, pr.form
         )
@@ -4071,6 +4156,30 @@ struct Program(Movable):
                 fields.append(self.p0_ty)
             for _ in range(data.draw(integers(0 if generic else 1, 3))):
                 fields.append(self.draw_type(data, fit))
+            # a field of a new `Variant` type over two earlier structs, for
+            # a quarter of the structs (half for the variant kinds), when
+            # it's as capable as the struct
+            if data.draw(integers(0, 3)) < (2 if self.variant_kind() else 1):
+                var concrete = List[Int]()
+                for t in self.type_pool([], s):
+                    if self.tkind[t] == STRUCT:
+                        concrete.append(t)
+                if len(concrete) >= 2:
+                    var alts = List[Int]()
+                    for _ in range(2):
+                        alts.append(concrete.pop(pick(data, len(concrete))))
+                    var cap_v = min(
+                        self.cap_of(alts[0], []), self.cap_of(alts[1], [])
+                    )
+                    if cap_v >= cap:
+                        self.variants.append(alts^)
+                        fields.append(
+                            self.intern(
+                                VARIANT,
+                                VARIANT_BASE + len(self.variants) - 1,
+                                -1,
+                            )
+                        )
             var traits = List[Int]()
             for t in range(n_traits):
                 # (1/4 for the where kinds, leaving traits for a
@@ -4081,10 +4190,10 @@ struct Program(Movable):
                     and (not generic or self.make_ok(t, bound))
                 ):
                     traits.append(t)
-            # (half the valued ones with none get one, so that values of
+            # (valued ones with none get one, so that values of
             # conditional types over them have something to be used
             # through)
-            if valued and len(traits) == 0 and data.draw(booleans()):
+            if valued and len(traits) == 0:
                 var fit_traits = List[Int]()
                 for t in range(n_traits):
                     if self.traits[t].cap <= cap:
@@ -4207,7 +4316,7 @@ struct Program(Movable):
 
         # `Variant` types over two or three distinct struct types, in half
         # the programs (all of them for the variant kinds)
-        var variant_kind = self.mutant == MU_VARIANT or self.near == NR_VARIANT
+        var variant_kind = self.variant_kind()
         if variant_kind or data.draw(booleans()):
             var concrete = List[Int]()
             for t in self.type_pool([], n_structs):
@@ -4936,9 +5045,7 @@ struct Program(Movable):
                     items.append(-2)  # (drawn with the bodies)
                     item_tys.append(fit[pick(data, len(fit))])
             self.packs.append(
-                PackDecl(
-                    bound, -1, [], callee, items^, item_tys^, rank, is_mut
-                )
+                PackDecl(bound, -1, [], callee, items^, item_tys^, rank, is_mut)
             )
             return
         var cands = List[Int]()
@@ -4954,16 +5061,12 @@ struct Program(Movable):
             # (counting the elements, `t * 7 + 1` each)
             var bound = pick(data, n_traits)
             var rank = data.draw(integers(1, MAX_RANK))
-            self.packs.append(
-                PackDecl(bound, -1, [], -1, [], [], rank, is_mut)
-            )
+            self.packs.append(PackDecl(bound, -1, [], -1, [], [], rank, is_mut))
             return
         var c = cands[pick(data, len(cands))]
         var m = c % 1024
         var rank = data.draw(integers(self.methods[m].rank + 1, MAX_RANK))
-        self.packs.append(
-            PackDecl(c // 1024, m, [], -1, [], [], rank, is_mut)
-        )
+        self.packs.append(PackDecl(c // 1024, m, [], -1, [], [], rank, is_mut))
 
     def pack_eval(
         mut self, j: Int, mut vals: List[Int], tys: List[Int]
@@ -5077,15 +5180,22 @@ struct Program(Movable):
         if not changed:
             return e
         var ops = materialize[CMP_OPS]()
+        var cond: String
+        if self.exprs[e].a == OP_ISA:
+            cond = self.exprs[kids[0]].text
+        else:
+            cond = String(
+                self.exprs[kids[0]].text,
+                " ",
+                ops[self.exprs[e].a],
+                " ",
+                self.exprs[kids[1]].text,
+            )
         var text = String(
             "(",
             self.exprs[kids[2]].text,
             " if ",
-            self.exprs[kids[0]].text,
-            " ",
-            ops[self.exprs[e].a],
-            " ",
-            self.exprs[kids[1]].text,
+            cond,
             " else ",
             self.exprs[kids[3]].text,
             ")",
@@ -6294,6 +6404,7 @@ struct Program(Movable):
     ) raises -> Int:
         # entry points (root) drive everything: give them more statements
         ctx.ret = ret
+        self.drawing_ret = ret
         var stmts = self.gen_block(data, ctx, 5 if root else 3)
         stmts += self.mut_reinits(data, ctx)
         if self.deinit_body and ctx.live[0]:
@@ -6423,7 +6534,16 @@ struct Program(Movable):
         ctx.freeze_base = freeze
         var text = self.prop_text(pr, vi, ctx.param_names)
         return self.add_stmt(
-            Stmt(S_CIF, -1, -1, -1, key, branches[0].copy(), branches[1].copy(), text)
+            Stmt(
+                S_CIF,
+                -1,
+                -1,
+                -1,
+                key,
+                branches[0].copy(),
+                branches[1].copy(),
+                text,
+            )
         )
 
     def gen_ret(
@@ -6435,7 +6555,24 @@ struct Program(Movable):
             var e = self.gen_conv(data, ctx, ty, CONV_VAR, size)
             if e >= 0:
                 return e
-        return self.gen_typed(data, ctx, ty, size, P_OWNED, True)
+        var e = self.gen_typed(data, ctx, ty, size, P_OWNED, True)
+        var br = self.drawing_ret
+        var arm = self.refine(ty)
+        if (
+            br >= 0
+            and self.tkind[br] == COND
+            and self.tkind[arm] != COND
+            and self.cap_of(arm, ctx.bounds) == CAP_IC
+            and self.cap_of_any(br) < CAP_IC
+            and self.exprs[e].kind != E_COPY
+            and getenv("DECL_FUZZ_NO_COND_COPY_WORKAROUND") == ""
+        ):
+            # (Mojo checks an implicit copy into a conditional result type
+            # refined to an ImplicitlyCopyable arm against the whole
+            # conditional type: copy explicitly)
+            var text = String("(", self.exprs[e].text, ").copy()")
+            e = self.add(E_COPY, 0, arm, [e], [], text^)
+        return e
 
     def is_deinit_self(self, v: Int) -> Bool:
         """Whether v is self in a `deinit self` method's body: left moved,
@@ -8492,7 +8629,7 @@ struct Program(Movable):
                 isa_vars.append(v)
                 if ctx.kinds[v] != V_READ:
                     set_vars.append(v)
-        var variant_kind = self.mutant == MU_VARIANT or self.near == NR_VARIANT
+        var variant_kind = self.variant_kind()
         if len(isa_vars) > 0 and ctx.depth < MAX_DEPTH and ctx.no_exit == 0:
             kinds += [S_ISA, S_ISA]
             if variant_kind:
@@ -8564,7 +8701,7 @@ struct Program(Movable):
             if len(receivers) > 0 and data.draw(booleans()):
                 ty = receivers[pick(data, len(receivers))]
             elif len(vts) > 0 and data.draw(integers(0, 3)) < (
-                2 if self.mutant == MU_VARIANT or self.near == NR_VARIANT else 1
+                2 if self.variant_kind() else 1
             ):
                 ty = vts[pick(data, len(vts))]
             else:
@@ -8881,7 +9018,9 @@ struct Program(Movable):
     def make_candidates(self, ctx: Ctx, ty: Int) -> List[Int]:
         var out = List[Int]()
         var kind = self.tkind[ty]
-        if kind == INT or kind == RES:
+        # (not on a conditional type: `(A if c else B).make0(x)` is a
+        # run-time ternary of types)
+        if kind == INT or kind == RES or kind == COND:
             return out^
         for t in range(len(self.traits)):
             var mk = self.traits[t].make
@@ -10010,35 +10149,273 @@ struct Program(Movable):
         """`if v.isa[A]():`, whose body knows v holds an A (`v[A]`), and
         whose `else`, with two alternatives, the other one. v is read-only
         in both branches (so that what they know stays true), and so are
-        the `ref`s to it."""
-        var v = vars[pick(data, len(vars))]
+        the `ref`s to it. A third of the time (half for the variant kinds)
+        the body begins by consuming v, `var x = v^.unwrap[A]()` (and the
+        `else`, with two alternatives, the other one: v is then moved
+        after the statement, or perhaps moved), where v may be moved for
+        good (`consumable`), or by replacing its payload, `var x =
+        v.replace[B, A](e)`, after which it knows v holds a B, where v is
+        mutable. The unwrap mutant consumes a read-only parameter or
+        leaves out the `^`; the vreplace mutant replaces a read-only
+        parameter's payload."""
+        # (the mode first, then a variable it fits)
+        var cons = List[Int]()
+        var muts = List[Int]()
+        for v in vars:
+            if self.consumable(ctx, v):
+                cons.append(v)
+            if ctx.kinds[v] != V_READ and not ctx.fixed[v]:
+                muts.append(v)
+        var odds = 3 if self.variant_kind() else 2
+        var want = data.draw(integers(0, 5))
+        var v: Int
+        var from_list = 0
+        if want < odds and len(cons) > 0 and data.draw(booleans()):
+            v = cons[pick(data, len(cons))]
+            from_list = 1
+        elif want < odds and len(muts) > 0:
+            v = muts[pick(data, len(muts))]
+            from_list = 2
+        else:
+            v = vars[pick(data, len(vars))]
         var alts = self.alts_of(ctx.types[v])
         var alt = pick(data, len(alts))
+        var kind = ctx.kinds[v]
+        var mode = 0  # (1: unwrap, 2: replace)
+        var bad = False
+        var surely_ro = ctx.fixed[v] and kind == V_READ
+        var mutant_ok = not self.in_const_if(ctx) and not self.in_branch(ctx)
+        if (
+            self.wants(MU_UNWRAP)
+            and mutant_ok
+            and (
+                surely_ro
+                or (
+                    self.consumable(ctx, v)
+                    and self.cap_of(ctx.types[v], ctx.bounds) < CAP_IC
+                )
+            )
+            and self.chance(data, MU_UNWRAP)
+        ):
+            mode = 1
+            bad = True
+        elif (
+            self.wants(MU_VREPLACE)
+            and mutant_ok
+            and surely_ro
+            and self.chance(data, MU_VREPLACE)
+        ):
+            mode = 2
+            bad = True
+        elif from_list == 1:
+            mode = 1
+        elif (from_list == 2 or self.wants_near(NR_VREPLACE)) and has(muts, v):
+            mode = 2
         ctx.new_statement()
         ctx.touched[v] = True
         var ve = self.spell(data, ctx, v, -1)
-        var kind = ctx.kinds[v]
         ctx.kinds[v] = V_READ
         var ro = ctx.ref_ro.copy()
         for b in range(len(ctx.ref_var)):
             if ctx.ref_var[b] == v:
                 ctx.ref_ro[b] = True
         ctx.depth += 1
-        ctx.isa.append((v * 16 + alt) * 2)
-        var then = self.gen_block(data, ctx, 2, False)
-        _ = ctx.isa.pop()
         var other = len(alts) == 2
-        if other:
-            ctx.isa.append((v * 16 + (1 - alt)) * 2 + 1)
-        var orelse = self.gen_block(data, ctx, 2, False)
-        if other:
+        var then = List[Int]()
+        var orelse = List[Int]()
+        var mark = len(ctx.names)
+        if mode == 1:
+            then.append(self.unwrap_stmt(ctx, v, alt, bad))
+            var then_body = self.gen_block(data, ctx, 2, False)
+            then += then_body^
+            ctx.truncate(mark)
+            ctx.live[v] = True
+            if other:
+                orelse.append(self.unwrap_stmt(ctx, v, 1 - alt, False))
+                var else_body = self.gen_block(data, ctx, 2, False)
+                orelse += else_body^
+                ctx.truncate(mark)
+            else:
+                orelse = self.gen_block(data, ctx, 2, False)
+            if bad and surely_ro:
+                ctx.live[v] = True  # (Mojo can't move it at all)
+            else:
+                ctx.live[v] = False
+                ctx.move_depth[v] = -2
+        else:
+            ctx.isa.append((v * 16 + alt) * 2)
+            if mode == 2:
+                var new_alt = pick(data, len(alts))
+                then.append(self.replace_stmt(data, ctx, v, alt, new_alt, bad))
+                _ = ctx.isa.pop()
+                var entry = (v * 16 + new_alt) * 2
+                ctx.isa.append(entry)
+                self.replaced.append(entry)
+                var then_body = self.gen_block(data, ctx, 2, False)
+                then += then_body^
+                _ = self.replaced.pop()
+                ctx.truncate(mark)
+            else:
+                then = self.gen_block(data, ctx, 2, False)
             _ = ctx.isa.pop()
+            if other:
+                ctx.isa.append((v * 16 + (1 - alt)) * 2 + 1)
+            orelse = self.gen_block(data, ctx, 2, False)
+            if other:
+                _ = ctx.isa.pop()
         ctx.depth -= 1
         ctx.kinds[v] = kind
         for b in range(min(len(ro), len(ctx.ref_ro))):
             ctx.ref_ro[b] = ro[b]
         var name = self.cty(alts[alt], ctx)
         return self.add_stmt(Stmt(S_ISA, v, ve, -1, alt, then^, orelse^, name^))
+
+    def isa_tern(
+        mut self,
+        mut data: ConjectureData,
+        mut ctx: Ctx,
+        ty: Int,
+        size: Int,
+        vars: List[Int],
+    ) raises -> Int:
+        """`(t if v.isa[A]() else e)`: t knows v holds an A, and e, with
+        two alternatives, the other one; v and the `ref`s to it are
+        read-only in both (as in `isa_statement`)."""
+        var v = vars[pick(data, len(vars))]
+        var alts = self.alts_of(ctx.types[v])
+        var alt = pick(data, len(alts))
+        ctx.touched[v] = True
+        var ve = self.spell(data, ctx, v, -1)
+        var ctext = String(
+            self.exprs[ve].text, ".isa[", self.cty(alts[alt], ctx), "]()"
+        )
+        var c = self.add(E_ISA, alt, self.int_ty, [ve], [], ctext^)
+        var kind = ctx.kinds[v]
+        ctx.kinds[v] = V_READ
+        var ro = ctx.ref_ro.copy()
+        for b in range(len(ctx.ref_var)):
+            if ctx.ref_var[b] == v:
+                ctx.ref_ro[b] = True
+        ctx.no_move += 1
+        ctx.isa.append((v * 16 + alt) * 2)
+        var t = self.gen_typed(data, ctx, ty, size, P_OWNED)
+        _ = ctx.isa.pop()
+        var other = len(alts) == 2
+        if other:
+            ctx.isa.append((v * 16 + (1 - alt)) * 2 + 1)
+        var e = self.gen_typed(data, ctx, ty, size, P_OWNED)
+        if other:
+            _ = ctx.isa.pop()
+        ctx.no_move -= 1
+        ctx.kinds[v] = kind
+        for b in range(min(len(ro), len(ctx.ref_ro))):
+            ctx.ref_ro[b] = ro[b]
+        if (
+            self.is_place(t)
+            and self.is_place(e)
+            and self.exprs[t].text != self.exprs[e].text
+            and self.tkind[ty] != INT
+            and MARK not in self.exprs[e].text
+            and getenv("DECL_FUZZ_NO_TERN_PLACE_WORKAROUND") == ""
+        ):
+            # (modular/modular#7781, as in R_TERN)
+            var text = String(self.exprs[e].text, ".copy()")
+            e = self.add(E_COPY, 0, ty, [e], [], text^)
+        var text = String(
+            "(",
+            self.exprs[t].text,
+            " if ",
+            self.exprs[c].text,
+            " else ",
+            self.exprs[e].text,
+            ")",
+        )
+        return self.add(E_TERN, OP_ISA, ty, [c, c, t, e], [], text^)
+
+    def consumable(self, ctx: Ctx, v: Int) -> Bool:
+        """Whether `v^` may consume v here, leaving it moved for the rest of
+        the body: a live owned variable (not a `deinit self`), not from
+        outside the innermost loop (the next iteration would use it) or the
+        `try` being drawn, not bound out of a tuple, with no `ref` binding
+        to it or a field in scope."""
+        if ctx.kinds[v] != V_OWNED or not ctx.live[v] or ctx.excl[v]:
+            return False
+        if v < ctx.loop_base or v < ctx.freeze_base or v == self.keep_dead:
+            return False
+        if self.is_deinit_self(v) or self.tuple_bound(ctx, v):
+            return False
+        for b in range(len(ctx.ref_var)):
+            if ctx.ref_var[b] == v:
+                return False
+        return True
+
+    def unwrap_stmt(mut self, mut ctx: Ctx, v: Int, alt: Int, bad: Bool) -> Int:
+        """`var xN = v^.unwrap[A]()` (A alternative alt, which v holds),
+        leaving v moved; for the unwrap mutant (bad), on a read-only
+        parameter or without the `^`, marked."""
+        ctx.new_statement()
+        var ty = self.alts_of(ctx.types[v])[alt]
+        var caret = String("^")
+        if bad and not (ctx.fixed[v] and ctx.kinds[v] == V_READ):
+            caret = String()
+        var mv = self.add(
+            E_MOVE, v, ctx.types[v], [], [], String(ctx.names[v], caret)
+        )
+        var text = String(
+            self.exprs[mv].text, ".unwrap[", self.cty(ty, ctx), "]()"
+        )
+        var e = self.add(E_VUNWRAP, alt, ty, [mv], [], text^)
+        if bad:
+            e = self.mark(e)
+        ctx.live[v] = False
+        var name = String("v", ctx.counter)
+        ctx.counter += 1
+        ctx.push(name.copy(), ty, V_OWNED)
+        return self.add_stmt(Stmt(S_VAR, -1, e, -1, 0, [], [], name^))
+
+    def replace_stmt(
+        mut self,
+        mut data: ConjectureData,
+        mut ctx: Ctx,
+        v: Int,
+        old_alt: Int,
+        new_alt: Int,
+        bad: Bool,
+    ) raises -> Int:
+        """`var xN = v.replace[B, A](e)`, v holding an A (alternative old_alt),
+        given a B (new_alt): v isn't used in e (`replace` takes it `mut`). For
+        the vreplace mutant (bad), on a read-only parameter, marked."""
+        ctx.new_statement()
+        var alts = self.alts_of(ctx.types[v])
+        var excl = ctx.excl[v]
+        ctx.excl[v] = True
+        var x = self.gen_typed(data, ctx, alts[new_alt], 2, P_OWNED)
+        ctx.excl[v] = excl
+        var place = self.spell(data, ctx, v, -1, True)
+        var text = String(
+            self.exprs[place].text,
+            ".replace[",
+            self.cty(alts[new_alt], ctx),
+            ", ",
+            self.cty(alts[old_alt], ctx),
+            "](",
+            self.exprs[x].text,
+            ")",
+        )
+        var e = self.add(
+            E_VREPL,
+            old_alt * 16 + new_alt,
+            alts[old_alt],
+            [place, x],
+            [],
+            text^,
+        )
+        if bad:
+            e = self.mark(e)
+        var name = String("v", ctx.counter)
+        ctx.counter += 1
+        ctx.push(name.copy(), alts[old_alt], V_OWNED)
+        return self.add_stmt(Stmt(S_VAR, -1, e, -1, 0, [], [], name^))
 
     # ---- patterns: `match`, `if` with `case` clauses, `guard`, `var (..)`
 
@@ -11374,6 +11751,8 @@ struct Program(Movable):
             var e = self.vget_expr(data, ctx, x, ty, pos)
             if x % 2 == 1 and self.near_chance(data, NR_VARIANT):
                 return self.mark_near(e)
+            if has(self.replaced, x) and self.near_chance(data, NR_VREPLACE):
+                return self.mark_near(e)
             return e
 
         if rule == R_NEW:  # T-New: the fields are consumed
@@ -11456,6 +11835,20 @@ struct Program(Movable):
             return self.add(E_BIN, op, ty, [l, r], [], text^)
 
         if rule == R_TERN:  # the branches are owned values, never moves
+            # (a quarter of the time, half for the variant kinds, on
+            # `v.isa[A]()` where a Variant variable can be read)
+            var isa_vars = List[Int]()
+            for v in range(len(ctx.types)):
+                if (
+                    ctx.live[v]
+                    and not ctx.excl[v]
+                    and self.tkind[ctx.types[v]] == VARIANT
+                ):
+                    isa_vars.append(v)
+            if len(isa_vars) > 0 and data.draw(integers(0, 3)) < (
+                2 if self.variant_kind() else 1
+            ):
+                return self.isa_tern(data, ctx, ty, half, isa_vars)
             var op = pick(data, comptime (len(CMP_OPS)))
             var state = self.mutation_state()
             var x = self.gen_typed(data, ctx, self.int_ty, half, P_READ)
@@ -12523,9 +12916,48 @@ struct Program(Movable):
                 r = x ^ y
             return self.new_int(r)
         if kind == E_TERN:
+            if a == OP_ISA:
+                self.stats[STAT_VTERN] += 1
+                var c_alt = self.exprs[kids[0]].a
+                var c_var = self.exprs[kids[0]].kids[0]
+                var x = self.eval(c_var, frame, targs)
+                if self.vint[x] == c_alt:
+                    return self.eval(kids[2], frame, targs)
+                return self.eval(kids[3], frame, targs)
             if self.condition(a, kids[0], kids[1], frame, targs):
                 return self.eval(kids[2], frame, targs)
             return self.eval(kids[3], frame, targs)
+        if kind == E_VUNWRAP:
+            self.stats[STAT_UNWRAP] += 1
+            var x = self.eval(kids[0], frame, targs)
+            if self.vtag[x] != -3 or self.vint[x] != a:
+                raise Error(
+                    String(
+                        "evaluator: unwrap of the wrong alternative (",
+                        self.exprs[e].text,
+                        ")",
+                    )
+                )
+            return self.vkids[x][0]
+        if kind == E_VREPL:
+            self.stats[STAT_VREPLACE] += 1
+            var moved = List[Int]()
+            var val = self.eval_arg(kids[1], frame, targs, moved)
+            for m in moved:
+                frame[m] = -1
+            var vi = self.exprs[kids[0]].a
+            var x = frame[vi]
+            if x < 0 or self.vtag[x] != -3 or self.vint[x] != a // 16:
+                raise Error(
+                    String(
+                        "evaluator: replace of the wrong alternative (",
+                        self.exprs[e].text,
+                        ")",
+                    )
+                )
+            var old = self.vkids[x][0]
+            frame[vi] = self.new_value(-3, a % 16, [val])
+            return old
         if kind == E_FIELD:
             self.count_refs(e)
             var v = self.eval(kids[0], frame, targs)
