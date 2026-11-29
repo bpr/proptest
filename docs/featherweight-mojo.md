@@ -3574,6 +3574,101 @@ field's type over `B0[S1]` was drawn before draw_bindings made S1 give
 up the conformance B0 needs, and `well_formed` didn't look inside
 Variant types.
 
+## More of the type system: method defaults, `/`, `k` against `Self.n`, extending SIMD
+
+Probes on 2026112805:
+- **Method defaults** are the receiver's static type's. With `m0(self,
+  p0: Int, p1: Int = 5)` in a trait, S0 implementing it with `p1: Int =
+  6` and S1 with no default, `s.m0(1)` passes 6 on an S0, `S1(2).m0(1)` is
+  "missing required argument", and a generic `t.m0(1)` passes 5 for
+  both. An implementation may add a default the trait doesn't have
+  (`m2(self, p0: Int = 8)`: `s.m2()` on the struct only), and a struct
+  that inherits a default method gets the trait's defaults (`s.m1()`).
+  Keyword arguments work on methods as on functions.
+- **Positional-only parameters** (`def f(p0: Int, p1: Int, /, p2: Int =
+  3)`): `f(1, p1=2)` is "missing required argument: 'p1'".
+- **`where` relating two value parameters**, `def m[k: Int](self, p0:
+  Int) -> Int where k > Self.n`, checks concrete calls (`V[2](0).m[5](1)`)
+  and, in a generic caller, needs evidence in the canonical form: under
+  `where n < 3`, `v.m[3](1)` is accepted, `v.m[n + 1](0)` is "lacking
+  evidence" for `(n + 1) > n`.
+- **Extending a library type**: `__extension Int(Tr1)` is "can't find a
+  struct named 'Int'" (Int is `comptime Int = Scalar[DType.int]`), but
+  `__extension SIMD(Tr1)` works: Ints then have the methods, are
+  arguments for `T: Tr1` (`B[Int](9)`, `useB(x)`, packs), and a literal
+  argument infers Int (`g(5)`, `pk(3)`), though a literal receiver
+  doesn't (`(3).get()` is "'IntLiteral[3]' value has no attribute"). The
+  bodies must compile for every SIMD type: `Int(self[0])`, `Self(d)`,
+  `self += Self(d)` do. As for structs, an extension gets none of the
+  trait's default methods (#5607) and can't define its `comptime`
+  members ("required member 'K1' is not specified"), and `conforms_to(Int,
+  Tr1)` is False in a `where` ("violated constraint"), as #7833 found
+  for structs
+  ([comment](https://github.com/modular/modular/issues/7833#issuecomment-7248145528)).
+
+In FM:
+- **Positional-only:** a quarter of the functions (half for the kwarg
+  kinds) put `/` after one or more of their first required parameters
+  (before any keyword-only one); calls write those positionally, and the
+  kwarg mutant's new form writes one by keyword.
+- **Method defaults:** a quarter of the trait and own methods (half for
+  the kwarg kinds) give their last parameters defaults, as functions do
+  (`dflt_suffix`); each implementation of a trait method keeps the
+  trait's (half the time), draws its own for the same parameters (a
+  quarter), or has none, and one of a method without them adds some a
+  quarter of the time (`draw_method_defaults`, `Program.mdflt` and
+  `idflt`). A call takes the defaults of its receiver's static type
+  (`call_dflts`): on a struct that implements the method, the
+  implementation's; otherwise (an inherited default body, a type
+  parameter, an associated or conditional type) the trait's. Half the
+  calls leave out half of those; the arguments after the first left out
+  go by keyword (and in a quarter of the calls from an earlier one),
+  half the time shuffled. The call records its defaults
+  (`Program.call_dflt`), which the evaluator uses. The kwarg mutant may
+  write an unknown keyword or leave out a required one; the near miss
+  writes keywords out of order.
+- **`k` against `Self.n`:** a third of a valued struct's own methods with
+  a value parameter (2/3 for the vwhere kinds) add `where k + c >=
+  Self.n + d` (or `<=`, either side first; `Program.mrel`), called only
+  where the receiver's n and k are both values (`rel_holds`); the vwhere
+  mutant passes a k that breaks it, or calls it where one is symbolic.
+- **SIMD:** in a third of the programs, a trait that qualifies (`simd_ok`:
+  no constants or associated types in it or its parents, no generic or
+  `deinit self` methods, results Int or Self) and its parents get
+  `__extension SIMD(TrX)` blocks, each method with the trait's signature
+  (its `raises` and defaults too) and a fixed body, `return Int(self[0])
+  + c` or `return Self(Int(self[0]) + c)`, after `self = Self(Int(self[0])
+  + c2)` for a `mut self` one (`Program.simd_c`, which the evaluator
+  applies to an Int receiver). Int then conforms to those traits (not to
+  `conforms_to`, `cond_conforms`): it's a type argument (`B0[Int]`), a
+  receiver of their methods (a literal one written `Int(3)`), and a pack
+  element. DECL_FUZZ_SIMD=1 draws the extension whenever a trait
+  qualifies.
+
+No new kinds: the kwarg and vwhere mutants and the kwarg near miss
+reach the new forms.
+
+In 1,000 stage 2 programs (seed 9801), 233 declare a function with
+positional-only parameters (257 in all), 261 a method with defaults
+(387), 82 the SIMD extension and 18 a method relating k to Self.n (whose
+calls need two values, which the vwhere kinds draw: 77 of 490 vwhere
+mutants call one, seed 9771); method calls with defaults run 238 times, in 22
+programs, and trait methods on Ints 1,443 times, in 31.
+
+**Validation**, on nightly 1.3.0.dev2026112805: everything OK. With the
+final generator: 200 stage 2 programs and 600 kwarg mutants (seeds
+9814, 9817-9818). With the one before it (which made the kwarg mutant
+fixed below): 400 stage 2 programs, 300 mutants and 300 near misses of
+all kinds, 150 kwarg near misses and 150 vwhere mutants (seeds
+9811-9816), and, with DECL_FUZZ_SIMD=1, 300 programs, 200 mutants and
+200 near misses (seeds 9793-9795). The rounds for each part on the way
+(seeds 9751-9786: about 2,400 programs) were all OK. The only failure was a
+generator bug: the kwarg mutant left out a required method argument
+before a positional one, which then took its place, and with a default
+for the last parameter the call was valid (`self.m7(x)` for `m7(deinit
+self, var p0: Int, p1: Int = 0)`); it now leaves out one only where no
+positional argument follows. No Mojo bug found.
+
 ## Beyond the paths
 
 Mojo features FM leaves out for now:
@@ -3588,10 +3683,11 @@ Mojo features FM leaves out for now:
   `@implicit` constructors from Int, ones that raise or take `var`
   arguments, and conversions in typed `var` declarations and
   assignments.
-- **More of the type system:** defaults and keywords on methods (a
-  trait's defaults apply through it, an implementation's directly),
-  positional-only parameters, `where` relating two value parameters
-  (`where k > Self.n`), and extensions of library types (`SIMD`, `List`).
+- **More of the type system:** keyword-only and positional-only
+  parameters on methods, a `where` relating k to Self.n in generic
+  callers (with evidence in the canonical form), extensions of SIMD with
+  bodies that use the trait's other methods, `List` and other library
+  types, and Int receivers of an extension's methods in its own bodies.
 - **More of `Variant`:** `isa` on fields (`s.f1.isa[A]()`), unwraps of
   variables with `ref`s to them or in loops (with a reinitialization),
   `set` and `replace` through a `mut` parameter's callers, and Equatable

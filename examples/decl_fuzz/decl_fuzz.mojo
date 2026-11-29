@@ -156,7 +156,13 @@
 # extension can't give them) qualify, and the struct implements every
 # default of a trait it gets only through an extension (an extension
 # doesn't inherit them, modular/modular#5607). The existing kinds cover
-# them (missing, sig, cap and raise_impl report at the struct).
+# them (missing, sig, cap and raise_impl report at the struct). A third
+# of the programs extend SIMD, and so Int, with `__extension SIMD(TrX)`
+# for a trait (and its parents) whose methods it can implement with
+# fixed bodies over `Int(self[0])` and `Self(...)` (no constants or
+# associated types, no generic or `deinit self` methods, results Int or
+# Self): Ints then conform, as type arguments and receivers (a literal
+# one written `Int(3)`), but not to `conforms_to` (#7833).
 #
 # Keyword and default arguments: a third of the functions give their last
 # parameters (not `mut` ones, nor ones of types with parameters) defaults,
@@ -168,8 +174,17 @@
 # (`p2=`), half the time shuffled; the evaluator evaluates them as
 # written, as Mojo does. The kwarg mutant gets them wrong (an unknown
 # keyword, a duplicate, a required one left out, a positional one after a
-# keyword one); the near miss writes them out of order or skips a
-# default.
+# keyword one, a positional-only one by keyword); the near miss writes
+# them out of order or skips a default. A quarter of the functions make
+# their first required parameters positional-only (`/`). Methods get
+# defaults too, a quarter of the trait and own ones, and each
+# implementation keeps the trait's, has its own or none, or adds some: a
+# call uses the defaults of the receiver's static type (the
+# implementation's on a struct that has one, else the trait's), and may
+# write its later arguments by keyword. A third of a valued struct's own
+# methods with a value parameter k relate the two, `where k + c >=
+# Self.n + d`, called only where both are values (vwhere: one that breaks
+# it).
 #
 # Variants: half the programs declare one or two `Variant` types over two
 # or three struct types (`Variant[S1, B0[S1]]`), in the pools: values are
@@ -336,7 +351,8 @@
 # build_and_compare.sh. DECL_FUZZ_NO_SHRINK=1 skips shrinking;
 # DECL_FUZZ_REPRODUCE=<blob> replays a failure from the `reproduce=` blob
 # it printed (with the same DECL_FUZZ_MUTANTS or DECL_FUZZ_NEAR);
-# DECL_FUZZ_FORK=1 runs each test case in a child process, so that a crash
+# DECL_FUZZ_SIMD=1 always draws the SIMD extension when a trait
+# qualifies; DECL_FUZZ_FORK=1 runs each test case in a child process, so that a crash
 # of the generator itself is shrunk like a failure; DECL_FUZZ_STATS=1
 # prints what evaluation reached in each program (for
 # mutants, its kind, whether it got the mutation, and its chances);
@@ -737,7 +753,11 @@ comptime STAT_VREPLACE = 56
 """Variants' payloads replaced (`v.replace[B, A](e)`)."""
 comptime STAT_VTERN = 57
 """Ternaries on `v.isa[A]()` evaluated."""
-comptime N_STATS = 58
+comptime STAT_MDEFAULT = 58
+"""Method calls that leave out parameters with defaults."""
+comptime STAT_SIMD = 59
+"""Trait methods called on an Int (through the SIMD extension)."""
+comptime N_STATS = 60
 comptime STAT_NAMES: List[String] = [
     "own",
     "required",
@@ -797,6 +817,8 @@ comptime STAT_NAMES: List[String] = [
     "unwrap",
     "vreplace",
     "vtern",
+    "mdefault",
+    "simd",
 ]
 
 # Stage 3: ill-typed mutants (DECL_FUZZ_MUTANTS=1). Each program gets one
@@ -1602,6 +1624,9 @@ struct FnDecl(Copyable):
     """For an `@implicit` constructor of struct conv (written in its body:
     `@implicit def __init__(out self, p0: A)`, its single parameter, the
     body's returns `self = e`), else -1. Its name is the struct's."""
+    var posonly: Int
+    """How many of the first parameters are positional-only (`/` after
+    them): required ones, before any keyword-only one."""
 
 
 @fieldwise_init
@@ -2106,6 +2131,28 @@ struct Program(Movable):
     """The declared result type of the body being drawn."""
     var replaced: List[Int]
     """The Ctx.isa entries that a `replace` made (for NR_VREPLACE)."""
+    var mdflt: Dict[Int, List[Int]]
+    """Per trait or own method with defaults: each parameter's default (an
+    expression, default_expr) or -1."""
+    var idflt: Dict[Int, List[Int]]
+    """Per struct s's implementation of trait method m (key s * 4096 + m):
+    its own defaults, which a call on a value of the struct's type uses
+    (a call through the trait uses the trait's)."""
+    var simd_traits: List[Int]
+    """The traits `__extension SIMD(TrX)` blocks make SIMD, so Int,
+    conform to (a trait that qualifies, simd_ok, and its parents)."""
+    var simd_c: Dict[Int, List[Int]]
+    """Per method of those traits, the constants [c, c2] of its body in
+    the extension: `self = Self(Int(self[0]) + c2)` for a `mut self`
+    one, then `return Int(self[0]) + c` (or `Self(...)` of that)."""
+    var mrel: Dict[Int, List[Int]]
+    """Per own method of a valued struct V[n] with a value parameter k
+    that relates the two in its `where`, `k + c >= Self.n + d` (or `<=`):
+    [c, ge, d, form]."""
+    var call_dflt: Dict[Int, List[Int]]
+    """Per method call leaving out parameters: the defaults it gets (by
+    parameter, the receiver first), as Mojo picks them from the
+    receiver's static type."""
     var init_text: Bool
     """While such a body is written: returns are `self = e`."""
     var dup_fn: Int
@@ -2178,6 +2225,12 @@ struct Program(Movable):
         self.conv_body = False
         self.drawing_ret = -1
         self.replaced = []
+        self.mdflt = Dict[Int, List[Int]]()
+        self.idflt = Dict[Int, List[Int]]()
+        self.call_dflt = Dict[Int, List[Int]]()
+        self.mrel = Dict[Int, List[Int]]()
+        self.simd_traits = []
+        self.simd_c = Dict[Int, List[Int]]()
         self.init_text = False
         self.dup_fn = -1
         self.muts = []
@@ -2563,7 +2616,12 @@ struct Program(Movable):
             return self.conforms(d.a, t, bounds) and self.conforms(
                 d.b, t, bounds
             )
-        if kind == INT or kind == RES or kind == ERR or kind == VARIANT:
+        if kind == INT:
+            for x in self.simd_traits:
+                if self.refines(x, t):
+                    return True
+            return False
+        if kind == RES or kind == ERR or kind == VARIANT:
             return False
         if kind == ASSOC:
             return self.refines(self.traits[self.tid[ty]].assoc, t)
@@ -2593,6 +2651,8 @@ struct Program(Movable):
         DECL_FUZZ_NO_EXT_CONFORMS_WORKAROUND=1."""
         if self.tkind[ty] == COND:
             return False  # (not as a type argument with a `where`)
+        if self.tkind[ty] == INT and not self.ext_conforms_ok:
+            return False  # (the SIMD extension's: #7833 too)
         if self.tkind[ty] != STRUCT or not self.conforms(ty, t, bounds):
             return self.conforms(ty, t, bounds)
         ref sd = self.structs[self.tid[ty]]
@@ -2958,9 +3018,46 @@ struct Program(Movable):
                 return True
         return False
 
+    def rel_holds(self, m: Int, recv: Int, k: Int) -> Bool:
+        """Whether own method m's `where` relating its k to Self.n holds
+        for a receiver of type recv and k (both values; false for a
+        symbolic one, which Mojo would need evidence for)."""
+        if m not in self.mrel:
+            return True
+        if recv < 0 or self.tkind[recv] != STRUCT or self.targ[recv] < 0:
+            return False
+        var n = self.targ[recv]
+        if self.tkind[n] != VAL or k < 0 or self.tkind[k] != VAL:
+            return False
+        try:
+            ref r = self.mrel[m]
+            var lhs = self.tid[k] + r[0]
+            var rhs = self.tid[n] + r[2]
+            return lhs >= rhs if r[1] == 1 else lhs <= rhs
+        except:
+            return False
+
+    def rel_text(self, m: Int, names: List[String]) -> String:
+        """Own method m's `where` relating k to Self.n, as written."""
+        try:
+            ref r = self.mrel[m]
+            var kn = names[self.k_index(m)]
+            var left = String(kn, " + (", r[0], ")")
+            var right = String("Self.n + (", r[2], ")")
+            if r[3] == 0:
+                return String(left, " >= " if r[1] == 1 else " <= ", right)
+            return String(right, " <= " if r[1] == 1 else " >= ", left)
+        except:
+            return String()
+
     def mw_holds(self, m: Int, recv: Int) -> Bool:
         """Whether own method m's `where` holds for a receiver of type recv
-        (V[x]: for x)."""
+        (V[x]: for x); with a `where` relating k to Self.n, x must be a
+        value."""
+        if m in self.mrel:
+            var n = self.targ[recv] if recv >= 0 else -1
+            if n < 0 or self.tkind[n] != VAL:
+                return False
         if len(self.methods[m].vwhere) == 0:
             return True
         return self.props_hold(self.methods[m].vwhere, self.targ[recv])
@@ -3072,6 +3169,211 @@ struct Program(Movable):
             if has(self.closure([self.structs[s].ext[i]]), t):
                 return i
         return -1
+
+    def method_call_text(
+        mut self,
+        mut data: ConjectureData,
+        ctx: Ctx,
+        n: Int,
+        dflt: List[Int],
+        mut gs: List[Int],
+        mut gkids: List[Int],
+        n_own: Int,
+        wrong: Bool,
+        mut bad: Bool,
+        mut near: Bool,
+    ) raises -> List[Int]:
+        """The order a method call writes its given parameters gs in (their
+        arguments gkids): positionally up to the first left out, the others
+        by keyword (j + 1024 marks one written by keyword), half the time
+        shuffled; in a quarter of the calls (half for the kwarg kinds) by
+        keyword from an earlier one, never the first n_own (U, V[k]).
+        MU_KWARG: an unknown keyword (-1), or a required one left out;
+        NR_KWARG: keywords out of the parameters' order."""
+        var kw = self.mutant == MU_KWARG or self.near == NR_KWARG
+        var q = 0
+        while q < len(gs) and gs[q] == q:
+            q += 1
+        if q > n_own and data.draw(integers(0, 3)) < (2 if kw else 1):
+            q = data.draw(integers(n_own, q))
+        var order = List[Int]()
+        for i in range(q):
+            order.append(gs[i])
+        var rest = List[Int]()
+        for i in range(q, len(gs)):
+            rest.append(gs[i] + 1024)
+        var shuffled = False
+        if len(rest) > 1 and data.draw(booleans()):
+            for i in range(len(rest) - 1, 0, -1):
+                var k = data.draw(integers(0, i))
+                var t = rest[i]
+                rest[i] = rest[k]
+                rest[k] = t
+            for i in range(1, len(rest)):
+                if rest[i] < rest[i - 1]:
+                    shuffled = True
+        order += rest^
+        if self.wants(MU_KWARG) and not wrong and not self.in_branch(ctx):
+            # (a required one written by keyword, or the last positional
+            # one: an earlier positional one left out would shift the
+            # next one's argument into its place, which may be valid)
+            var req = List[Int]()
+            for i in range(len(order)):
+                var j = order[i] % 1024
+                var shifts = i + 1 < len(order) and order[i + 1] < 1024
+                if (
+                    j >= n_own
+                    and (len(dflt) == 0 or dflt[j] < 0)
+                    and not shifts
+                ):
+                    req.append(i)
+            if self.chance(data, MU_KWARG):
+                bad = True
+                self.mutated = True
+                if len(req) > 0 and data.draw(booleans()):
+                    # (a required one left out: "missing required argument",
+                    # or another one's argument in its place)
+                    var i = req[pick(data, len(req))]
+                    var j = order[i] % 1024
+                    _ = order.pop(i)
+                    var gi = index_of(gs, j)
+                    _ = gs.pop(gi)
+                    _ = gkids.pop(gi)
+                else:
+                    order.append(-1)  # (`p<n>=1`)
+                    gs.append(-1)
+                    gkids.append(self.add(E_LIT, 1, self.int_ty, [], [], "1"))
+        if shuffled and not bad and self.near_chance(data, NR_KWARG):
+            near = True
+        return order^
+
+    def method_arg_text(
+        self, o: Int, gs: List[Int], gkids: List[Int]
+    ) -> String:
+        """An argument of a method call as written (method_call_text's
+        order entry o)."""
+        if o == -1:
+            return String("p", 99, "=1")
+        var j = o % 1024
+        var t = self.exprs[gkids[index_of(gs, j)]].text
+        if o >= 1024:
+            return String("p", j, "=", t)
+        return t
+
+    def dflt_suffix(
+        mut self,
+        mut data: ConjectureData,
+        params: List[Int],
+        convs: List[Int],
+        want: Int,
+    ) raises -> List[Int]:
+        """Defaults for at most the last `want` parameters, from the end,
+        stopping at a `mut` one, one whose type mentions a parameter, or
+        one of a type default_expr can't make; -1 for the others."""
+        var out = List[Int](length=len(params), fill=-1)
+        var j = len(params) - 1
+        var w = want
+        while j >= 0 and w > 0:
+            if convs[j] == CONV_MUT or self.symbolic(params[j]):
+                break
+            var e = self.default_expr(data, params[j], 0)
+            if e < 0:
+                break
+            out[j] = e
+            w -= 1
+            j -= 1
+        return out^
+
+    def draw_method_defaults(mut self, mut data: ConjectureData) raises:
+        """Defaults for a quarter of the trait and own methods (half for
+        the kwarg kinds), on their last parameters; each implementation of
+        a trait method then keeps the trait's half the time, draws its own
+        for the same parameters a quarter, or has none, and one of a
+        method without them adds some a quarter of the time (its
+        parameters' types are concrete where the trait's say `Self`)."""
+        var kw = self.mutant == MU_KWARG or self.near == NR_KWARG
+        for m in range(len(self.methods)):
+            if self.methods[m].is_static or (
+                self.methods[m].trait_id < 0 and self.methods[m].struct_id < 0
+            ):
+                continue
+            if data.draw(integers(0, 3)) >= (2 if kw else 1):
+                continue
+            var params = self.methods[m].params.copy()
+            var convs = self.methods[m].convs.copy()
+            var d = self.dflt_suffix(
+                data, params, convs, data.draw(integers(1, 2))
+            )
+            var any = False
+            for x in d:
+                if x >= 0:
+                    any = True
+            if any:
+                self.mdflt[m] = d^
+        for st in range(len(self.structs)):
+            for m in self.structs[st].impl_plan.copy():
+                var args = self.impl_args(st, m)
+                var params = self.subst_all(self.methods[m].params.copy(), args)
+                var convs = self.methods[m].convs.copy()
+                var n_trait = 0
+                if m in self.mdflt:
+                    for x in self.mdflt[m]:
+                        if x >= 0:
+                            n_trait += 1
+                var choice = data.draw(integers(0, 3))
+                var d: List[Int]
+                if n_trait > 0:
+                    if choice <= 1:
+                        d = self.mdflt[m].copy()
+                    elif choice == 2:
+                        d = self.dflt_suffix(data, params, convs, n_trait)
+                    else:
+                        d = List[Int](length=len(params), fill=-1)
+                elif choice == 0:
+                    d = self.dflt_suffix(
+                        data, params, convs, data.draw(integers(1, 2))
+                    )
+                else:
+                    continue
+                self.idflt[st * 4096 + m] = d^
+
+    def call_dflts(self, m: Int, r: Int) -> List[Int]:
+        """The defaults a call of method m on a receiver of static type r
+        gets, by parameter (empty for none): an own method's; for a trait
+        method, on a struct that implements it, the implementation's, else
+        (an inherited default, or through a type parameter, an associated
+        type or a conditional type) the trait's."""
+        if self.methods[m].trait_id >= 0 and self.tkind[r] == STRUCT:
+            var st = self.tid[r]
+            if has(self.structs[st].impl_plan, m):
+                var key = st * 4096 + m
+                if key in self.idflt:
+                    try:
+                        return self.idflt[key].copy()
+                    except:
+                        pass
+                return []
+        if m in self.mdflt:
+            try:
+                return self.mdflt[m].copy()
+            except:
+                pass
+        return []
+
+    def sig_dflts(self, m: Int, st: Int) -> List[Int]:
+        """The defaults method m's signature shows: struct st's
+        implementation's (st >= 0), or the trait's or own method's."""
+        var key = st * 4096 + m if st >= 0 else -1
+        try:
+            if st >= 0:
+                if key in self.idflt:
+                    return self.idflt[key].copy()
+                return []
+            if m in self.mdflt:
+                return self.mdflt[m].copy()
+        except:
+            pass
+        return []
 
     def default_expr(
         mut self, mut data: ConjectureData, t: Int, depth: Int
@@ -3450,20 +3752,26 @@ struct Program(Movable):
                     assign[i], bounds[i], ctx.bounds
                 ):
                     return []
-                if bounds[i] < 0 and not self.kw_holds(m, assign[i]):
+                if bounds[i] < 0 and not (
+                    self.kw_holds(m, assign[i])
+                    and self.rel_holds(m, r, assign[i])
+                ):
                     return []
-            elif len(self.own_choices(m, i, ctx)) == 0:
+            elif len(self.own_choices(m, i, ctx, r)) == 0:
                 return []
         return assign^
 
-    def own_choices(mut self, m: Int, i: Int, ctx: Ctx) -> List[Int]:
+    def own_choices(
+        mut self, m: Int, i: Int, ctx: Ctx, recv: Int = -1
+    ) -> List[Int]:
         """What generic method m's own parameter i can be where nothing
         fixes it: a conforming type, or V's arguments in the pool that meet
-        its `where` on k."""
+        its `where` on k (and the one relating k to the receiver's n, of
+        type recv)."""
         if self.own_bounds(m)[i] < 0:
             var out = List[Int]()
             for v in self.value_args(ctx, self.methods[m].mvalue):
-                if self.kw_holds(m, v):
+                if self.kw_holds(m, v) and self.rel_holds(m, recv, v):
                     out.append(v)
             return out^
         return self.conforming(ctx, self.methods[m].mbound)
@@ -3542,6 +3850,72 @@ struct Program(Movable):
                 if self.refines(x, u):
                     out.append(u)
                     break
+        return out^
+
+    def simd_ok(self, t: Int) -> Bool:
+        """Whether an extension of SIMD can conform to t (and its parents)
+        with FM's fixed bodies: no associated constant or type (an
+        extension can't define them), no generic or `deinit self` method,
+        each one returning Int or Self."""
+        for x in self.closure([t]):
+            if self.traits[x].has_k or self.traits[x].assoc >= 0:
+                return False
+            for m in self.traits[x].methods:
+                ref md = self.methods[m]
+                if md.is_static:
+                    continue
+                if md.mbound >= 0 or md.mvalue >= 0:
+                    return False
+                if md.self_conv == CONV_DEINIT:
+                    return False
+                if md.ret != self.int_ty and md.ret != self.p0_ty:
+                    return False
+        return True
+
+    def simd_text(self) -> String:
+        """The `__extension SIMD(TrX)` blocks, one per trait: each method
+        with the trait's signature (its `raises` and defaults too) and a
+        fixed body over `Int(self[0])` and `Self(...)`, which work for
+        every SIMD type."""
+        var out = String()
+        for x in self.simd_traits:
+            out += String("__extension SIMD(Tr", x, "):\n")
+            var first = True
+            for m in self.traits[x].methods:
+                if not first:
+                    out += "\n"
+                first = False
+                var cs = List[Int]()
+                try:
+                    cs = self.simd_c[m].copy()
+                except:
+                    cs = [0, 0]
+                out += self.sig_text(
+                    m,
+                    self.methods[m].params,
+                    self.methods[m].ret,
+                    self.trait_names(m),
+                    -1,
+                    defaults=self.sig_dflts(m, -1),
+                )
+                if self.methods[m].is_static:
+                    out += String("        return Self(x + (", cs[0], "))\n")
+                    continue
+                if self.methods[m].self_conv == CONV_MUT:
+                    out += String(
+                        "        self = Self(Int(self[0]) + (", cs[1], "))\n"
+                    )
+                if self.methods[m].ret == self.int_ty:
+                    out += String(
+                        "        return Int(self[0]) + (", cs[0], ")\n"
+                    )
+                else:
+                    out += String(
+                        "        return Self(Int(self[0]) + (", cs[0], "))\n"
+                    )
+            if first:
+                out += "    pass\n"
+            out += "\n\n"
         return out^
 
     def make_ok(self, t: Int, bound: Int) -> Bool:
@@ -4407,6 +4781,23 @@ struct Program(Movable):
                 )
                 self.traits[t].methods.append(m)
 
+        # in a third of the programs (all with DECL_FUZZ_SIMD=1), an
+        # extension of SIMD (so of Int) conforming to a trait that
+        # qualifies, and its parents
+        if data.draw(integers(0, 2)) == 0 or getenv("DECL_FUZZ_SIMD") != "":
+            var cands = List[Int]()
+            for t in range(len(self.traits)):
+                if self.simd_ok(t):
+                    cands.append(t)
+            if len(cands) > 0:
+                self.simd_traits = self.closure([cands[pick(data, len(cands))]])
+                for x in self.simd_traits.copy():
+                    for m in self.traits[x].methods.copy():
+                        self.simd_c[m] = [
+                            data.draw(integers(-3, 3)),
+                            data.draw(integers(-3, 3)),
+                        ]
+
         # struct own methods
         for s in range(n_structs):
             var bounds = [self.structs[s].bound] if self.structs[
@@ -4482,6 +4873,21 @@ struct Program(Movable):
                     )
                 )
                 self.structs[s].own.append(m)
+                # a third of a valued struct's own methods with a value
+                # parameter k (2/3 for the vwhere kinds) relate it to
+                # Self.n: `where k + c >= Self.n + d` (or `<=`), checked
+                # where both are values
+                if (
+                    self.structs[s].valued
+                    and mvalue >= 0
+                    and data.draw(integers(0, 2)) < (2 if vwhere_kind else 1)
+                ):
+                    self.mrel[m] = [
+                        data.draw(integers(-1, 1)),
+                        Int(data.draw(booleans())),
+                        data.draw(integers(-1, 1)),
+                        data.draw(integers(0, 1)),
+                    ]
 
         # free and generic functions; parameter i < #bounds has type PARAM
         # i, or V[PARAM i] for a value parameter (bound -1), so that Mojo
@@ -4759,6 +5165,22 @@ struct Program(Movable):
                     j -= 1
                 if j < len(params) - 1 and data.draw(integers(0, 2)) == 0:
                     kwonly = j + 1
+            # a quarter of them (half for the kwarg kinds) make their
+            # first required parameters positional-only (before any
+            # keyword-only one)
+            var posonly = 0
+            var first_dflt = len(params)
+            for j in range(len(params)):
+                if defaults[j] >= 0:
+                    first_dflt = j
+                    break
+            var po_max = first_dflt if kwonly < 0 else min(
+                first_dflt, kwonly - 1
+            )
+            if po_max >= 1 and data.draw(integers(0, 3)) < (
+                2 if kwarg_kind else 1
+            ):
+                posonly = data.draw(integers(1, po_max))
             var ret = self.draw_sig_type(data, pool, own_ty)
             # half of them (3/4 for cond_ret) return a value of a
             # conditional type
@@ -4788,6 +5210,7 @@ struct Program(Movable):
                     defaults^,
                     kwonly,
                     -1,
+                    posonly,
                 )
             )
         self.draw_conversions(data, n_structs)
@@ -4877,6 +5300,7 @@ struct Program(Movable):
                     [-1],
                     -1,
                     self.tid[b],
+                    0,
                 )
             )
 
@@ -4973,6 +5397,7 @@ struct Program(Movable):
                     List[Int](length=m, fill=-1),
                     -1,
                     -1,
+                    0,
                 )
             )
 
@@ -6787,6 +7212,7 @@ struct Program(Movable):
 
     def draw_bodies(mut self, mut data: ConjectureData) raises:
         self.plan_impls(data)
+        self.draw_method_defaults(data)
         # trait defaults
         for m in range(len(self.methods)):
             if self.methods[m].has_default:
@@ -9596,7 +10022,7 @@ struct Program(Movable):
             for i in range(len(recvs)):
                 var r = recvs[i]
                 var rk = self.tkind[r]
-                if rk == INT:
+                if rk == INT and len(self.simd_traits) == 0:
                     continue
                 if rk == COND:
                     # (through traits both arms conform to; cond_meth: a
@@ -12004,12 +12430,12 @@ struct Program(Movable):
                 us = self.method_assign(m, r, ty, ctx)
                 for i in range(len(us)):
                     if us[i] < 0:
-                        var ok = self.own_choices(m, i, ctx)
+                        var ok = self.own_choices(m, i, ctx, r)
                         us[i] = ok[pick(data, len(ok))]
             # MU_VWHERE: a k that breaks an own method's `where` on it (not
             # when the result's type would change); NR_VWHERE: one only a
             # `comptime assert` gives evidence for
-            if ki >= 0 and len(self.methods[m].kwhere) > 0:
+            if ki >= 0 and (len(self.methods[m].kwhere) > 0 or m in self.mrel):
                 if (
                     self.wants(MU_VWHERE)
                     and not self.in_branch(ctx)
@@ -12017,7 +12443,9 @@ struct Program(Movable):
                 ):
                     var cands = List[Int]()
                     for v in self.value_args(ctx, self.methods[m].mvalue):
-                        if not self.kw_holds(m, v):
+                        if not self.kw_holds(m, v) or not self.rel_holds(
+                            m, r, v
+                        ):
                             cands.append(v)
                     if len(cands) > 0 and self.chance(data, MU_VWHERE):
                         us[ki] = cands[pick(data, len(cands))]
@@ -12062,10 +12490,34 @@ struct Program(Movable):
                 kids.append(self.gen(data, ctx, r, sub, P_OWNED))
             else:
                 kids.append(self.gen(data, ctx, r, sub, P_READ))
+            if self.tkind[r] == INT and not self.is_place(kids[0]):
+                # (a literal's type is IntLiteral, which the SIMD extension
+                # doesn't cover: `(3).m0()` has no attribute)
+                self.exprs[kids[0]].text = String(
+                    "Int(", self.exprs[kids[0]].text, ")"
+                )
             var params = self.method_params(m, r, us)
             var convs = self.methods[m].convs.copy()
             var mut_call = self.has_mut(m)
-            kids += self.gen_args(data, ctx, params, convs, half, mut_call)
+            # half the calls leave out half the parameters with defaults
+            # (the receiver's static type picks whose: call_dflts)
+            var dflt = self.call_dflts(m, r)
+            var given = List[Bool](length=len(params), fill=True)
+            if len(dflt) > 0 and data.draw(booleans()):
+                for j in range(len(params)):
+                    if dflt[j] >= 0 and data.draw(booleans()):
+                        given[j] = False
+            var gparams = List[Int]()
+            var gconvs = List[Int]()
+            var gs = List[Int]()
+            for j in range(len(params)):
+                if given[j]:
+                    gparams.append(params[j])
+                    gconvs.append(convs[j])
+                    gs.append(j)
+            var gkids = self.gen_args(
+                data, ctx, gparams, gconvs, half, mut_call
+            )
             var text = String(self.exprs[kids[0]].text, ".", name)
             if gm:
                 # explicit half the time, and always when an argument of
@@ -12128,9 +12580,45 @@ struct Program(Movable):
                         )
                     else:
                         text += String("[", ", ".join(written), "]")
-            text += String("(", self.args_text(kids, 1), ")")
+            var kw_bad = False
+            var knear = False
+            var order = self.method_call_text(
+                data,
+                ctx,
+                len(params),
+                dflt,
+                gs,
+                gkids,
+                len(us),
+                wrong,
+                kw_bad,
+                knear,
+            )
+            var written = List[String]()
+            for i in range(len(order)):
+                written.append(self.method_arg_text(order[i], gs, gkids))
+            text += String("(", ", ".join(written), ")")
+            for i in range(len(order)):
+                if order[i] >= 0:  # (not an unknown keyword)
+                    kids.append(gkids[index_of(gs, order[i] % 1024)])
             var e = self.add(E_METHOD, m, ty, kids^, us^, text^)
-            return self.mark(e) if wrong else e
+            var identity = len(order) == len(params)
+            for i in range(len(order)):
+                if order[i] != i:
+                    identity = False
+            if not identity:
+                var pidx: List[Int] = [0]
+                for o in order:
+                    if o >= 0:
+                        pidx.append(1 + o % 1024)
+                self.kw_order[e] = pidx^
+            if len(gs) < len(params) and len(dflt) > 0:
+                var d: List[Int] = [-1]
+                d += dflt.copy()
+                self.call_dflt[e] = d^
+            if knear:
+                return self.mark_near(e)
+            return self.mark(e) if (wrong or kw_bad) else e
 
         if rule == R_VALN:  # a value parameter
             var t = c.valn[pick(data, len(c.valn))]
@@ -12652,10 +13140,12 @@ struct Program(Movable):
             maxq += 1
         var kwarg_kind = self.mutant == MU_KWARG or self.near == NR_KWARG
         var q = maxq
+        # (the positional-only ones, all given, are positional)
+        var lo = min(self.fns[f].posonly, maxq)
         if maxq < len(gs) or data.draw(integers(0, 3)) < (
             2 if kwarg_kind else 1
         ):
-            q = data.draw(integers(0, maxq))
+            q = data.draw(integers(lo, maxq))
         for i in range(q):
             order.append(gs[i])
         var rest = List[Int]()
@@ -12703,6 +13193,9 @@ struct Program(Movable):
                     break
             if len(order) - q >= 2:
                 forms.append(3)
+            var posonly = self.fns[f].posonly
+            if posonly > 0 and q >= posonly:
+                forms.append(4)
             if self.chance(data, MU_KWARG):
                 var form = forms[pick(data, len(forms))]
                 bad = True
@@ -12712,6 +13205,10 @@ struct Program(Movable):
                 elif form == 1:
                     var j = order[pick(data, q)]
                     extra = String("p", j, "=", self.exprs[kids[j]].text)
+                elif form == 4:
+                    # (a positional-only one by keyword: "missing required
+                    # argument")
+                    q = pick(data, posonly)
                 elif form == 2:
                     var req = List[Int]()
                     for i in range(len(order)):
@@ -13024,7 +13521,27 @@ struct Program(Movable):
                     self.stats[STAT_VALUE_CALL] += 1
                 if self.is_both(a):
                     self.stats[STAT_OWN2] += 1
-            return self.call(a, -1, recv_ty, kids, convs, frame, targs, m_targs)
+            var pidx = List[Int]()
+            var keyed = e in self.kw_order
+            if keyed:
+                pidx = self.kw_order[e].copy()
+            var dflt = List[Int]()
+            if e in self.call_dflt:
+                dflt = self.call_dflt[e].copy()
+                self.stats[STAT_MDEFAULT] += 1
+            return self.call(
+                a,
+                -1,
+                recv_ty,
+                kids,
+                convs,
+                frame,
+                targs,
+                m_targs,
+                pidx,
+                keyed,
+                dflt,
+            )
         if kind == E_STATIC:
             if self.tkind[self.exprs[e].tys[0]] == ASSOC:
                 self.stats[STAT_ASSOC] += 1
@@ -13214,6 +13731,7 @@ struct Program(Movable):
         f_targs: List[Int],
         pidx: List[Int] = [],
         keyed: Bool = False,
+        dflt: List[Int] = [],
     ) raises -> Int:
         """Calls method m (receiver type recv_ty) or function f, with type
         arguments f_targs (a generic method's U): evaluates the arguments
@@ -13233,6 +13751,10 @@ struct Program(Movable):
             else:
                 callee[j] = self.eval_arg(args[i], frame, targs, moved)
         for j in range(n):
+            if callee[j] < 0 and j < len(dflt) and dflt[j] >= 0:
+                var none = List[Int]()
+                callee[j] = self.eval(dflt[j], none, [])
+                continue
             if callee[j] < 0:
                 if f < 0 or self.fns[f].defaults[j] < 0:
                     raise Error(
@@ -13651,6 +14173,15 @@ struct Program(Movable):
         """Static dispatch on the receiver's type, resolved: the struct's
         own body, its implementation, or the trait's default. m_targs is
         a generic method's [U]."""
+        if self.tkind[recv_ty] == INT:
+            # (the SIMD extension's body: Int + c, after self += c2)
+            self.stats[STAT_SIMD] += 1
+            var cs = self.simd_c[m].copy()
+            var x = self.vint[frame[0]]
+            if self.methods[m].self_conv == CONV_MUT:
+                x = x + cs[1]
+                frame[0] = self.new_int(x)
+            return self.new_int(x + cs[0])
         if self.tkind[recv_ty] != STRUCT:
             raise Error("evaluator: receiver type not resolved")
         var s = self.tid[recv_ty]
@@ -14039,8 +14570,10 @@ struct Program(Movable):
         self_print: Int,
         where_clause: String = "",
         raise_ty: Int = -9,
+        defaults: List[Int] = [],
     ) -> String:
-        """Method m's signature; it raises raise_ty (-9: as declared)."""
+        """Method m's signature; it raises raise_ty (-9: as declared), with
+        these defaults (by parameter, -1 for none)."""
         if self.methods[m].is_static:
             return String(
                 "    @staticmethod\n    def ",
@@ -14080,6 +14613,8 @@ struct Program(Movable):
                 ": ",
                 self.ty_str(params[i], names, self_print),
             )
+            if i < len(defaults) and defaults[i] >= 0:
+                s += String(" = ", self.exprs[defaults[i]].text)
         var r = self.methods[m].raise_ty if raise_ty == -9 else raise_ty
         s += String(
             ")",
@@ -14178,12 +14713,14 @@ struct Program(Movable):
                     self.methods[m].ret,
                     self.trait_names(m),
                     -1,
+                    defaults=self.sig_dflts(m, -1),
                 )
                 if self.methods[m].body >= 0:
                     s += self.body_text(self.methods[m].body, "        ")
                 else:
                     s += "        ...\n"
             s += "\n\n"
+        s += self.simd_text()
         for st in range(len(self.structs)):
             var generic = self.structs[st].generic
             var valued = self.structs[st].valued
@@ -14328,6 +14865,7 @@ struct Program(Movable):
                     self.bodies[b].self_print,
                     where_clause,
                     self.impl_raise(st, m),
+                    self.sig_dflts(m, st),
                 )
                 if marked and i == self.mark_impl:
                     sig = sig.replace("\n", String(MARK, "\n"))
@@ -14353,6 +14891,8 @@ struct Program(Movable):
                     if m != self.sw_meth or j != self.sw_prop:
                         conds.append(self.prop_text(pr, self.k_index(m), names))
                     j += 1
+                if m in self.mrel:
+                    conds.append(self.rel_text(m, names))
                 var where_clause = String()
                 if len(conds) > 0:
                     where_clause = " where " + " and ".join(conds)
@@ -14363,6 +14903,7 @@ struct Program(Movable):
                     self.bodies[b].names,
                     self.bodies[b].self_print,
                     where_clause,
+                    defaults=self.sig_dflts(m, -1),
                 )
                 if m == self.sw_meth:
                     sig = sig.replace("\n", String(MARK, "\n"))
@@ -14427,6 +14968,8 @@ struct Program(Movable):
                 )
                 if fd.defaults[i] >= 0:
                     s += String(" = ", self.exprs[fd.defaults[i]].text)
+                if i == fd.posonly - 1:
+                    s += ", /"
             s += String(
                 ")",
                 raises_text(fd.raise_ty),
