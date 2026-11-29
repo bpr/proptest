@@ -224,7 +224,15 @@
 # ambiguous mutant makes candidates tie; the overload mutant redefines a
 # function with its parameter types. The near misses pass a variable that
 # isn't ImplicitlyCopyable by conversion for a `var` parameter, and make
-# calls that another candidate could take too.
+# calls that another candidate could take too. A quarter of the
+# constructors convert from Int (a literal too), a third of the others
+# take their parameter `var` (a place converted is copied or moved; the
+# conv mutant passes one as is), and a quarter raise (the converting
+# expression raises: only where an error may go; raise_ctx: where it
+# can't). Typed declarations, `var vN: S2 = e`, and assignments convert
+# too. A third of the overloads have the first one's types and differ in
+# one parameter's convention (not an Int's): read or `mut` against
+# `var`, which a place or a value picks (`conv_tie`).
 #
 # Union origins and `mut self` accessors: 2/3 of the programs declare one
 # or two `def uJ[T: AnyType](ref p0: T, ref p1: T, p2: Int) -> ref[p0,
@@ -2272,6 +2280,16 @@ struct Program(Movable):
 
     # ---- types
 
+    def variant_index(mut self, var alts: List[Int]) -> Int:
+        """The index in variants of the `Variant` over alts (in this
+        order), added if there's none: two would print alike, and Mojo
+        would take them as the same type."""
+        for i in range(len(self.variants)):
+            if self.variants[i] == alts:
+                return i
+        self.variants.append(alts^)
+        return len(self.variants) - 1
+
     def intern(mut self, kind: Int, id: Int, arg: Int) -> Int:
         for i in range(len(self.tkind)):
             if (
@@ -2408,6 +2426,19 @@ struct Program(Movable):
         if has(self.vnot, key):
             return self.conds[self.tid[ty]].b
         return ty
+
+    def hide_facts(mut self, dead: Bool) -> List[Int]:
+        """For a branch Mojo knows is dead (a constant ternary's, the
+        `else` of a `comptime if` on a proposition the body knows): the
+        facts its `where` gives, to put back after, which are hidden
+        there. Mojo checks such a branch assuming `not True`, and there a
+        `where conforms_to(U, Tr0)` doesn't refine U (`U.K0` is "'Tr1'
+        value has no attribute 'K0'"; commented on modular/modular#7770). Unless
+        DECL_FUZZ_NO_DEAD_WHERE_WORKAROUND=1."""
+        var saved = self.facts.copy()
+        if dead and getenv("DECL_FUZZ_NO_DEAD_WHERE_WORKAROUND") == "":
+            self.facts = []
+        return saved^
 
     def refine_ctx(mut self, mut ctx: Ctx) -> List[Int]:
         """Gives the variables of a conditional type that the body now
@@ -2640,8 +2671,18 @@ struct Program(Movable):
         return (
             sd.cond >= 0
             and self.refines(sd.cond, t)
-            and self.cond_conforms(self.targ[ty], sd.cond_req, bounds)
+            and self.cond_holds(self.tid[ty], self.targ[ty], bounds)
         )
+
+    def cond_holds(self, st: Int, arg: Int, bounds: List[Int]) -> Bool:
+        """Whether generic struct st's condition, `where conforms_to(T,
+        TrR)`, holds for type argument arg: always when its bound on T
+        implies TrR (Mojo proves it from the bound, even for an arg that
+        conforms only through an extension), else as cond_conforms."""
+        ref sd = self.structs[st]
+        if sd.bound >= 0 and self.refines(sd.bound, sd.cond_req):
+            return True
+        return self.cond_conforms(arg, sd.cond_req, bounds)
 
     def cond_conforms(self, ty: Int, t: Int, bounds: List[Int]) -> Bool:
         """Whether `conforms_to(ty, t)` holds, in a `where` or a conditional
@@ -2664,7 +2705,7 @@ struct Program(Movable):
         return (
             sd.cond >= 0
             and self.refines(sd.cond, t)
-            and self.cond_conforms(self.targ[ty], sd.cond_req, bounds)
+            and self.cond_holds(self.tid[ty], self.targ[ty], bounds)
         )
 
     def sig_needs_where(mut self, s: Int, m: Int) -> Bool:
@@ -4546,13 +4587,9 @@ struct Program(Movable):
                         self.cap_of(alts[0], []), self.cap_of(alts[1], [])
                     )
                     if cap_v >= cap:
-                        self.variants.append(alts^)
+                        var vi = self.variant_index(alts^)
                         fields.append(
-                            self.intern(
-                                VARIANT,
-                                VARIANT_BASE + len(self.variants) - 1,
-                                -1,
-                            )
+                            self.intern(VARIANT, VARIANT_BASE + vi, -1)
                         )
             var traits = List[Int]()
             for t in range(n_traits):
@@ -4705,7 +4742,7 @@ struct Program(Movable):
                     var rest = concrete.copy()
                     for _ in range(n):
                         alts.append(rest.pop(pick(data, len(rest))))
-                    self.variants.append(alts^)
+                    _ = self.variant_index(alts^)
 
         # half the time (3/4 for the exception kinds), X2 carries a value
         # of a concrete Copyable struct, `val`
@@ -5263,6 +5300,9 @@ struct Program(Movable):
         for _ in range(data.draw(integers(2 if kind else 1, 4))):
             var a = plain[pick(data, len(plain))]
             var b = plain[pick(data, len(plain))]
+            # (a quarter of them from Int)
+            if data.draw(integers(0, 3)) == 0:
+                a = self.int_ty
             var edges = List[Int]()
             for g in range(len(self.fns)):
                 if self.fns[g].conv >= 0:
@@ -5280,17 +5320,28 @@ struct Program(Movable):
                 or (len(fields) == 1 and fields[0] == a)
             ):
                 continue
+            # a third of those from a struct take it `var` (a place
+            # converted then needs `.copy()` or `^`), and a quarter raise
+            # (the converting call raises)
+            var cv = CONV_READ
+            if a != self.int_ty and data.draw(integers(0, 2)) == 0:
+                cv = CONV_VAR
+            var raise_ty = -1
+            if self.exceptions and data.draw(integers(0, 3)) == 0:
+                raise_ty = -2 if data.draw(booleans()) else pick(
+                    data, self.n_err
+                )
             self.fns.append(
                 FnDecl(
                     self.structs[self.tid[b]].name,
                     [],
                     [a],
-                    [CONV_READ],
+                    [cv],
                     b,
                     data.draw(integers(0, MAX_RANK - 1)),
                     -1,
                     [],
-                    -1,
+                    raise_ty,
                     [],
                     [],
                     -1,
@@ -5367,13 +5418,48 @@ struct Program(Movable):
                 for _ in range(data.draw(integers(0, 3))):
                     params.append(self.draw_sig_type(data, pool, -1))
                     convs.append(draw_conv(data, mut_often))
+            # a third of the time, an overload with f's types that differs
+            # in one parameter's convention (not an ImplicitlyCopyable or
+            # Variant one's): read <-> `var`
+            # or `var` <-> `mut` (a place picks read or `mut`, a value
+            # `var`), raising as f does (where no other one has f's types)
+            var conv_only = False
+            if n > 0 and data.draw(integers(0, 2)) == 0:
+                var same = False
+                for g in self.overloads(f):
+                    if g != f and self.fns[g].params == self.fns[f].params:
+                        same = True
+                var js = List[Int]()
+                for j in range(n):
+                    var t = self.fns[f].params[j]
+                    # (not an Int or another ImplicitlyCopyable type, nor
+                    # a Variant: Mojo finds a value of one ambiguous)
+                    if (
+                        not self.symbolic(t)
+                        and self.tkind[t] != VARIANT
+                        and self.cap_of_any(t) < CAP_IC
+                    ):
+                        js.append(j)
+                if not same and len(js) > 0:
+                    params = self.fns[f].params.copy()
+                    convs = self.fns[f].convs.copy()
+                    var j = js[pick(data, len(js))]
+                    if convs[j] == CONV_READ or convs[j] == CONV_MUT:
+                        convs[j] = CONV_VAR
+                    else:
+                        convs[j] = CONV_READ if data.draw(
+                            booleans()
+                        ) else CONV_MUT
+                    conv_only = True
             var dup = False
             for g in self.overloads(f):
-                if self.fns[g].params == params:
+                if self.fns[g].params == params and not conv_only:
                     dup = True
             if dup:
                 continue
             var raise_ty = self.fns[f].raise_ty if data.draw(booleans()) else -1
+            if conv_only:
+                raise_ty = self.fns[f].raise_ty
             var m = len(params)
             var name = self.fns[f].name
             var ret = self.draw_sig_type(data, pool, -1)
@@ -6106,6 +6192,14 @@ struct Program(Movable):
             len(safe) > 0 and len(safe) < len(winners)
         ):
             return winners[0]
+        # (overloads with the same types, differing in conventions: Mojo
+        # picks one even for a converted argument, so not ambiguous)
+        var same = True
+        for c in winners:
+            if self.cand_params(c) != self.cand_params(winners[0]):
+                same = False
+        if same:
+            return winners[0]
         for j in range(len(tys)):
             var seen = -1
             for c in winners:
@@ -6159,8 +6253,83 @@ struct Program(Movable):
         var tied = False
         var r = self.resolve(cands, tys, tied)
         if off:
-            return 1 if r >= 0 else 0
+            # (a field-wise constructor is a candidate too: -(s + 100))
+            return 1 if (r >= 0 or r <= -100) else 0
+        if tied and r != -1:
+            var w = self.conv_tie(cands, tys, kids)
+            if w != -9:
+                return 0 if w == target else 1
         return 0 if r == target and not tied else 1
+
+    def conv_tie(
+        self, cands: List[Int], tys: List[Int], kids: List[Int]
+    ) -> Int:
+        """Of the candidates taking arguments of exactly these types, which
+        differ only in conventions, the one Mojo picks: where read and
+        `var` differ, read for a place and `var` for a value; where `var`
+        and `mut` do, `mut` for a place and `var` for a value. -9 when that
+        doesn't decide (an Int, or a ternary, differs: Mojo finds an Int
+        value ambiguous)."""
+        var ws = List[Int]()
+        for c in cands:
+            if self.cand_params(c) == tys:
+                ws.append(c)
+        if len(ws) < 2:
+            return -9
+        for j in range(len(tys)):
+            var has_read = False
+            var has_var = False
+            var has_mut = False
+            for c in ws:
+                var cv = self.cand_convs(c)[j]
+                if cv == CONV_READ:
+                    has_read = True
+                elif cv == CONV_VAR:
+                    has_var = True
+                elif cv == CONV_MUT:
+                    has_mut = True
+            if Int(has_read) + Int(has_var) + Int(has_mut) < 2:
+                continue
+            if tys[j] == self.int_ty or self.exprs[kids[j]].kind == E_TERN:
+                return -9
+            var place = self.is_place(kids[j])
+            var pref: Int
+            if has_read and has_var and not has_mut:
+                pref = CONV_READ if place else CONV_VAR
+                if not place and self.raising_int_tie(ws, j):
+                    return -9
+            elif has_var and has_mut and not has_read:
+                pref = CONV_MUT if place else CONV_VAR
+            else:
+                return -9
+            var kept = List[Int]()
+            for c in ws:
+                if self.cand_convs(c)[j] == pref:
+                    kept.append(c)
+            ws = kept^
+        return ws[0] if len(ws) == 1 else -9
+
+    def raising_int_tie(self, ws: List[Int], j: Int) -> Bool:
+        """Whether Mojo finds a value for parameter j ambiguous between
+        the read and `var` candidates in ws, though `var` should win: the
+        `var` one raises and returns Int, and the read one doesn't raise
+        or returns a struct (`f(p0: A) raises -> B` with `f(var p0: A)
+        raises -> Int`: `f(A(1))` is "ambiguous call"; returning B and Int
+        the other way round, it isn't: modular/modular#7836). Off with
+        DECL_FUZZ_NO_RAISING_TIE_WORKAROUND."""
+        if getenv("DECL_FUZZ_NO_RAISING_TIE_WORKAROUND") != "":
+            return False
+        for v in ws:
+            if v < 0 or self.fns[v].convs[j] != CONV_VAR:
+                continue
+            if self.fns[v].raise_ty == -1 or self.fns[v].ret != self.int_ty:
+                continue
+            for r in ws:
+                if r < 0 or self.fns[r].convs[j] != CONV_READ:
+                    continue
+                if self.fns[r].raise_ty == -1 or self.fns[r].ret != self.int_ty:
+                    return True
+        return False
 
     def gen_conv(
         mut self,
@@ -6198,7 +6367,47 @@ struct Program(Movable):
                 var a = cands[pick(data, len(cands))]
                 var e = self.conv_payload(data, ctx, a, size)
                 return self.mark(e)
-        var fs = self.convs_into(ty, ctx.rank)
+        if self.wants(MU_CONV) and not self.in_branch(ctx):
+            # (a place of a type that isn't ImplicitlyCopyable, for a
+            # constructor taking it `var`: "cannot be implicitly copied")
+            var vcands = List[Int]()
+            for f in self.convs_into(ty, ctx.rank):
+                if self.fns[f].convs[0] != CONV_VAR or not self.raise_ok(
+                    ctx, self.fns[f].raise_ty
+                ):
+                    continue
+                var a = self.fns[f].params[0]
+                if self.cap_of(a, ctx.bounds) == CAP_IC:
+                    continue
+                for v in range(len(ctx.types)):
+                    if ctx.live[v] and not ctx.excl[v] and ctx.types[v] == a:
+                        vcands.append(f * 4096 + v)
+            if len(vcands) > 0 and self.chance(data, MU_CONV):
+                var c = vcands[pick(data, len(vcands))]
+                var v = c % 4096
+                ctx.touched[v] = True
+                var inner = self.spell(data, ctx, v, -1)
+                var text = self.exprs[inner].text
+                return self.mark(
+                    self.add(E_CONV, c // 4096, ty, [inner], [], text^)
+                )
+        if self.wants(MU_RAISE_CTX) and self.raise_ctx_here(ctx):
+            # (a raising conversion where nothing catches it)
+            var rcands = List[Int]()
+            for f in self.convs_into(ty, ctx.rank):
+                if self.fns[f].raise_ty != -1 and not self.raise_ok(
+                    ctx, self.fns[f].raise_ty
+                ):
+                    rcands.append(f)
+            if len(rcands) > 0 and self.chance(data, MU_RAISE_CTX):
+                var f = rcands[pick(data, len(rcands))]
+                var inner = self.conv_arg(data, ctx, f, size)
+                var text = self.exprs[inner].text
+                return self.mark(self.add(E_CONV, f, ty, [inner], [], text^))
+        var fs = List[Int]()
+        for f in self.convs_into(ty, ctx.rank):
+            if self.raise_ok(ctx, self.fns[f].raise_ty):
+                fs.append(f)
         var conv_kind = (
             self.mutant == MU_CONV
             or self.mutant == MU_AMBIG
@@ -6209,8 +6418,15 @@ struct Program(Movable):
             return -1
         var f = fs[pick(data, len(fs))]
         var a = self.fns[f].params[0]
+        var r = self.fns[f].raise_ty
+        if r != -1 and ctx.catching > 0 and not has(ctx.raised, r):
+            ctx.raised.append(r)
         var inner = -1
-        if conv == CONV_VAR and self.wants_near(NR_CONV):
+        if (
+            conv == CONV_VAR
+            and self.fns[f].convs[0] == CONV_READ
+            and self.wants_near(NR_CONV)
+        ):
             var vs = List[Int]()
             for v in range(len(ctx.types)):
                 if (
@@ -6225,9 +6441,29 @@ struct Program(Movable):
                 ctx.touched[v] = True
                 inner = self.mark_near(self.spell(data, ctx, v, -1))
         if inner < 0:
-            inner = self.conv_payload(data, ctx, a, size)
+            inner = self.conv_arg(data, ctx, f, size)
         var text = self.exprs[inner].text
         return self.add(E_CONV, f, ty, [inner], [], text^)
+
+    def conv_arg(
+        mut self, mut data: ConjectureData, mut ctx: Ctx, f: Int, size: Int
+    ) raises -> Int:
+        """The value conversion f converts: read, or owned (a place copied
+        or moved) for a constructor taking it `var`."""
+        var a = self.fns[f].params[0]
+        if self.fns[f].convs[0] != CONV_VAR:
+            return self.conv_payload(data, ctx, a, size)
+        var mutant = self.mutant
+        if mutant == MU_TYPE or mutant == MU_VALUE or mutant == MU_VARIANT:
+            self.mutant = -1
+        var e: Int
+        try:
+            e = self.gen_typed(data, ctx, a, size, P_OWNED)
+        except err:
+            self.mutant = mutant
+            raise err^
+        self.mutant = mutant
+        return e
 
     def checked_args(
         mut self,
@@ -6251,14 +6487,18 @@ struct Program(Movable):
             )
         var saved = ctx.copy()
         var state = self.mutation_state()
-        var kids = self.gen_args(
-            data, ctx, params, convs, size, mut_call, convert
-        )
-        if self.resolution(cands, target, params, kids) == 0:
-            return kids^
-        ctx = saved^
-        self.restore_mutation(state)
+        # (three tries: a convention-only overload needs a place, or a
+        # value, where it differs)
+        for _ in range(3):
+            var kids = self.gen_args(
+                data, ctx, params, convs, size, mut_call, convert
+            )
+            if self.resolution(cands, target, params, kids) == 0:
+                return kids^
+            ctx = saved.copy()
+            self.restore_mutation(state)
         self.no_conv += 1
+        var kids: List[Int]
         try:
             kids = self.gen_args(
                 data, ctx, params, convs, size, mut_call, False
@@ -9147,11 +9387,24 @@ struct Program(Movable):
                 # (these mutants and near misses move a variable, and not
                 # an Int)
                 ty = self.draw_type(data, ctx.pool)
-            var e = self.gen(data, ctx, ty, BODY_SIZE - 1, P_OWNED, False, True)
+            # (a third of the time, of a type with `@implicit`
+            # constructors, `var vN: B = a`, converted)
+            var e = -1
+            if self.plain_struct(ty) and data.draw(integers(0, 2)) == 0:
+                e = self.gen_conv(data, ctx, ty, CONV_VAR, BODY_SIZE - 1)
+            var typed = e >= 0
+            if e < 0:
+                e = self.gen(data, ctx, ty, BODY_SIZE - 1, P_OWNED, False, True)
             var name = String("v", ctx.counter)
             ctx.counter += 1
             ctx.push(name, ty, V_OWNED)
-            return self.add_stmt(Stmt(S_VAR, -1, e, -1, 0, [], [], name^))
+            # (e2: the type written, ty, which a conv mutant's value
+            # isn't of)
+            return self.add_stmt(
+                Stmt(
+                    S_VAR, -1, e, ty if typed else -1, Int(typed), [], [], name^
+                )
+            )
 
         if kind == S_EXPR:
             # the result type of a call with `mut` arguments possible here,
@@ -9173,7 +9426,13 @@ struct Program(Movable):
             if f >= 0:
                 # the value may read `v` but not move or mut-borrow it
                 ctx.touched[v] = True
-            var e = self.gen_typed(data, ctx, ty, BODY_SIZE - 1, P_OWNED, True)
+            # (a third of the time, for a type with `@implicit`
+            # constructors, a value converted)
+            var e = -1
+            if self.plain_struct(ty) and data.draw(integers(0, 2)) == 0:
+                e = self.gen_conv(data, ctx, ty, CONV_VAR, BODY_SIZE - 1)
+            if e < 0:
+                e = self.gen_typed(data, ctx, ty, BODY_SIZE - 1, P_OWNED, True)
             # (a moved v, perhaps by e, is assigned by name: through a
             # `ref`, it would be a use of v)
             var target = self.spell(data, ctx, v, f, True) if ctx.live[
@@ -10461,7 +10720,14 @@ struct Program(Movable):
         ):
             self.vnot.append(key)
             undo = self.refine_ctx(ctx)
-            orelse = self.gen_block(data, ctx, 3, False)
+            # (on a known proposition, the `else` is dead)
+            var facts = self.hide_facts(not added)
+            try:
+                orelse = self.gen_block(data, ctx, 3, False)
+            except err:
+                self.facts = facts^
+                raise err^
+            self.facts = facts^
             self.unrefine_ctx(ctx, undo)
             _ = self.vnot.pop()
             ctx.truncate(n)
@@ -12065,8 +12331,7 @@ struct Program(Movable):
             var st = self.tid[r]
             if self.structs[st].cond < 0 or not self.structs[st].cond_where:
                 continue
-            var req = self.structs[st].cond_req
-            var holds = self.cond_conforms(self.targ[r], req, ctx.bounds)
+            var holds = self.cond_holds(st, self.targ[r], ctx.bounds)
             if holds == bad:
                 continue
             for m in self.structs[st].impl_methods.copy():
@@ -12293,8 +12558,16 @@ struct Program(Movable):
             var const_c = Int(self.is_const(x) and self.is_const(y))
             ctx.no_move += 1
             ctx.const_tern += const_c
-            var t = self.gen_typed(data, ctx, ty, half, P_OWNED)
-            var e = self.gen_typed(data, ctx, ty, half, P_OWNED)
+            var facts = self.hide_facts(const_c == 1)
+            var t: Int
+            var e: Int
+            try:
+                t = self.gen_typed(data, ctx, ty, half, P_OWNED)
+                e = self.gen_typed(data, ctx, ty, half, P_OWNED)
+            except err:
+                self.facts = facts^
+                raise err^
+            self.facts = facts^
             ctx.const_tern -= const_c
             ctx.no_move -= 1
             if (
@@ -14340,6 +14613,17 @@ struct Program(Movable):
         if s.kind == S_VAR and s.e < 0:
             return String(indent, "var ", s.name, "\n")
         if s.kind == S_VAR:
+            if s.a == 1:  # (`var vN: B = a`, converted)
+                return String(
+                    indent,
+                    "var ",
+                    s.name,
+                    ": ",
+                    self.ty_str(s.e2, [], -1),
+                    " = ",
+                    self.exprs[s.e].text,
+                    "\n",
+                )
             return String(
                 indent, "var ", s.name, " = ", self.exprs[s.e].text, "\n"
             )
@@ -14783,9 +15067,13 @@ struct Program(Movable):
                 if self.fns[f].conv != st:
                     continue
                 s += String(
-                    "\n    @implicit\n    def __init__(out self, p0: ",
+                    "\n    @implicit\n    def __init__(out self, ",
+                    "var " if self.fns[f].convs[0] == CONV_VAR else "",
+                    "p0: ",
                     self.ty_str(self.fns[f].params[0], names, -1),
-                    "):\n",
+                    ")",
+                    raises_text(self.fns[f].raise_ty),
+                    ":\n",
                 )
                 self.init_text = True
                 s += self.body_text(self.fns[f].body, "        ")

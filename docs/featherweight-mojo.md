@@ -3669,6 +3669,105 @@ for the last parameter the call was valid (`self.m7(x)` for `m7(deinit
 self, var p0: Int, p1: Int = 0)`); it now leaves out one only where no
 positional argument follows. No Mojo bug found.
 
+## More conversions: from Int, `var` and raising constructors, convention overloads
+
+Probes on 2026112805:
+- **From Int:** with `@implicit def __init__(out self, p0: Int)` in S, an
+  Int converts to S: `f(i)`, `f(5)` (a literal too), `f(i + 1)`, `var t:
+  S = 6`, `t = i`. With `f(x: Int)` and `f(s: S)`, an Int (or a literal)
+  calls the first.
+- **`var` constructors:** `@implicit def __init__(out self, var p0: A)`
+  takes a value converted (`g(A(8))`), but a place of a type that isn't
+  ImplicitlyCopyable is "value of type 'A' cannot be implicitly copied"
+  (`g(a)`, `var u: B = a`): it needs `a.copy()` or `a^`.
+- **Raising constructors:** `@implicit def __init__(out self, p0: S)
+  raises` makes the converting expression raise (`g(s)`, `var w: B =
+  S(2)` in a function that raises).
+- **Typed declarations and assignments** convert: `var u: B = A(1)`, `u =
+  A(1)`.
+- **Convention-only overloads:** `c(x: A)` with `c(var x: A)` (another
+  return type is fine) and `d(var x: A)` with `d(mut x: A)`: a place
+  (`h.f0`, an accessor `h.f0_ref()`) takes read or `mut`, a value
+  (`A(2)`, `x.copy()`, `x^`) takes `var`. For an Int, a variable or a
+  literal takes read (`e(i)`, `e(3)`), but `e(i + 1)` is "ambiguous call";
+  a Variant value is ambiguous too (its constructor takes any type).
+  And a converted argument picks one (Mojo accepted `g0(S3(self))` for
+  `g0(p0: S2)` and `g0(var p0: S2)`, S2 converting from S3).
+- **FOUND:** a value is "ambiguous call" between read and `var` when
+  the `var` overload raises and returns Int (or another register-passable
+  type) and the read one doesn't raise or returns a struct: `f(p0: A)
+  raises -> B` with `f(var p0: A) raises -> Int` (typed raises too),
+  `f(p0: A) -> Int` with `f(var p0: A) raises -> Int`. With the return
+  types the other way round, both Int, both structs, or neither raising,
+  it picks `var`; a place always picks read, and `mut` against `var` is
+  unaffected (filed
+  [#7836](https://github.com/modular/modular/issues/7836)). Workaround:
+  `conv_tie` leaves such a tie undecided (`raising_int_tie`;
+  DECL_FUZZ_NO_RAISING_TIE_WORKAROUND: 13 of 250 overload near misses
+  fail, seed 9836).
+- **FOUND (not new to this section, met in its rounds):** in a branch
+  Mojo knows is dead (of a `comptime if` on a constant or on a
+  proposition the `where` states, or of a constant ternary; the `then`
+  as well as the `else`), a `where conforms_to(U, Tr0)` doesn't refine
+  U: `U.K0` is "'Tr1' value has no attribute 'K0'". A runtime `if 3 >
+  2:` and live branches are fine. Same cause as
+  [#7770](https://github.com/modular/modular/issues/7770) (checked
+  assuming `not True`;
+  [commented](https://github.com/modular/modular/issues/7770#issuecomment-7250101737)).
+  Workaround: `hide_facts` hides the `where`'s facts in a constant
+  ternary's branches and in the `else` of a `comptime if` on a known
+  proposition (DECL_FUZZ_NO_DEAD_WHERE_WORKAROUND: 2 of 400 stage 2
+  programs fail, seed 9841).
+- **A struct's bound proves its condition:** for `B1[T: Tr0]` with a
+  method `where conforms_to(Self.T, Tr0)` (or a conformance `Tr1 where
+  conforms_to(T, Tr0)`), Mojo proves the `where` from the bound, even
+  for a type argument that conforms to Tr0 only through an extension
+  (where `conforms_to` is otherwise False, #7833). The generator now
+  says so (`cond_holds`); before, the where mutant counted on a
+  rejection (2 of 200 accepted, seed 9851).
+- **Overloaded methods** resolve like functions (`m(self, p: B)`, `m(self,
+  p: S)`: `mm.m(a)` converts the A to a B, `mm.m(i)` the Int to an S), and
+  a generic overload taking the type exactly (`k[T: Tr](t: T)`) beats a
+  concrete one converting (`k(b: B)`), as the section above found.
+
+In FM:
+- A quarter of the `@implicit` constructors convert **from Int**; a third
+  of the others take their parameter **`var`**, so that a value converted
+  is owned (`conv_arg`: a place copied or moved); a quarter **raise**
+  (Error or Xk, in programs with exceptions), so that a conversion goes
+  only where its error may (`raise_ok`, recorded in a `try`'s raised
+  types), and the raise_ctx mutant uses one where it can't.
+- A third of the `var` declarations of a type with `@implicit`
+  constructors write the type and **convert** (`var vN: S2 = e`, the type
+  in `Stmt.e2`), and so do a third of the assignments to one.
+- A third of the overloads have the first function's types and differ in
+  one parameter's **convention** (read or `mut` against `var`; not a
+  parameter of an ImplicitlyCopyable or Variant type), raising as it
+  does. `resolution` breaks their tie as Mojo does (`conv_tie`: a place
+  takes read or `mut`, a value `var`; a ternary undecided), and
+  `checked_args` tries three draws for a call's arguments before
+  dropping conversions (the argument has to be a place, or a value).
+  `resolve` takes candidates with the same types as resolved, so the
+  ambiguous mutant never counts on them.
+
+| Kind | What | Mojo's error |
+|---|---|---|
+| conv (new form) | a place of a type that isn't ImplicitlyCopyable, converted by a constructor taking it `var`, as is | cannot be implicitly copied |
+| raise_ctx (new form) | a raising conversion where nothing catches its error | cannot call function that may raise |
+
+The conv near miss (a place converted by a read constructor, for an
+owned parameter) skips `var` constructors, where it would be an error.
+
+In 1,000 stage 2 programs (seed 9851), 57 declare a constructor from Int
+(78 in all), 39 one taking `var`, 34 a raising one (40) and 12 a
+convention-only overload; calls of overloaded functions or of
+constructors with `@implicit` ones run 4,986 times, in 153 programs, and
+conversions 50 times, in 12. Typed declarations that convert are rare
+(1 in 1,000): they need a variable of a type with an `@implicit`
+constructor and a value of the other type at hand.
+
+**Validation** VALIDATION
+
 ## Beyond the paths
 
 Mojo features FM leaves out for now:
@@ -3677,12 +3776,12 @@ Mojo features FM leaves out for now:
   place, `Span`s; union-origin results whose place depends on a run-time
   value (FM's pick a literal), bound with `ref`, or as methods
   (`ref[self, other]`).
-- **More overloading and conversions:** overloaded methods, generic
-  overloads (a generic one taking a type exactly against a concrete one
-  that converts), overloads differing only in read, `var` and `mut`,
-  `@implicit` constructors from Int, ones that raise or take `var`
-  arguments, and conversions in typed `var` declarations and
-  assignments.
+- **More overloading and conversions:** overloaded methods (which
+  resolve like functions), generic overloads (a generic one taking a
+  type exactly beats a concrete one that converts; of two exact ones, the
+  concrete one), convention-only overloads of ImplicitlyCopyable
+  parameters (an Int value is ambiguous, a literal and a variable
+  aren't), and conversions into types with parameters.
 - **More of the type system:** keyword-only and positional-only
   parameters on methods, a `where` relating k to Self.n in generic
   callers (with evidence in the canonical form), extensions of SIMD with
