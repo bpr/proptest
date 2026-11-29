@@ -3876,6 +3876,134 @@ near misses of the new kind) was OK too. No new bug: through `hold`,
 mutability, exclusivity and origin checks matched the generator's. Not
 emitting `hN = hN` (#7760) was decided before any round.
 
+## More patterns: the program's own unions and enums, `as`, `while case`, type cases
+
+Mojo 1.3 has sum types of a program's own: `__union` (cases with
+payloads, `case k1(S1, Int)`, made with `U0.k1(e, 3)`) and `__enum`
+(cases without, `case e0`, values `N0.e0`). Probes on 2026112805:
+- **Cases.** `.k1(p, q)` matches a union's case with patterns for its
+  payloads (any pattern: literals, struct patterns, names, `var` names),
+  `.k0()` one without; an enum's case is `.e1`, and `.e0 | .e2` (or
+  `.k0() | .k1(_)`) either. A `match` over every case is exhaustive (the
+  code after one whose cases all return is "unreachable"). A case the
+  type doesn't have is "'nope' is not a case of 'U0'"; a payload pattern
+  too many or too few, "expected 1 subpattern for union case 'k1',
+  found 0"; an enum case with parentheses, "enum case 'e1' has no
+  associated value". A union needs no traits to be matched as a
+  temporary, and its payloads are destroyed once (a counting payload's
+  destructor runs as it should).
+- **`var` payloads** out of a temporary union copy, as #7659 has for
+  temporary structs (`case .r(var q)` with R only Movable is "cannot be
+  implicitly copied"; Optional's `.Some(var r)` moves); and unlike
+  Optional's (#7767's comment), a `var` payload in a later case of a
+  `match` on a temporary union, after a refutable one, works.
+- **`as`** binds what a pattern matched: `case S1(f0=1, f1=_) as w` on
+  a variable is a reference to it, which writes through when the
+  variable is mutable (`w.f0 = 5` changes it; on a read parameter
+  "expression must be mutable"); on a temporary it holds the value.
+  It goes on a case's top level and inside tuple elements and payloads
+  (`.k2(S(f0=x, f1=_) as w, y)`, `(3 as z, _)`), not in a struct
+  field ("expected ')' in call argument list").
+- **`while case p = e:`** tests e before each iteration, and its `else`
+  runs when the test fails (not after a `break`). A move in e, `(U0.k2(s^,
+  1) if i < 3 else U0.k0())`, is "use of uninitialized value 's'" at
+  the move unless the body reinitializes s on every way back to the
+  test.
+- **`comptime match T:`** with `case == Int:` cases is a type switch
+  on a type parameter (`Self.T` too); the cases' types needn't satisfy
+  T's bound, and a case doesn't refine T (`x.f0` in `case == S:` is "'T'
+  value has no attribute 'f0'"). As for `comptime match n:`, the cases
+  not selected are checked too (a use after a move in one is reported).
+
+In FM, half the programs (all for the sum kinds) declare one or two sum
+types (SUM, `Program.sums`): a third enums of two to four cases, the
+others unions of two to four cases with zero to two payloads each, of
+concrete types. They are only the types of patterns' temporary subjects
+(E_SUM), not in the pools:
+- **Subjects and cases:** a `match`, an `if`'s or `guard`'s `case`
+  clause takes a third of the time (half for the sum kinds) a case's
+  value, or (half the time, 3/4 for an enum, whose values are
+  constants) a ternary of two cases' values (drawn without moves), with
+  case patterns (PK_CASE; `|` of cases without payloads, never all of
+  them). A `match` stops once its cases cover every case (no unreachable
+  ones), and has no literal twice in its payloads (#7828).
+- **`as`** (PK_AS): a quarter of the top-level patterns on structs and
+  Ints, and an element's or payload's pattern of a temporary, are `p as
+  bN` (not beside a `var` binding of a temporary; a name, `l1 | l2` or
+  `== e` under it becomes `_` or a literal: `1 | 2 as b` would be
+  ambiguous). On a variable it's a `ref` binding to the whole variable
+  that writes through, so the write spellings and pat_ro reach it; else
+  a local.
+- **`while case`:** half of the `while` loops (all for the while_move
+  kinds) are `while case p = (A if iN < k else B)` on the loop's counter,
+  A an Optional's or a case's value that p matches, B one it never does
+  (`.None`, another case), so that the loop stops; p's bindings are in
+  scope in the body, and the `else` (half of them) sees the variables
+  as after the loop.
+- **Type cases:** in a body with type parameters, `comptime match T:`
+  with one to three `case == A:` of distinct concrete types and perhaps
+  `case _:`, drawn like `comptime match n:` (outer variables read-only,
+  the cases like a constant `if`'s branches); the evaluator picks the
+  case of T's argument.
+
+| Kind | What | Mojo's error, or why it's valid |
+|---|---|---|
+| pat_arity | a union case pattern with a payload pattern too many or too few; an enum case with `()` | expected 1 subpattern for union case 'k1', found 0; enum case 'e1' has no associated value |
+| pat_enum (extended) | a case the union or enum doesn't have (`.nope(...)`, `.e9`) | 'nope' is not a case of 'U0' |
+| while_move | a `while case` subject that moves an outer variable, `(Optional[T](v^) if i2 < 3 else ...)`, not reinitialized in the body | use of uninitialized value 'v' (at the move, which the next test reaches) |
+| near while_move | the same, with the body reinitializing v (at its end and before each `continue` or `break`); v maybe-moved after the loop | every way back to the test reinitializes v |
+
+In 1,000 stage 2 programs (seed 9911), 382 declare a sum type and 247
+match one; values of them are matched 2,238 times, in 110 programs. 222
+have a `while case` (736 iterations run, in 56), 507 an `as` binding
+(bound 2,991 times, in 154), and 335 type cases (1,131 `comptime match
+T:` run, in 28: few generic bodies are called). Every one of 200
+pat_arity and while_move mutants and while_move near misses (seed 9921)
+got its mutation.
+
+**Found: a generic type over a conditional type isn't refined**
+([#7838](https://github.com/modular/modular/issues/7838)). In a branch that decides `C = (V[n] if n <= 4 else V[4])`, a
+value of type C is its arm's, but `B[C]` is never taken for `B[V[n]]`,
+either way: `var b = B(p)` then `b = B(p)` in the branch is "cannot
+implicitly convert 'B[V[n]]' value to 'B[V[n] if (n <= Int(4)) else
+V[Int(4)]]'", and `B[C](p)` there is "cannot implicitly convert 'V[n]'
+value to 'V[n]'" (#7835's message); the same for `Optional`, for a body
+whose `where` decides C, and for holders: a holder of a parameter of
+type C, made before a `comptime if` on its condition, reassigned
+`hold(p)` in a branch (`H[V[n], origin_of(p)]` against `H[C,
+origin_of(p)]`). It came up as a WRONG_LINE among 300 mutants of all
+kinds, where a valid hold_set statement of the step before failed. The
+workaround: no holder of a place of a conditional type is reassigned
+(DECL_FUZZ_NO_COND_HOLD_WORKAROUND=1 allows it; 200 hold_set and
+cond_refine near misses were OK without it: it takes a holder of such a
+place and a `comptime if` deciding its type between the holder and the
+reassignment).
+
+**Validation**, on nightly 1.3.0.dev2026112805. The first round (seeds
+9901-9909: 400 stage 2 programs, 100 pat_arity, while_move, pat_enum
+mutants and while_move near misses each, 150 mutants and 150 near misses
+of all kinds) found two generator bugs: `as` in a nested struct
+pattern's field (20 of the first 100 stage 2 programs, "expected ')' in
+call argument list"; nested struct patterns pass no field index), and a
+while_move near miss whose pattern's `== e` read the variable the
+subject had just moved (Mojo tests the pattern after the move). The
+second (seeds 9931-9940: 400 stage 2 programs, 200 each of pat_arity,
+while_move, pat_enum mutants and while_move near misses, 300 mutants and
+300 near misses of all kinds, 200 older pattern mutants, 200 loop_move,
+break_moved and use_moved mutants, 200 loop_exit, pat_ref, reinit and
+deferred near misses) was OK but for the bug above and an older
+generator bug: the path kinds' moves (maybe_moved, reinit_paths,
+early_return and the `mut` ones, try_move) could take a `var` bound out
+of a temporary tuple, which #7767's workaround keeps unmoved ("use of
+uninitialized value '(tuple element)'", 1 of 300 near misses). With the
+final generator everything was OK: 300 mutants and 300 near misses of
+all kinds, 200 path near misses and 200 path mutants, 300 stage 2
+programs, 200 hold_set and cond_refine near misses with the holder
+workaround off, and 200 hold_set, cond_arm and cond_use mutants (seeds
+9951-9957). The rest matched Mojo: unions' and enums' cases, payload
+arity, `as` references and their mutability, `while case` (moves in the
+test, `else` after a failed test), and type cases.
+
 ## Beyond the paths
 
 Mojo features FM leaves out for now:
@@ -3904,8 +4032,9 @@ Mojo features FM leaves out for now:
   aliases of conditional types, conditional results bound to locals and
   refined (once #7830's fix lands), `mut` packs forwarded with other
   arguments, and packs of `mut` parameters' values used through a trait.
-- **More patterns:** list patterns (FM has no lists), `while case`
-  (a subject that changes per iteration), `__enum` types of the
-  program's own, Optional variables and results, `as`, initializer-list
-  patterns, type cases in `comptime match` (`case == Int:`), and clauses
-  in `comptime if`.
+- **More patterns:** list patterns (FM has no lists), variables,
+  fields and parameters of the program's own `__union` and `__enum`
+  types (and so `while case` on a variable the body changes), generic
+  unions, `|` of cases with bindings (`.k1(x) | .k2(_, x)`), Optional
+  variables and results, initializer-list patterns, and clauses in
+  `comptime if`.
