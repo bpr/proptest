@@ -1790,6 +1790,9 @@ struct Ctx(Copyable):
     end of that block)..."""
     var ref_ro: List[Bool]
     """...and whether it's read-only (a pattern's binding)."""
+    var isa_ro: List[Int]
+    """The variables an `isa` test makes read-only in its branches (FM's
+    rule, not Mojo's: an owned one can be moved there)."""
     var fixed: List[Bool]
     """Per variable: a read parameter (or `self`), immutable to Mojo even
     when the generator makes other variables read-only for a while (in a
@@ -1873,6 +1876,7 @@ struct Ctx(Copyable):
         self.ref_field = []
         self.ref_depth = []
         self.ref_ro = []
+        self.isa_ro = []
         self.from_tuple = []
         self.fixed = []
         self.self_ty = -1
@@ -4012,6 +4016,13 @@ struct Program(Movable):
             # recurses on a smaller argument)
             if self.has_nested(t):
                 continue
+            # (not a type with a struct holding s by value, when a field
+            # of s has type `Self.T.E<u>`: with `B1.f1: Self.T.E0`,
+            # `B1.E0 = B2[...]` and a field `B1[B1[Self.T.E0]]` in B2, B2
+            # holds a B2[...]: an infinite type, "attempt to resolve a
+            # recursive reference to declaration")
+            if self.assoc_field(s, u) and self.holds_in(t, s):
+                continue
             # Mojo overflows its stack on `comptime E0 = B1[B1[Self.T.E0]]`
             # in a B1 with a field of type `Self.T.E0`, and on
             # `comptime E0 = B1[Self]` in one with a field of type
@@ -4038,6 +4049,55 @@ struct Program(Movable):
                 break
             t = self.targ[t]
         return n
+
+    def assoc_field(self, s: Int, u: Int) -> Bool:
+        """Whether a field of struct s has `X.E<u>` in it."""
+        for f in self.structs[s].fields:
+            if self.has_assoc(f, u):
+                return True
+        return False
+
+    def holds_in(self, ty: Int, s: Int) -> Bool:
+        """Whether a struct other than s in ty holds struct s by value: in
+        its fields (their type arguments and `Variant` alternatives too),
+        or theirs, transitively."""
+        var seen = List[Int]()
+        var todo = List[Int]()
+        for x in self.structs_in(ty):
+            if x != s:
+                todo.append(x)
+        while len(todo) > 0:
+            var x = todo.pop()
+            if has(seen, x):
+                continue
+            seen.append(x)
+            for f in self.structs[x].fields:
+                for y in self.structs_in(f):
+                    if y == s:
+                        return True
+                    todo.append(y)
+        return False
+
+    def structs_in(self, ty: Int) -> List[Int]:
+        """The structs in ty's chain of type arguments and in its `Variant`
+        alternatives."""
+        var out = List[Int]()
+        var todo: List[Int] = [ty]
+        while len(todo) > 0:
+            var t = todo.pop()
+            while t >= 0:
+                var kind = self.tkind[t]
+                if kind == STRUCT:
+                    if not has(out, self.tid[t]):
+                        out.append(self.tid[t])
+                elif kind == VARIANT:
+                    for a in self.variants[self.tid[t] - VARIANT_BASE]:
+                        todo.append(a)
+                    break
+                elif kind != ASSOC:
+                    break
+                t = self.targ[t]
+        return out^
 
     def is_nested(self, ty: Int) -> Bool:
         """Whether ty is an associated type of one, `T.E0.E1`."""
@@ -10152,6 +10212,7 @@ struct Program(Movable):
                     and ctx.live[v]
                     and not ctx.excl[v]
                     and ctx.types[v] == ty
+                    and not has(ctx.isa_ro, v)
                 ):
                     reads.append(v)
             if len(reads) > 0 and self.chance(data, MU_MOVE_READ):
@@ -10907,6 +10968,9 @@ struct Program(Movable):
         ctx.touched[v] = True
         var ve = self.spell(data, ctx, v, -1)
         ctx.kinds[v] = V_READ
+        var n_isa_ro = len(ctx.isa_ro)
+        if kind != V_READ:
+            ctx.isa_ro.append(v)
         var ro = ctx.ref_ro.copy()
         for b in range(len(ctx.ref_var)):
             if ctx.ref_var[b] == v:
@@ -10957,6 +11021,7 @@ struct Program(Movable):
                 _ = ctx.isa.pop()
         ctx.depth -= 1
         ctx.kinds[v] = kind
+        ctx.isa_ro.resize(n_isa_ro, 0)
         for b in range(min(len(ro), len(ctx.ref_ro))):
             ctx.ref_ro[b] = ro[b]
         var name = self.cty(alts[alt], ctx)
@@ -10984,6 +11049,9 @@ struct Program(Movable):
         var c = self.add(E_ISA, alt, self.int_ty, [ve], [], ctext^)
         var kind = ctx.kinds[v]
         ctx.kinds[v] = V_READ
+        var n_isa_ro = len(ctx.isa_ro)
+        if kind != V_READ:
+            ctx.isa_ro.append(v)
         var ro = ctx.ref_ro.copy()
         for b in range(len(ctx.ref_var)):
             if ctx.ref_var[b] == v:
@@ -11000,6 +11068,7 @@ struct Program(Movable):
             _ = ctx.isa.pop()
         ctx.no_move -= 1
         ctx.kinds[v] = kind
+        ctx.isa_ro.resize(n_isa_ro, 0)
         for b in range(min(len(ro), len(ctx.ref_ro))):
             ctx.ref_ro[b] = ro[b]
         if (

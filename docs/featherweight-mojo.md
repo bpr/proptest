@@ -3766,7 +3766,35 @@ conversions 50 times, in 12. Typed declarations that convert are rare
 (1 in 1,000): they need a variable of a type with an `@implicit`
 constructor and a value of the other type at hand.
 
-**Validation** VALIDATION
+**Validation**, on nightly 1.3.0.dev2026112805: everything OK. With the
+final generator: 400 stage 2 programs, 300 mutants of all kinds, 200
+move_read mutants and 200 assoc near misses (seeds 9855, 9860,
+9863-9864). With the one before it (which made the last two generator
+bugs below): 400 stage 2 programs (one failure), 250 overload and 132
+conv near misses, 200 conv, 118 ambiguous and 150 type and overload
+mutants, 300 mutants of all kinds (one failure) and 300 near misses of
+all kinds (seeds 9855-9862; ambiguous mutants and conv near misses need
+candidates at hand, so proptest gives up early). The rounds on the way
+(seeds 9836-9854, about 4,000 programs) found the Mojo bug above
+([#7836](https://github.com/modular/modular/issues/7836)), the dead
+branch case of #7770 and five generator bugs:
+- the conv mutant passed an A where ty's `@implicit` constructor wants a
+  B (A converting to B), though ty has a constructor of its own taking
+  an A (`S2(i)` with `S2.__init__(out self, var f0: Int)`): valid;
+- two `Variant` types over the same alternatives got different type
+  ids, so `resolve` saw a conversion where Mojo saw the same signature,
+  and an Int value was "ambiguous call";
+- the where mutant counted on a struct's `where conforms_to(Self.T,
+  Tr0)` failing for a type argument conforming only through an
+  extension, which a bound `T: Tr0` proves anyway (`cond_holds`);
+- a binding made a struct hold itself by value: `B1.E0 = B2[B2[Self.T]]`
+  with a field `Self.T.E0` in B1 and `B1[B1[Self.T.E0]]` in B2 is an
+  infinite type, "attempt to resolve a recursive reference to
+  declaration" (`holds_in`: no such binding when a field of the struct
+  has `Self.T.E<u>`);
+- the move_read mutant moved an `isa` test's subject, read-only by FM's
+  rule but owned (`(t if r.isa[A]() else v^)`): valid, and Mojo's error
+  was a later read of v (`Ctx.isa_ro`).
 
 ## Beyond the paths
 
