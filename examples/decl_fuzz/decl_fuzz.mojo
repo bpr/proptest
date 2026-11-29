@@ -579,6 +579,11 @@ its S_CMCASE cases (body)."""
 comptime S_CMCASE = 22
 """`case k:`, `case k | l:` or `case _:` (a = how many literals, target and
 e2 = them), body."""
+comptime S_HSET = 23
+"""A holder reassigned, `<name> = e` (a = 0: e another holder's text) or
+`<name> = hold(e)` (a = 1: e a place), name `hN` or `wN.h`: the place
+stays (another holder of it, or another spelling), so the evaluator does
+nothing."""
 
 # patterns (PatNode.kind)
 comptime PK_WILD = 0
@@ -765,7 +770,11 @@ comptime STAT_MDEFAULT = 58
 """Method calls that leave out parameters with defaults."""
 comptime STAT_SIMD = 59
 """Trait methods called on an Int (through the SIMD extension)."""
-comptime N_STATS = 60
+comptime STAT_HOLD_FN = 60
+"""Holders made by `hold`, passed through `pass_h`, or wrapped in `HW`."""
+comptime STAT_HSET = 61
+"""Holders reassigned."""
+comptime N_STATS = 62
 comptime STAT_NAMES: List[String] = [
     "own",
     "required",
@@ -827,6 +836,8 @@ comptime STAT_NAMES: List[String] = [
     "vtern",
     "mdefault",
     "simd",
+    "hold_fn",
+    "hold_set",
 ]
 
 # Stage 3: ill-typed mutants (DECL_FUZZ_MUTANTS=1). Each program gets one
@@ -1033,7 +1044,11 @@ ImplicitlyCopyable ("cannot be implicitly copied")."""
 comptime MU_VREPLACE = 58
 """`v.replace[B, A](e)` on a read-only Variant variable: "invalid use of
 mutating method on rvalue"."""
-comptime N_MU = 59
+comptime MU_HOLD_SET = 59
+"""A holder reassigned a holder of another place of the same type (`hN =
+hM`, `hN = hold(y)`): "cannot implicitly convert 'H[S, origin_of(y)]'
+value to 'H[S, origin_of(x)]'"."""
+comptime N_MU = 60
 comptime MU_NAMES: List[String] = [
     "type",
     "use_moved",
@@ -1094,6 +1109,7 @@ comptime MU_NAMES: List[String] = [
     "pack_mut",
     "unwrap",
     "vreplace",
+    "hold_set",
 ]
 comptime MU_ODDS = 6
 """Each chance to apply the mutation is taken 1 time in MU_ODDS."""
@@ -1215,7 +1231,10 @@ comptime NR_PACK_MUT = 32
 comptime NR_VREPLACE = 33
 """After `v.replace[B, A](e)` in the body of `if v.isa[A]():`, `v[B]`: v
 holds a B there."""
-comptime N_NR = 34
+comptime NR_HOLD_SET = 34
+"""A holder reassigned another holder of its place, or `hold` of another
+spelling of it (a binding, an accessor): the same origin."""
+comptime N_NR = 35
 comptime NR_NAMES: List[String] = [
     "disjoint",
     "read_alias",
@@ -1251,6 +1270,7 @@ comptime NR_NAMES: List[String] = [
     "pat_ref",
     "pack_mut",
     "vreplace",
+    "hold_set",
 ]
 comptime MARK_NEAR = "@@N@@"
 """In generated text, marks the line of the near miss."""
@@ -5313,7 +5333,11 @@ struct Program(Movable):
         self.draw_conversions(data, n_structs)
         self.draw_overloads(data, n_structs, mut_often)
         # the holder, in 2/3 of the programs
-        self.holder = data.draw(integers(0, 2)) > 0
+        self.holder = (
+            data.draw(integers(0, 2)) > 0
+            or self.mutant == MU_HOLD_SET
+            or self.near == NR_HOLD_SET
+        )
         # functions returning a union origin, in 2/3 of the programs (all
         # for the ref_union kinds)
         if (
@@ -7697,11 +7721,19 @@ struct Program(Movable):
                 var v = setup[pick(data, len(setup))]
                 out.append(self.move_stmt(ctx, v))
                 ctx.move_depth[v] = ctx.depth
-            if data.draw(integers(0, MU_ODDS - 1)) == 0:
+            # (more often for the hold_set kinds)
+            var hodds = MU_ODDS
+            if self.wants(MU_HOLD_SET) or self.wants_near(NR_HOLD_SET):
+                hodds = 2
+            if data.draw(integers(0, hodds - 1)) == 0:
                 var places = self.ref_places(ctx)
                 if len(places) > 0:
                     var p = places[pick(data, len(places))]
                     out.append(self.ref_stmt(data, ctx, p // 64, p % 64 - 1))
+            if self.holder and data.draw(integers(0, hodds - 1)) == 0:
+                var hs = self.hset_stmt(data, ctx)
+                if hs >= 0:
+                    out.append(hs)
             if to_reinit >= 0 and data.draw(booleans()):
                 out += self.reinit_stmts(data, ctx, to_reinit, near_ref)
                 to_reinit = -1
@@ -8866,23 +8898,26 @@ struct Program(Movable):
         var mode = 0
         if self.holder and data.draw(booleans()):
             mode = 1
-            var copies = List[Int]()
-            for b in range(len(ctx.ref_names)):
-                if (
-                    ctx.ref_var[b] == v
-                    and ctx.ref_field[b] == f
-                    and ctx.ref_names[b].startswith("h")
-                ):
-                    copies.append(b)
-            if len(copies) > 0 and data.draw(booleans()):
-                mode = 2
-                var b = copies[pick(data, len(copies))]
-                var src = String(ctx.ref_names[b].split(".")[0])
+            # (a quarter of them wrapped, `var wN = HW(...)`)
+            var wrap = data.draw(integers(0, 3)) == 0
+            var srcs = self.holders_of(ctx, v, f)
+            if len(srcs) > 0 and data.draw(booleans()):
+                # a copy of a holder of it, perhaps through pass_h (a use
+                # of the place, as a call)
+                var src = srcs[pick(data, len(srcs))].copy()
                 var e = self.add(E_LIT, 0, self.int_ty, [], [], src^)
-                return self.holder_stmt(ctx, v, f, e, 2)
+                if wrap:
+                    return self.holder_stmt(ctx, v, f, e, 5)
+                return self.holder_stmt(
+                    ctx, v, f, e, 4 if data.draw(booleans()) else 2
+                )
+            var e = self.spell(data, ctx, v, f, True, True)
+            if wrap:
+                return self.holder_stmt(ctx, v, f, e, 6)
+            return self.holder_stmt(
+                ctx, v, f, e, 3 if data.draw(booleans()) else 1
+            )
         var e = self.spell(data, ctx, v, f, True, True)
-        if mode == 1:
-            return self.holder_stmt(ctx, v, f, e, 1)
         var name = String("r", ctx.counter)
         ctx.counter += 1
         ctx.ref_names.append(name.copy())
@@ -8895,17 +8930,128 @@ struct Program(Movable):
     def holder_stmt(
         mut self, mut ctx: Ctx, v: Int, f: Int, e: Int, mode: Int
     ) -> Int:
-        """`var hN = H(Pointer(to=e))` (mode 1) or `var hN = e` (2, e a
-        holder's name), with its bindings."""
-        var name = String("h", ctx.counter)
+        """A holder of the place, with its bindings: `var hN =
+        H(Pointer(to=e))` (mode 1), `var hN = e` (2, e a holder's text),
+        `var hN = hold(e)` (3), `var hN = pass_h(e)` (4, e a holder's
+        text), or wrapped, `var wN = HW(e)` (5, e a holder's text) or `var
+        wN = HW(hold(e))` (6). The holder is `hN` or `wN.h`; its bindings
+        `<holder>.p[]`, `at(<holder>)` and `at(pass_h(<holder>))`."""
+        var wrap = mode >= 5
+        var name = String("w" if wrap else "h", ctx.counter)
         ctx.counter += 1
-        for text in [String(name, ".p[]"), String("at(", name, ")")]:
+        var base = String(name, ".h") if wrap else name.copy()
+        for text in [
+            String(base, ".p[]"),
+            String("at(", base, ")"),
+            String("at(pass_h(", base, "))"),
+        ]:
             ctx.ref_names.append(text)
             ctx.ref_var.append(v)
             ctx.ref_field.append(f)
             ctx.ref_depth.append(ctx.depth)
             ctx.ref_ro.append(False)
         return self.add_stmt(Stmt(S_REF, -1, e, -1, mode, [], [], name^))
+
+    def holders_of(self, ctx: Ctx, v: Int, f: Int) -> List[String]:
+        """The holders in scope of the place v or v.f<f> (`hN`, `wN.h`)."""
+        var out = List[String]()
+        for b in range(len(ctx.ref_names)):
+            if ctx.ref_var[b] != v or ctx.ref_field[b] != f:
+                continue
+            var t = ctx.ref_names[b]
+            if not t.endswith(".p[]"):
+                continue
+            if t.startswith("h"):
+                out.append(String(t.split(".")[0]))
+            elif t.startswith("w"):
+                out.append(String(t.split(".")[0], ".h"))
+        return out^
+
+    def hset_stmt(
+        mut self, mut data: ConjectureData, mut ctx: Ctx
+    ) raises -> Int:
+        """A holder of a live variable's place reassigned (S_HSET): another
+        holder of the place, or `hold` of it (spelled as `spell` binds it:
+        through a binding or an accessor, the same origin), or -1 if no
+        holder is in scope. The hold_set mutant gives it a holder of
+        another place of the same type, or `hold` of one; the near miss
+        is the statement, marked."""
+        var hs = List[String]()
+        var hp = List[Int]()
+        for b in range(len(ctx.ref_names)):
+            var t = ctx.ref_names[b]
+            var v = ctx.ref_var[b]
+            if not t.endswith(".p[]") or not ctx.live[v]:
+                continue
+            var h: String
+            if t.startswith("h"):
+                h = String(t.split(".")[0])
+            elif t.startswith("w"):
+                h = String(t.split(".")[0], ".h")
+            else:
+                continue
+            hs.append(h^)
+            hp.append(v * 64 + ctx.ref_field[b] + 1)
+        if len(hs) == 0:
+            return -1
+        var i = pick(data, len(hs))
+        var v = hp[i] // 64
+        var f = hp[i] % 64 - 1
+        var target = hs[i].copy()
+        ctx.new_statement()
+        if self.wants(MU_HOLD_SET) and not self.in_const_if(ctx):
+            var ty = self.place_ty(ctx, v, f)
+            var other_h = List[String]()
+            for j in range(len(hs)):
+                if (
+                    hp[j] != hp[i]
+                    and self.place_ty(ctx, hp[j] // 64, hp[j] % 64 - 1) == ty
+                ):
+                    other_h.append(hs[j].copy())
+            var other_p = List[Int]()
+            for q in self.ref_places(ctx):
+                if q != hp[i] and self.place_ty(ctx, q // 64, q % 64 - 1) == ty:
+                    other_p.append(q)
+            if (len(other_h) > 0 or len(other_p) > 0) and self.chance(
+                data, MU_HOLD_SET
+            ):
+                var e: Int
+                var a: Int
+                if len(other_h) > 0 and (
+                    len(other_p) == 0 or data.draw(booleans())
+                ):
+                    var src = other_h[pick(data, len(other_h))].copy()
+                    e = self.add(E_LIT, 0, self.int_ty, [], [], src^)
+                    a = 0
+                else:
+                    var q = other_p[pick(data, len(other_p))]
+                    e = self.spell(data, ctx, q // 64, q % 64 - 1, True, True)
+                    a = 1
+                return self.add_stmt(
+                    Stmt(S_HSET, -1, self.mark(e), -1, a, [], [], target^)
+                )
+        var srcs = List[String]()
+        for h in self.holders_of(ctx, v, f):
+            # (not `hN = hN`: a struct local assigned to itself is garbage
+            # at -O1 and above, modular/modular#7760)
+            if (
+                h != target
+                or getenv("DECL_FUZZ_NO_SELF_ASSIGN_WORKAROUND") != ""
+                or h.endswith(".h")
+            ):
+                srcs.append(h.copy())
+        var e: Int
+        var a: Int
+        if len(srcs) > 0 and data.draw(booleans()):
+            var src = srcs[pick(data, len(srcs))].copy()
+            e = self.add(E_LIT, 0, self.int_ty, [], [], src^)
+            a = 0
+        else:
+            e = self.spell(data, ctx, v, f, True, True)
+            a = 1
+        if self.wants_near(NR_HOLD_SET) and self.near_chance(data, NR_HOLD_SET):
+            e = self.mark_near(e)
+        return self.add_stmt(Stmt(S_HSET, -1, e, -1, a, [], [], target^))
 
     def ref_places(mut self, ctx: Ctx) -> List[Int]:
         """The places of live variables (v * 64 + f + 1) that can be bound:
@@ -14345,6 +14491,10 @@ struct Program(Movable):
             return SIG_RETURN
         elif kind == S_REF:  # (another spelling of a place)
             self.stats[STAT_REF if self.stmts[s].a == 0 else STAT_HOLDER] += 1
+            if self.stmts[s].a >= 3:
+                self.stats[STAT_HOLD_FN] += 1
+        elif kind == S_HSET:  # (the place stays)
+            self.stats[STAT_HSET] += 1
         elif kind == S_RAISE:
             self.stats[STAT_RAISE] += 1
             var slot = self.stmts[s].target
@@ -14731,22 +14881,29 @@ struct Program(Movable):
                 )
             return String(died, indent, "return ", self.exprs[s.e].text, "\n")
         if s.kind == S_REF:
+            var x = self.exprs[s.e].text
             if s.a == 1:
                 return String(
-                    indent,
-                    "var ",
-                    s.name,
-                    " = H(Pointer(to=",
-                    self.exprs[s.e].text,
-                    "))\n",
+                    indent, "var ", s.name, " = H(Pointer(to=", x, "))\n"
                 )
             if s.a == 2:
-                return String(
-                    indent, "var ", s.name, " = ", self.exprs[s.e].text, "\n"
-                )
+                return String(indent, "var ", s.name, " = ", x, "\n")
+            if s.a == 3:
+                return String(indent, "var ", s.name, " = hold(", x, ")\n")
+            if s.a == 4:
+                return String(indent, "var ", s.name, " = pass_h(", x, ")\n")
+            if s.a == 5:
+                return String(indent, "var ", s.name, " = HW(", x, ")\n")
+            if s.a == 6:
+                return String(indent, "var ", s.name, " = HW(hold(", x, "))\n")
             return String(
                 indent, "ref ", s.name, " = ", self.exprs[s.e].text, "\n"
             )
+        if s.kind == S_HSET:
+            var x = self.exprs[s.e].text
+            if s.a == 1:
+                return String(indent, s.name, " = hold(", x, ")\n")
+            return String(indent, s.name, " = ", x, "\n")
         if s.kind == S_RAISE:
             if s.target >= 0:  # (a re-raise; e2 = 1 for the mutant)
                 return String(
@@ -15422,6 +15579,19 @@ struct Program(Movable):
                 "    mut: Bool, //, T: AnyType, o: Origin[mut=mut]\n",
                 "](h: H[T, o]) -> ref[o] T:\n",
                 "    return h.p[]\n\n\n",
+                "def hold[\n",
+                "    mut: Bool, //, T: AnyType, o: Origin[mut=mut]\n",
+                "](ref[o] x: T) -> H[T, o]:\n",
+                "    return H(Pointer(to=x))\n\n\n",
+                "def pass_h[\n",
+                "    mut: Bool, //, T: AnyType, o: Origin[mut=mut]\n",
+                "](h: H[T, o]) -> H[T, o]:\n",
+                "    return h\n\n\n",
+                "@fieldwise_init\n",
+                "struct HW[mut: Bool, //, T: AnyType, o: Origin[mut=mut]](\n",
+                "    ImplicitlyCopyable\n",
+                "):\n",
+                "    var h: H[Self.T, Self.o]\n\n\n",
             )
         for j in range(len(self.union_k)):
             var bad = j == self.bad_union

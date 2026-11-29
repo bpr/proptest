@@ -3796,14 +3796,94 @@ branch case of #7770 and five generator bugs:
   rule but owned (`(t if r.isa[A]() else v^)`): valid, and Mojo's error
   was a later read of v (`Ctx.isa_ro`).
 
+## More ownership: holders through functions and structs, reassigned
+
+A holder's origin is part of its type, `H[S, origin_of(x)]`, so it goes
+through signatures (`-> H[T, o]`) and fields like any type:
+
+```mojo
+def hold[mut: Bool, //, T: AnyType, o: Origin[mut=mut]](ref[o] x: T) -> H[T, o]:
+    return H(Pointer(to=x))
+
+
+def pass_h[mut: Bool, //, T: AnyType, o: Origin[mut=mut]](h: H[T, o]) -> H[T, o]:
+    return h
+
+
+@fieldwise_init
+struct HW[mut: Bool, //, T: AnyType, o: Origin[mut=mut]](ImplicitlyCopyable):
+    var h: H[Self.T, Self.o]
+```
+
+Probes on 2026112805:
+- `hold(x)`, `pass_h(h)` and `HW(h).h` read and write x (`at(pass_h(h)).f1
+  = 20`, `w.h.p[].f0 += 1`), for a field too (`hold(x.f1)`), and Mojo
+  checks uses through them as uses of x: after `x^`, `at(w.h)` is "use
+  of uninitialized value 'x'"; `mut_s(x, w.h.p[])` is "aliasing values
+  passed mutably"; a holder made by `hold` of a read parameter is
+  immutable.
+- After `x^`, a copy `var h2 = h` compiles, but passing the holder
+  (`pass_h(h)`, `HW(h)`) is "use of uninitialized value 'x'", and
+  assigning it (`h = h2`) makes the move "value 'x' cannot be consumed,
+  because it is used later": both use x.
+- Reassigning a holder of x a holder of another place is a type error,
+  "cannot implicitly convert 'H[S, origin_of(y)]' value to 'H[S,
+  origin_of(x)]'", for fields too (`origin_of(x.f1)` against
+  `origin_of(x.f0)`) and for a wrapped one (`w.h = hold(y)`).
+- Every spelling of x has its origin: `h = hold(r)` (`ref r = x`),
+  `hold(at(h2))`, `hold(h2.p[])`, `hold(x.f0_ref())`, `hold(x.f0_mut())`,
+  `hold(u(x, x, 1))`, and `H(Pointer(to=x))` against `hold(x)`, also for
+  a read parameter.
+- A holder of a union, `hold(u(x, y, 1))`, keeps both: after `y^`, a use
+  is "use of uninitialized value 'y'". But a `ref` binding of a union
+  result, or a union method (`def pk(ref self, ref other: Self, c: Int)
+  -> ref[self, other] Self`), passed or printed next to one of its places
+  is "aliasing values" (`print(r.f0, x.f0)`, `rq(x.pk(y, 1), x)`): the
+  bug of #7781's comment, which FM works around only for `uJ` (so it
+  leaves these out).
+
+In FM, the programs with H (2/3, all for the hold_set kinds) declare
+`hold`, `pass_h` and `HW` too. A holder statement is, half the time
+each, made from the place (`H(Pointer(to=e))` or `hold(e)`) or from a
+holder of it in scope (`var hN = hM` or `pass_h(hM)`), and a quarter of
+them are wrapped (`var wN = HW(hM)` or `HW(hold(e))`). Each holder (`hN`
+or `wN.h`) gives three bindings: `<h>.p[]`, `at(<h>)` and
+`at(pass_h(<h>))`. A new statement reassigns a holder of a live
+variable's place (S_HSET): another holder of the place (not itself:
+#7760), or `hold` of the place spelled as a binding spells it. The
+evaluator does nothing: the place stays.
+
+| Kind | What | Mojo's error, or why it's valid |
+|---|---|---|
+| hold_set | a holder reassigned a holder of another place of the same type, or `hold` of one | cannot implicitly convert 'H[S, origin_of(y)]' value to 'H[S, origin_of(x)]' |
+| near hold_set | a holder reassigned another holder of its place, or `hold` of another spelling of it | the same origin |
+
+In 1,000 stage 2 programs (seed 9881), 2,810 holders are made, in 142
+programs, 2,457 of them through `hold`, `pass_h` or `HW` (in 98), and
+holders are reassigned 1,097 times, in 45 (the statement is in 202
+programs, often in functions no test calls). Every one of 200 hold_set
+mutants and near misses (seeds 9872-9873) got its mutation.
+
+**Validation**, on nightly 1.3.0.dev2026112805, with the final
+(formatted) generator: everything OK, 400 stage 2 programs, 200 hold_set
+mutants and 200 hold_set near misses, 300 mutants and 300 near misses of
+all kinds, 200 ref_origin, ref_move, ref_rvalue, use_moved, mut_read,
+assign_read and alias mutants (which reach the new bindings) and 200
+ref_reinit, disjoint and read_alias near misses (seeds 9891-9897). The
+round before (seeds 9871-9873: 300 stage 2 programs, 200 mutants and 200
+near misses of the new kind) was OK too. No new bug: through `hold`,
+`pass_h` and `HW`, and across reassignments, Mojo's initialization,
+mutability, exclusivity and origin checks matched the generator's. Not
+emitting `hN = hN` (#7760) was decided before any round.
+
 ## Beyond the paths
 
 Mojo features FM leaves out for now:
-- **More ownership:** holders passed to and returned from functions
-  (`-> H[T, o]`), stored in other structs or reassigned to another
-  place, `Span`s; union-origin results whose place depends on a run-time
-  value (FM's pick a literal), bound with `ref`, or as methods
-  (`ref[self, other]`).
+- **More ownership:** holders of places whose origin is a union, or
+  reassigned in a branch to a holder of either place (`H[S,
+  origin_of(x, y)]`), `Span`s; union-origin results whose place depends
+  on a run-time value (FM's pick a literal), bound with `ref`, or as
+  methods (`ref[self, other]`; both trip the aliasing bug above).
 - **More overloading and conversions:** overloaded methods (which
   resolve like functions), generic overloads (a generic one taking a
   type exactly beats a concrete one that converts; of two exact ones, the
