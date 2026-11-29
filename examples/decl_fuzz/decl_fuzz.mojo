@@ -650,6 +650,7 @@ comptime R_VALN = 9
 comptime R_PACK = 10
 comptime R_VNEW = 11
 comptime R_VGET = 12
+comptime R_SUM = 13
 
 # what an `if` does to one variable, for the path-dependent mutants and
 # near misses: its branches move it (it was live), or reinitialize it (it
@@ -798,7 +799,12 @@ comptime STAT_AS = 64
 """`as` bindings bound."""
 comptime STAT_TMATCH = 65
 """`comptime match T:` statements (type cases) run."""
-comptime N_STATS = 66
+comptime STAT_SUM_PLACE = 66
+"""Matches of a variable, parameter or field of the program's own
+`__union` and `__enum` types."""
+comptime STAT_WCASE_VAR = 67
+"""Iterations of `while case` loops on a variable."""
+comptime N_STATS = 68
 comptime STAT_NAMES: List[String] = [
     "own",
     "required",
@@ -866,6 +872,8 @@ comptime STAT_NAMES: List[String] = [
     "while_case",
     "as",
     "type_match",
+    "sum_place",
+    "while_case_var",
 ]
 
 # Stage 3: ill-typed mutants (DECL_FUZZ_MUTANTS=1). Each program gets one
@@ -1085,7 +1093,10 @@ comptime MU_WHILE_MOVE = 61
 """A `while case` subject that moves an outer variable (`(U0.k1(v^) if
 i2 < 3 else U0.k0())`), not reinitialized in the body: "use of
 uninitialized value" at the move, which the next iteration reaches."""
-comptime N_MU = 62
+comptime MU_SUM_CAP = 62
+"""A union declared `Copyable` (or `ImplicitlyCopyable`) with a payload
+type that isn't: "case 'k1' has non-'Copyable' payload type 'S'"."""
+comptime N_MU = 63
 comptime MU_NAMES: List[String] = [
     "type",
     "use_moved",
@@ -1149,6 +1160,7 @@ comptime MU_NAMES: List[String] = [
     "hold_set",
     "pat_arity",
     "while_move",
+    "sum_cap",
 ]
 comptime MU_ODDS = 6
 """Each chance to apply the mutation is taken 1 time in MU_ODDS."""
@@ -1857,7 +1869,16 @@ struct Ctx(Copyable):
     """...and whether it's read-only (a pattern's binding)."""
     var isa_ro: List[Int]
     """The variables an `isa` test makes read-only in its branches (FM's
-    rule, not Mojo's: an owned one can be moved there)."""
+    rule, not Mojo's: an owned one can be moved there), and those a case
+    pattern binds into (see `freeze`)."""
+    var frozen: List[Int]
+    """The variables `case` clauses of the statement being drawn froze
+    (v * 8 + its kind before), for the statement to thaw."""
+    var wvar: Int
+    """In the body of a `while case` on a variable (v), v, or -1..."""
+    var wreset: Int
+    """...and the value its body assigns it at its end and before each
+    `break` and `continue`, `(A if iN < k else B)`."""
     var fixed: List[Bool]
     """Per variable: a read parameter (or `self`), immutable to Mojo even
     when the generator makes other variables read-only for a while (in a
@@ -1942,6 +1963,9 @@ struct Ctx(Copyable):
         self.ref_depth = []
         self.ref_ro = []
         self.isa_ro = []
+        self.frozen = []
+        self.wvar = -1
+        self.wreset = -1
         self.from_tuple = []
         self.fixed = []
         self.self_ty = -1
@@ -2178,6 +2202,13 @@ struct Program(Movable):
     (SUM), each a list of payload types (none for an enum's)."""
     var sum_enum: List[Bool]
     """Whether each is an `__enum`."""
+    var sum_cap: List[Int]
+    """Each one's capability: an enum's CAP_IC; a union's what it's
+    declared (`__union U0(Copyable):`), at most its payloads' least."""
+    var sum_bad: Int
+    """For the sum_cap mutant, the union declared more capable than a
+    payload type (its declaration says `sum_bad_cap`), or -1."""
+    var sum_bad_cap: Int
     var kw_order: Dict[Int, List[Int]]
     """For a call of a function written with keywords or leaving out
     parameters with defaults, the parameter of each argument, as written
@@ -2333,6 +2364,9 @@ struct Program(Movable):
         self.variants = []
         self.sums = []
         self.sum_enum = []
+        self.sum_cap = []
+        self.sum_bad = -1
+        self.sum_bad_cap = CAP_M
         self.ext_conforms_ok = (
             getenv("DECL_FUZZ_NO_EXT_CONFORMS_WORKAROUND") != ""
         )
@@ -2379,8 +2413,41 @@ struct Program(Movable):
             self.mutant == MU_PAT_ARITY
             or self.mutant == MU_PAT_ENUM
             or self.mutant == MU_WHILE_MOVE
+            or self.mutant == MU_SUM_CAP
             or self.near == NR_WHILE_MOVE
         )
+
+    def new_sum(
+        mut self,
+        mut data: ConjectureData,
+        payload: List[Int],
+        is_enum: Bool,
+        cap: Int = CAP_M,
+    ) raises -> Int:
+        """Adds one of the program's own sum types: an enum (CAP_IC), or
+        a union of two to four cases with zero to two payloads each (from
+        payload, of at least capability cap), declared as capable as its
+        payloads allow (at least cap) half the time; its index."""
+        var cases = List[List[Int]]()
+        var least = CAP_IC
+        for _ in range(data.draw(integers(2, 4))):
+            var ps = List[Int]()
+            if not is_enum:
+                for _ in range(data.draw(integers(0, 2))):
+                    var t = payload[pick(data, len(payload))]
+                    if self.cap_of(t, []) >= cap:
+                        ps.append(t)
+                        least = min(least, self.cap_of(t, []))
+            cases.append(ps^)
+        self.sums.append(cases^)
+        self.sum_enum.append(is_enum)
+        var c = CAP_IC
+        if not is_enum:
+            c = cap
+            if least > cap and data.draw(booleans()):
+                c = data.draw(integers(cap + 1, least))
+        self.sum_cap.append(c)
+        return len(self.sums) - 1
 
     def intern(mut self, kind: Int, id: Int, arg: Int) -> Int:
         for i in range(len(self.tkind)):
@@ -2746,7 +2813,7 @@ struct Program(Movable):
                 if self.refines(x, t):
                     return True
             return False
-        if kind == RES or kind == ERR or kind == VARIANT:
+        if kind == RES or kind == ERR or kind == VARIANT or kind == SUM:
             return False
         if kind == ASSOC:
             return self.refines(self.traits[self.tid[ty]].assoc, t)
@@ -2848,7 +2915,7 @@ struct Program(Movable):
         if kind == STRUCT:
             return self.structs[self.tid[ty]].cap
         if kind == SUM:
-            return CAP_M
+            return self.sum_cap[self.tid[ty]]
         return CAP_IC if kind == INT else CAP_C
 
     def has_arg(self, ty: Int, arg: Int) -> Bool:
@@ -2901,7 +2968,7 @@ struct Program(Movable):
         if kind == RES or kind == ERR:
             return CAP_C
         if kind == SUM:
-            return CAP_M  # (declared with no traits)
+            return self.sum_cap[self.tid[ty]]
         if kind == ASSOC:
             return self.traits[self.traits[self.tid[ty]].assoc].cap
         if kind == COND:
@@ -2956,6 +3023,11 @@ struct Program(Movable):
             pool += self.concrete_types(s)
         for i in range(len(self.variants)):
             pool.append(self.intern(VARIANT, VARIANT_BASE + i, -1))
+        # (the program's own unions and enums, unless
+        # DECL_FUZZ_NO_SUM_PLACES=1 keeps them to temporaries)
+        if getenv("DECL_FUZZ_NO_SUM_PLACES") == "":
+            for i in range(len(self.sums)):
+                pool.append(self.intern(SUM, i, -1))
         for p in range(len(bounds)):
             if bounds[p] >= 0:  # (-1: a value parameter)
                 pool.append(self.intern(PARAM, p, -1))
@@ -3975,6 +4047,8 @@ struct Program(Movable):
             return assign[i] == ty
         if kind == INT or kind == RES:
             return self.tkind[ty] == kind
+        if kind == SUM or kind == VARIANT:
+            return ty == pat  # (a sum's tid isn't a struct's)
         if self.tkind[ty] != STRUCT or self.tid[ty] != self.tid[pat]:
             return False
         if self.targ[pat] < 0:
@@ -4525,7 +4599,12 @@ struct Program(Movable):
                 sharing.append(t)
             if with_int:
                 sharing_int.append(t)
-        var b = pool[pick(data, len(pool))]
+        # (not a sum type: its values are only matched)
+        var arms = List[Int]()
+        for t in pool:
+            if self.tkind[t] != SUM:
+                arms.append(t)
+        var b = arms[pick(data, len(arms))]
         if len(sharing) > 0 and data.draw(integers(0, 3)) > 0:
             b = sharing[pick(data, len(sharing))]
             if len(sharing_int) > 0 and data.draw(integers(0, 3)) > 0:
@@ -4745,6 +4824,21 @@ struct Program(Movable):
                         fields.append(
                             self.intern(VARIANT, VARIANT_BASE + vi, -1)
                         )
+            # a field of a new union or enum type over earlier types, for a
+            # quarter of the structs (half for the sum kinds), as capable
+            # as the struct
+            if getenv("DECL_FUZZ_NO_SUM_PLACES") == "" and data.draw(
+                integers(0, 3)
+            ) < (2 if self.sum_kind() else 1):
+                var payload = List[Int]()
+                for t in self.type_pool([], s):
+                    var k = self.tkind[t]
+                    if k == INT or k == RES or k == STRUCT:
+                        payload.append(t)
+                var si = self.new_sum(
+                    data, payload, data.draw(integers(0, 2)) == 0, cap
+                )
+                fields.append(self.intern(SUM, si, -1))
             var traits = List[Int]()
             for t in range(n_traits):
                 # (1/4 for the where kinds, leaving traits for a
@@ -4909,15 +5003,7 @@ struct Program(Movable):
                     payload.append(t)
             for _ in range(data.draw(integers(1, 2))):
                 var is_enum = data.draw(integers(0, 2)) == 0
-                var cases = List[List[Int]]()
-                for _ in range(data.draw(integers(2, 4))):
-                    var ps = List[Int]()
-                    if not is_enum:
-                        for _ in range(data.draw(integers(0, 2))):
-                            ps.append(payload[pick(data, len(payload))])
-                    cases.append(ps^)
-                self.sums.append(cases^)
-                self.sum_enum.append(is_enum)
+                _ = self.new_sum(data, payload, is_enum)
 
         # half the time (3/4 for the exception kinds), X2 carries a value
         # of a concrete Copyable struct, `val`
@@ -6064,7 +6150,7 @@ struct Program(Movable):
             if (
                 not ctx.live[v]
                 and not ctx.touched[v]
-                and ctx.types[v] != self.int_ty
+                and not self.trivial(ctx.types[v])
             ):
                 out.append(v)
         return out^
@@ -6080,6 +6166,7 @@ struct Program(Movable):
                 or not ctx.live[v]
                 or ctx.excl[v]
                 or self.tkind[ctx.types[v]] == ERR
+                or has(ctx.isa_ro, v)  # (read-only to FM only)
             ):
                 continue
             if ctx.types[v] == ty:
@@ -7080,6 +7167,27 @@ struct Program(Movable):
             self.dup_fn = len(self.fns) - 1
             self.mutated = True
             return
+        if kind == MU_SUM_CAP:
+            # a union declared more capable than one of its payloads
+            var cands = List[Int]()
+            for i in range(len(self.sums)):
+                if self.sum_enum[i]:
+                    continue
+                var least = CAP_IC
+                for ps in self.sums[i]:
+                    for t in ps:
+                        least = min(least, self.cap_of(t, []))
+                if least < CAP_IC:
+                    cands.append(i * 4 + least)
+            if len(cands) == 0:
+                return
+            var c = cands[pick(data, len(cands))]
+            self.sum_bad = c // 4
+            self.sum_bad_cap = data.draw(
+                integers(max(c % 4 + 1, CAP_C), CAP_IC)
+            )
+            self.mutated = True
+            return
         if kind == MU_CAP:
             # (struct, the least capability of its fields)
             var cands = List[Int]()
@@ -7521,7 +7629,7 @@ struct Program(Movable):
             var fields = self.fields_of(ctx.types[0])
             var cands = List[Int]()
             for f in range(len(fields)):
-                if fields[f] != self.int_ty:  # (`^` on an Int copies it)
+                if not self.trivial(fields[f]):  # (`^` on an Int copies it)
                     cands.append(f)
             if len(cands) > 0 and self.near_chance(data, NR_DEINIT_DROP):
                 var f = cands[pick(data, len(cands))]
@@ -7987,6 +8095,9 @@ struct Program(Movable):
                 ):
                     out.append(self.gen_reinit(data, ctx, v))
             ctx.no_move -= 1
+            # (a `while case` body on a variable ends assigning it)
+            if loop and ctx.wvar >= 0:
+                out.append(self.wreset_stmt(ctx))
             ctx.drop_refs(ctx.depth, n_outer)
             ctx.truncate(n_outer)
         return out^
@@ -8363,7 +8474,7 @@ struct Program(Movable):
             for v in range(len(ctx.names)):
                 if (
                     ctx.kinds[v] == V_MUT
-                    and ctx.types[v] != self.int_ty
+                    and not self.trivial(ctx.types[v])
                     and not self.is_deinit_self(v)
                 ):
                     cands.append(v)
@@ -8432,8 +8543,19 @@ struct Program(Movable):
             if ctx.loop_live[v] and not ctx.live[v] and v != bv:
                 out.append(self.gen_reinit(data, ctx, v))
         ctx.no_move -= 1
+        if ctx.wvar >= 0:
+            out.append(self.wreset_stmt(ctx))
         out.append(self.add_stmt(Stmt(exit, -1, -1, -1, 0, [], [], "")))
         return out^
+
+    def wreset_stmt(mut self, mut ctx: Ctx) -> Int:
+        """`v = (A if iN < k else B)` for the variable of the `while case`
+        whose body this is (see wcase_clause)."""
+        ctx.new_statement()
+        var target = self.place_expr(ctx, ctx.wvar, -1)
+        return self.add_stmt(
+            Stmt(S_ASSIGN, target, ctx.wreset, -1, 0, [], [], String())
+        )
 
     def wants_loop_exit(self, ctx: Ctx) -> Bool:
         """Whether a break_moved mutant or loop_exit near miss can still be
@@ -8514,7 +8636,7 @@ struct Program(Movable):
                 continue
             var fs = self.fields_of(ctx.types[v])
             for f in range(len(fs)):
-                if fs[f] != self.int_ty:
+                if not self.trivial(fs[f]):
                     cands.append(v * 64 + f)
         if len(cands) == 0:
             return []
@@ -8779,7 +8901,7 @@ struct Program(Movable):
         for v in range(len(ctx.names)):
             if (
                 not ctx.live[v]
-                or ctx.types[v] == self.int_ty
+                or self.trivial(ctx.types[v])
                 or self.tuple_bound(ctx, v)
             ):
                 continue
@@ -8822,7 +8944,7 @@ struct Program(Movable):
         var cands = List[Int]()  # v * 4 + PLAN_* + 2 * premove
         for v in range(len(ctx.names)):
             if (
-                ctx.types[v] == self.int_ty
+                self.trivial(ctx.types[v])
                 or v == self.keep_dead
                 or self.tuple_bound(ctx, v)
             ):
@@ -8938,11 +9060,20 @@ struct Program(Movable):
             if (
                 ctx.kinds[v] == V_OWNED
                 and ctx.live[v]
-                and ctx.types[v] != self.int_ty
+                and not self.trivial(ctx.types[v])
                 and not self.tuple_bound(ctx, v)
             ):
                 out.append(v)
         return out^
+
+    def trivial(self, t: Int) -> Bool:
+        """Whether t is a trivial register type, which `^` copies (Mojo:
+        "transfer from a value of trivial register type ... has no
+        effect"): Int, and the program's own enums (not a union, even an
+        ImplicitlyCopyable one of Ints)."""
+        return t == self.int_ty or (
+            self.tkind[t] == SUM and self.sum_enum[self.tid[t]]
+        )
 
     def tuple_bound(self, ctx: Ctx, v: Int) -> Bool:
         """Whether v was bound out of a temporary tuple by a pattern (and
@@ -9178,8 +9309,8 @@ struct Program(Movable):
 
     def ref_places(mut self, ctx: Ctx) -> List[Int]:
         """The places of live variables (v * 64 + f + 1) that can be bound:
-        not a read Int (an argument or loop variable), which is passed by
-        value and has no memory origin."""
+        not a read Int or enum (an argument or loop variable), which is
+        passed by value and has no memory origin."""
         var out = List[Int]()
         for v in range(len(ctx.names)):
             if not ctx.live[v] or self.tkind[ctx.types[v]] == ERR:
@@ -9189,7 +9320,7 @@ struct Program(Movable):
                 and getenv("DECL_FUZZ_NO_TUPLE_VAR_WORKAROUND") == ""
             ):
                 continue
-            if ctx.kinds[v] != V_READ or ctx.types[v] != self.int_ty:
+            if ctx.kinds[v] != V_READ or not self.trivial(ctx.types[v]):
                 out.append(v * 64)
             for f in range(len(self.fields_of(ctx.types[v]))):
                 out.append(v * 64 + f + 1)
@@ -9230,9 +9361,10 @@ struct Program(Movable):
                     and ctx.ref_field[b] == f
                     and ctx.ref_names[b].startswith("b")
                 ):
-                    if ctx.ref_ro[b]:
+                    # (not one FM made read-only, see `freeze`)
+                    if ctx.ref_ro[b] and not has(ctx.isa_ro, v):
                         ro.append(b)
-                    else:
+                    elif not ctx.ref_ro[b]:
                         rw.append(b)
             if (
                 len(ro) > 0
@@ -9522,6 +9654,7 @@ struct Program(Movable):
                     ctx.kinds[v] == V_READ
                     and ctx.live[v]
                     and self.tkind[ctx.types[v]] != ERR
+                    and not has(ctx.isa_ro, v)  # (read-only to FM only)
                 ):
                     places.append(v * 64)
                     for f in range(len(self.fields_of(ctx.types[v]))):
@@ -9708,19 +9841,28 @@ struct Program(Movable):
             var ty: Int
             # (a quarter of the time a Variant, half for the variant kinds,
             # to test and set)
+            # (as often one of the program's own sum types, to match in
+            # place and loop on)
             var vts = List[Int]()
+            var sts = List[Int]()
             for t in ctx.pool:
                 if self.tkind[t] == VARIANT:
                     vts.append(t)
+                elif self.tkind[t] == SUM:
+                    sts.append(t)
             if len(receivers) > 0 and data.draw(booleans()):
                 ty = receivers[pick(data, len(receivers))]
             elif len(vts) > 0 and data.draw(integers(0, 3)) < (
                 2 if self.variant_kind() else 1
             ):
                 ty = vts[pick(data, len(vts))]
+            elif len(sts) > 0 and data.draw(integers(0, 3)) < (
+                2 if self.sum_kind() else 1
+            ):
+                ty = sts[pick(data, len(sts))]
             else:
                 ty = self.draw_type(data, ctx.pool)
-            if ty == self.int_ty and (
+            if self.trivial(ty) and (
                 self.wants(MU_LOOP_MOVE)
                 or self.wants(MU_USE_MOVED)
                 or self.wants_near(NR_REINIT)
@@ -9898,7 +10040,7 @@ struct Program(Movable):
             for v in self.owned_vars(ctx, len(ctx.names)):
                 have = have or v >= lo
             var ty = self.draw_type(data, ctx.pool)
-            if not have and ty != self.int_ty:
+            if not have and not self.trivial(ty):
                 ctx.new_statement()
                 var init = self.gen(
                     data, ctx, ty, BODY_SIZE - 1, P_OWNED, False, True
@@ -9920,14 +10062,19 @@ struct Program(Movable):
         # (but not for the mutants that assign or mut-borrow a read
         # variable, which the counter would look like)
         var wmove = self.wants(MU_WHILE_MOVE) or self.wants_near(NR_WHILE_MOVE)
-        var is_while = (data.draw(integers(0, 2)) == 0 or wmove) and not (
-            self.mutant == MU_ASSIGN_READ or self.mutant == MU_MUT_READ
+        # (and 3/4 of the others when a sum-typed variable can be
+        # tested: `while case p = v:`)
+        var wvar = len(self.wcase_vars(ctx, len(ctx.names))) > 0 and (
+            data.draw(integers(0, 3)) > 0
         )
+        var is_while = (
+            data.draw(integers(0, 2)) == 0 or wmove or wvar
+        ) and not (self.mutant == MU_ASSIGN_READ or self.mutant == MU_MUT_READ)
         # half of those (all for the while_move kinds) `while case` loops
         var wcase = (
             is_while
             and getenv("DECL_FUZZ_NO_PATTERNS") == ""
-            and (data.draw(booleans()) or wmove)
+            and (data.draw(booleans()) or wmove or wvar)
         )
         var name = String("i", ctx.counter)
         ctx.counter += 1
@@ -9936,8 +10083,21 @@ struct Program(Movable):
         ctx.depth += 1
         var cs = -1
         var mv = -1  # (moved by the `while case` subject)
+        var wv = -1  # (the `while case` subject, a variable)
+        var wr = -1  # (its value at the body's end)
+        var wpre = -1  # (`v = A` before the loop)
+        var n_frozen = len(ctx.frozen)
+        var n_isa = len(ctx.isa_ro)
+        var ro = ctx.ref_ro.copy()
         if wcase:
-            cs = self.wcase_clause(data, ctx, n, count, mv)
+            cs = self.wcase_clause(data, ctx, n, count, mv, wv, wr, wpre)
+        if wpre >= 0:
+            if pre >= 0:
+                pre = self.add_stmt(
+                    Stmt(S_USE, -1, -1, -1, 0, [pre, wpre], [], String())
+                )
+            else:
+                pre = wpre
         var keep = mv >= 0 and self.mutant == MU_WHILE_MOVE
         var loop_base = ctx.loop_base
         var parent_base = ctx.parent_base
@@ -9953,9 +10113,15 @@ struct Program(Movable):
         # belongs to that loop)
         var outer_bv = ctx.break_var
         ctx.break_var = -1
+        var outer_wvar = ctx.wvar
+        var outer_wreset = ctx.wreset
+        ctx.wvar = wv
+        ctx.wreset = wr
         var body = self.gen_block(
             data, ctx, 2, True, -1, dv, pre_moved=mv, pre_keep=keep
         )
+        ctx.wvar = outer_wvar
+        ctx.wreset = outer_wreset
         ctx.in_loop -= 1
         ctx.loop_live = loop_live^
         ctx.parent_base = parent_base
@@ -9966,6 +10132,7 @@ struct Program(Movable):
         ctx.loop_base = loop_base
         ctx.depth -= 1
         ctx.truncate(n)
+        self.thaw(ctx, n_frozen, n_isa, ro)
         var bv = ctx.break_var  # (moved before a `break` of this loop)
         ctx.break_var = outer_bv
         var orelse = List[Int]()
@@ -10038,6 +10205,9 @@ struct Program(Movable):
         lv: Int,
         count: Int,
         mut mv: Int,
+        mut wv: Int,
+        mut wr: Int,
+        mut wpre: Int,
     ) raises -> Int:
         """The clause set of `while case p = (A if iN < count else B)`, iN
         the loop's counter (slot lv): A a value p matches (`Optional[T](e)`,
@@ -10047,7 +10217,13 @@ struct Program(Movable):
         are drawn without moves (the test runs on every iteration), but for
         the while_move kinds, a payload may be the move `v^` of an outer
         variable (mv), which the body then reinitializes (the near miss)
-        or doesn't (the mutant)."""
+        or doesn't (the mutant). Else, half the time, `while case p = v:`
+        on an outer assignable variable v of one of the program's own sum
+        types (wv), which the body assigns wr, `(A if iN < count else
+        B)`, at its end and before each `break` and `continue` (after the
+        last use of p's names, which refer into v: FM freezes v in the
+        body, see `freeze`); 3/4 of the time wpre, `v = A` before the
+        loop, so that it runs."""
         ctx.new_statement()
         if self.wants(MU_WHILE_MOVE) or self.wants_near(NR_WHILE_MOVE):
             var vs = List[Int]()
@@ -10063,6 +10239,55 @@ struct Program(Movable):
                 )
             ):
                 mv = vs[pick(data, len(vs))]
+        var wvs = self.wcase_vars(ctx, lv) if mv < 0 else List[Int]()
+        if len(wvs) > 0 and data.draw(integers(0, 3)) > 0:
+            var v = wvs[pick(data, len(wvs))]
+            var i = self.tid[ctx.types[v]]
+            var vty = ctx.types[v]
+            var c = pick(data, len(self.sums[i]))
+            var d = pick(data, len(self.sums[i]) - 1)
+            if d >= c:
+                d += 1
+            var vbinds = List[Int]()
+            ctx.no_move += 1
+            var a = self.sum_value(data, ctx, i, c)
+            var b = self.sum_value(data, ctx, i, d)
+            var vp = self.sum_pattern(data, ctx, i, [c], vbinds, place=True)
+            ctx.no_move -= 1
+            var l = self.add(E_VAR, lv, self.int_ty, [], [], ctx.names[lv])
+            var r = self.add(E_LIT, count, self.int_ty, [], [], String(count))
+            var text = String(
+                "(",
+                self.exprs[a].text,
+                " if ",
+                ctx.names[lv],
+                " < ",
+                count,
+                " else ",
+                self.exprs[b].text,
+                ")",
+            )
+            wr = self.add(E_TERN, 0, vty, [l, r, a, b], [], text^)
+            wv = v
+            if data.draw(integers(0, 3)) > 0:
+                # (a value of its own: the counter isn't declared yet)
+                ctx.no_move += 1
+                ctx.live[lv] = False
+                var a0 = self.sum_value(data, ctx, i, c)
+                ctx.live[lv] = True
+                ctx.no_move -= 1
+                var target = self.place_expr(ctx, v, -1)
+                wpre = self.add_stmt(
+                    Stmt(S_ASSIGN, target, a0, -1, 0, [], [], String())
+                )
+            self.clauses.append(
+                Clause(CL_CASE, 0, vp, -1, v, [], ctx.names[v].copy())
+            )
+            self.csets.append([len(self.clauses) - 1])
+            if len(vbinds) > 0:
+                self.freeze(ctx, v)
+            self.push_binds(ctx, vbinds, -1, ctx.depth)
+            return len(self.csets) - 1
         # a sum type (and its case) with a payload of mv's type, or any
         var sums = List[Int]()
         for i in range(len(self.sums)):
@@ -10154,6 +10379,28 @@ struct Program(Movable):
         self.csets.append([len(self.clauses) - 1])
         self.push_binds(ctx, binds, -1, ctx.depth)
         return len(self.csets) - 1
+
+    def wcase_vars(self, ctx: Ctx, n: Int) -> List[Int]:
+        """Variables among the first n that a `while case` can test and
+        its body assign: live owned or `mut` ones of the program's own sum
+        types (of two cases or more), not frozen nor bound out of a
+        temporary tuple."""
+        var out = List[Int]()
+        if getenv("DECL_FUZZ_NO_SUM_PLACES") != "":
+            return out^
+        for v in range(n):
+            var t = ctx.types[v]
+            if (
+                self.tkind[t] == SUM
+                and len(self.sums[self.tid[t]]) >= 2
+                and ctx.live[v]
+                and not ctx.excl[v]
+                and (ctx.kinds[v] == V_OWNED or ctx.kinds[v] == V_MUT)
+                and not has(ctx.isa_ro, v)
+                and not self.tuple_bound(ctx, v)
+            ):
+                out.append(v)
+        return out^
 
     def move_mark(mut self, e: Int) -> Int:
         """The move of a `while case` subject marked: the while_move
@@ -10662,7 +10909,7 @@ struct Program(Movable):
                     var text = String(ctx.names[v], "^")
                     e = self.add(E_MOVE, v, ty, [], [], text^)
                 return self.mark(e)
-        if self.wants(MU_MOVE_READ) and pos == P_OWNED and kind != INT:
+        if self.wants(MU_MOVE_READ) and pos == P_OWNED and not self.trivial(ty):
             # (a read Int is passed by value, so it may be moved)
             var reads = List[Int]()
             for v in range(ctx.freeze_base, len(ctx.names)):
@@ -10680,7 +10927,7 @@ struct Program(Movable):
                 var text = String(ctx.names[v], "^")
                 return self.mark(self.add(E_MOVE, v, ty, [], [], text^))
 
-        if self.wants(MU_REF_MOVE) and pos == P_OWNED and kind != INT:
+        if self.wants(MU_REF_MOVE) and pos == P_OWNED and not self.trivial(ty):
             # `^` on a place spelled through a `ref`
             var texts = List[String]()
             for v in range(len(ctx.names)):
@@ -10907,6 +11154,8 @@ struct Program(Movable):
             rules.append(R_NEW)
         if kind == VARIANT:
             rules += [R_VNEW, R_VNEW]
+        if kind == SUM:
+            rules += [R_SUM, R_SUM]
         if len(vget) > 0:
             rules += [R_VGET, R_VGET]
         if len(makes) > 0:
@@ -11789,9 +12038,11 @@ struct Program(Movable):
         c: Int,
         mv: Int = -1,
         mv_at: Int = -1,
+        size: Int = BODY_SIZE - 2,
     ) raises -> Int:
         """`U0.k1(e, ...)` (`U0.k0()`), or an enum's `N0.e1`: case c of sum
-        type i; with mv, payload mv_at is the move `v^` of variable mv."""
+        type i (payloads of at most size); with mv, payload mv_at is the
+        move `v^` of variable mv."""
         var ty = self.intern(SUM, i, -1)
         var head = String(self.sum_name(i), ".", self.case_name(i, c))
         if self.sum_enum[i]:
@@ -11808,7 +12059,7 @@ struct Program(Movable):
                     )
                 )
             else:
-                x = self.gen_typed(data, ctx, ps[j], BODY_SIZE - 2, P_OWNED)
+                x = self.gen_typed(data, ctx, ps[j], size, P_OWNED)
             kids.append(x)
             parts.append(self.exprs[x].text)
         var text = String(head, "(", ", ".join(parts), ")")
@@ -11857,13 +12108,18 @@ struct Program(Movable):
         cands: List[Int],
         mut binds: List[Int],
         allow_var: Bool = True,
+        place: Bool = False,
     ) raises -> Int:
         """A pattern for sum type i, of a case among cands: `.k1(p, ...)`
         (p for the payload's type), an enum's `.e1`, or a third of the time
         `.e0 | .e2` (`.k0() | .k2()`) of cases without payloads, but not
         all of the type's (no case after it would be reachable). For the
         pat_enum mutant, a case the type doesn't have; for pat_arity, a
-        payload pattern too many or too few."""
+        payload pattern too many or too few. On a place (a variable or a
+        field, which FM freezes while the names are in scope), the names
+        bind read-only references to the payloads, which FM takes for
+        read-only locals; a pat_var mutant there is `var bN` for a payload
+        that isn't ImplicitlyCopyable ("cannot be implicitly copied")."""
         var ty = self.intern(SUM, i, -1)
         var c = cands[pick(data, len(cands))]
         var fields: List[Int] = [c]
@@ -11873,6 +12129,21 @@ struct Program(Movable):
             if d != c and len(self.sums[i][d]) == 0 and len(self.sums[i]) > 2:
                 fields.append(d)
         for t in self.sums[i][c].copy():
+            if (
+                place
+                and self.cap_of(t, ctx.bounds) < CAP_IC
+                and not self.in_const_if(ctx)
+                and self.chance(data, MU_PAT_VAR)
+            ):
+                var bname = String(MARK, "b", ctx.counter)
+                ctx.counter += 1
+                var k = self.add_pat(
+                    PatNode(PK_VAR, t, -1, -1, True, bname^, [], [])
+                )
+                binds.append(k)
+                kids.append(k)
+                self.mutated = True
+                continue
             kids.append(
                 self.sub_pattern(
                     data, ctx, t, -1, False, 0, True, binds, allow_var
@@ -12186,6 +12457,74 @@ struct Program(Movable):
                 # (an `as` binding of a variable writes through)
                 ctx.ref_ro.append(node.kind != PK_REF and node.kind != PK_AS)
 
+    def sum_places(mut self, ctx: Ctx) -> List[Int]:
+        """Places of the program's own sum types that a case pattern can
+        match in place: live variables (parameters too) and fields of live
+        variables, v * 64 + f + 1 (f = -1 for the variable); not one bound
+        out of a temporary tuple (see Ctx.from_tuple)."""
+        var out = List[Int]()
+        if getenv("DECL_FUZZ_NO_SUM_PLACES") != "":
+            return out^
+        for v in range(len(ctx.names)):
+            if not ctx.live[v] or ctx.excl[v] or self.tuple_bound(ctx, v):
+                continue
+            var t = ctx.types[v]
+            if self.tkind[t] == SUM:
+                out.append(v * 64)
+            var fs = self.fields_of(t)
+            for f in range(len(fs)):
+                if self.tkind[fs[f]] == SUM:
+                    out.append(v * 64 + f + 1)
+        return out^
+
+    def draw_sum_place(
+        mut self, mut data: ConjectureData, ctx: Ctx
+    ) raises -> Int:
+        """For a pattern's subject, perhaps (a third of the time, half for
+        the sum kinds) a place of one of the program's own sum types (see
+        sum_places); else -1."""
+        var places = self.sum_places(ctx)
+        if len(places) == 0:
+            return -1
+        var odds = 2 if self.sum_kind() else 3
+        if data.draw(integers(0, odds - 1)) > 0:
+            return -1
+        return places[pick(data, len(places))]
+
+    def sum_place_ty(mut self, ctx: Ctx, sp: Int) -> Int:
+        var v = sp // 64
+        var f = sp % 64 - 1
+        return ctx.types[v] if f < 0 else self.fields_of(ctx.types[v])[f]
+
+    def freeze(mut self, mut ctx: Ctx, v: Int):
+        """Makes v read-only to FM while a case pattern's bindings into it
+        are in scope (its kind V_READ, in isa_ro so that no mutant takes it
+        for a read variable, and its `ref` bindings and holders read-only):
+        Mojo doesn't invalidate the bindings when v is assigned, and they
+        then read the new value as the old case's payload
+        (modular/modular#7840).
+        Recorded in ctx.frozen for `thaw`."""
+        ctx.frozen.append(v * 8 + ctx.kinds[v])
+        if ctx.kinds[v] != V_READ:
+            ctx.isa_ro.append(v)
+        ctx.kinds[v] = V_READ
+        for b in range(len(ctx.ref_var)):
+            if ctx.ref_var[b] == v:
+                ctx.ref_ro[b] = True
+
+    def thaw(mut self, mut ctx: Ctx, n_frozen: Int, n_isa: Int, ro: List[Bool]):
+        """Undoes the freezes from n_frozen on: ctx.isa_ro back to n_isa
+        entries, and the `ref` bindings' read-only flags to ro's. (A
+        variable a clause bound, which a later clause froze, is out of
+        scope by then.)"""
+        while len(ctx.frozen) > n_frozen:
+            var x = ctx.frozen.pop()
+            if x // 8 < len(ctx.kinds):
+                ctx.kinds[x // 8] = x % 8
+        ctx.isa_ro.resize(n_isa, 0)
+        for b in range(min(len(ro), len(ctx.ref_ro))):
+            ctx.ref_ro[b] = ro[b]
+
     def subject_vars(mut self, ctx: Ctx) -> List[Int]:
         """Live variables a struct pattern can match (in place)."""
         var out = List[Int]()
@@ -12348,12 +12687,36 @@ struct Program(Movable):
         if form == 3 and oty < 0:
             form = 2
         var si = self.draw_sum(data)
+        # (not in a `guard`, whose bindings stay in scope after it, while
+        # the place would have to stay frozen)
+        var sp = -1 if in_guard else self.draw_sum_place(data, ctx)
+        if sp >= 0:
+            si = self.tid[self.sum_place_ty(ctx, sp)]
         if si >= 0:
             form = 4
         var binds = List[Int]()
         var cl: Clause
         var subj = -1
-        if form == 4:
+        if form == 4 and sp >= 0:
+            # a case of a variable or field of one of the program's own
+            # sum types, which the clause's bindings refer into: frozen
+            # until the statement thaws it
+            var v = sp // 64
+            var f = sp % 64 - 1
+            ctx.touched[v] = True
+            var all = List[Int]()
+            for c in range(len(self.sums[si])):
+                all.append(c)
+            var p = self.sum_pattern(data, ctx, si, all, binds, place=True)
+            if f < 0:
+                cl = Clause(CL_CASE, 0, p, -1, v, [], ctx.names[v].copy())
+            else:
+                cl = Clause(
+                    CL_CASE, 0, p, -1, -1, [self.place_expr(ctx, v, f)], ""
+                )
+            if len(binds) > 0:
+                self.freeze(ctx, v)
+        elif form == 4:
             # a case of the program's own `__union` or `__enum` type
             var e = self.sum_subject(data, ctx, si)
             var all = List[Int]()
@@ -12608,6 +12971,9 @@ struct Program(Movable):
         # S_IFC (the clauses run before either branch: drawn at this depth,
         # their bindings in scope in the first)
         var nref = len(ctx.ref_names)
+        var n_frozen = len(ctx.frozen)
+        var n_isa = len(ctx.isa_ro)
+        var ro = ctx.ref_ro.copy()
         var set = self.clause_set(data, ctx, ctx.depth + 1)
         ctx.depth += 1
         var bound = ctx.copy()
@@ -12617,6 +12983,7 @@ struct Program(Movable):
         ctx.const_if -= folded
         ctx.drop_refs(ctx.depth, n)
         ctx.truncate(n)
+        self.thaw(ctx, n_frozen, n_isa, ro)
         var orelse = List[Int]()
         if data.draw(booleans()):
             var dead = Int(self.dead_else(set))
@@ -12709,8 +13076,12 @@ struct Program(Movable):
         var oty = self.opt_type(data, ctx) if form == 3 else -1
         if form == 3 and oty < 0:
             form = 2
-        # (a temporary of the program's own `__union` or `__enum` types)
+        # (a temporary of the program's own `__union` or `__enum` types,
+        # or a place of one)
         var si = self.draw_sum(data)
+        var sp = self.draw_sum_place(data, ctx)
+        if sp >= 0:
+            si = self.tid[self.sum_place_ty(ctx, sp)]
         if si >= 0:
             form = 4
         var cands = List[Int]()  # (its cases no case has covered yet)
@@ -12738,7 +13109,17 @@ struct Program(Movable):
             e = self.rvalue_subject(data, ctx, ty)
         elif form == 4:
             ty = self.intern(SUM, si, -1)
-            e = self.sum_subject(data, ctx, si)
+            if sp >= 0:
+                var v = sp // 64
+                var f = sp % 64 - 1
+                ctx.touched[v] = True
+                if f < 0:
+                    subj = v
+                    name = ctx.names[v].copy()
+                else:
+                    e = self.place_expr(ctx, v, f)
+            else:
+                e = self.sum_subject(data, ctx, si)
         else:
             e = self.rvalue_subject(data, ctx, self.int_ty)
         # (a constant subject: Mojo folds the match, see const_clauses)
@@ -12756,6 +13137,9 @@ struct Program(Movable):
             ctx.new_statement()
             ctx.depth += 1
             var binds = List[Int]()
+            var n_frozen = len(ctx.frozen)
+            var n_isa = len(ctx.isa_ro)
+            var ro = ctx.ref_ro.copy()
             var p: Int
             if last:
                 p = self.add_pat(
@@ -12769,9 +13153,11 @@ struct Program(Movable):
                     core = self.pats[p].kids[0]
                 self.fresh_literals(data, core, used)
             elif form == 4:
-                p = self.sum_pattern(data, ctx, si, cands, binds)
+                p = self.sum_pattern(data, ctx, si, cands, binds, place=sp >= 0)
                 for k in self.pats[p].kids.copy():
                     self.fresh_literals(data, k, used)
+                if sp >= 0 and len(binds) > 0:
+                    self.freeze(ctx, sp // 64)
             elif form == 3:
                 # (`.None` once, and only it after `.Some(<irrefutable>)`:
                 # no unreachable cases; nor a literal twice, #7828)
@@ -12825,6 +13211,7 @@ struct Program(Movable):
             ctx.const_if -= cfold
             ctx.drop_refs(ctx.depth, n)
             ctx.truncate(n)
+            self.thaw(ctx, n_frozen, n_isa, ro)
             ctx.depth -= 1
             cases.append(
                 self.add_stmt(Stmt(S_CASE, -1, -1, -1, cs, body^, [], ""))
@@ -13086,7 +13473,7 @@ struct Program(Movable):
                     if (
                         kinds[v] == V_OWNED
                         and ctx.live[v]
-                        and ctx.types[v] != self.int_ty
+                        and not self.trivial(ctx.types[v])
                         and not self.is_deinit_self(v)
                         and not self.tuple_bound(ctx, v)
                     ):
@@ -13284,6 +13671,16 @@ struct Program(Movable):
                 var text = String(self.exprs[place].text, ".copy()")
                 return self.add(E_COPY, 0, ty, [place], [], text^)
             return place
+
+        if rule == R_SUM:  # `U0.k1(e, ...)`, `N0.e1`: a case's value
+            var i = self.tid[ty]
+            return self.sum_value(
+                data,
+                ctx,
+                i,
+                pick(data, len(self.sums[i])),
+                size=max(size - 1, 0),
+            )
 
         if rule == R_VNEW:  # `Variant[A, B](e)`, e of one alternative
             var alts = self.alts_of(ty)
@@ -15072,6 +15469,14 @@ struct Program(Movable):
                     val = self.new_value(-5, 0, vals^)
                 else:
                     val = vals[0]
+            if self.vtag[val] == -6 and (
+                cl.subj >= 0
+                or (
+                    len(cl.sexprs) == 1
+                    and self.exprs[cl.sexprs[0]].kind == E_FIELD
+                )
+            ):
+                self.stats[STAT_SUM_PLACE] += 1
             if not self.match_pat(cl.l, val, frame, targs):
                 return False
             self.stats[STAT_PATTERN] += 1
@@ -15285,6 +15690,10 @@ struct Program(Movable):
                 val = self.eval_arg(e, frame, targs, moved)
                 for v in moved:
                     frame[v] = -1
+            if self.vtag[val] == -6 and (
+                self.stmts[s].target >= 0 or self.exprs[e].kind == E_FIELD
+            ):
+                self.stats[STAT_SUM_PLACE] += 1
             for c in self.stmts[s].body.copy():
                 var n = len(frame)
                 if self.run_clauses(self.stmts[c].a, frame, targs, val):
@@ -15348,6 +15757,8 @@ struct Program(Movable):
                 if i > self.stmts[s].a:
                     raise Error("evaluator: a `while case` didn't stop")
                 self.stats[STAT_WCASE] += 1
+                if self.clauses[self.csets[self.stmts[s].e][0]].subj >= 0:
+                    self.stats[STAT_WCASE_VAR] += 1
                 i += 1
                 frame[slot] = self.new_int(i)
                 var sig = self.exec_block(body, frame, targs)
@@ -16345,12 +16756,29 @@ struct Program(Movable):
                 "    var h: H[Self.T, Self.o]\n\n\n",
             )
         for i in range(len(self.sums)):
+            var bad = i == self.sum_bad
+            var cap = self.sum_bad_cap if bad else self.sum_cap[i]
             if self.sum_enum[i]:
                 s += String("__enum ", self.sum_name(i), ":\n")
             else:
-                s += String("__union ", self.sum_name(i), ":\n")
+                var conf = String()
+                if cap == CAP_C:
+                    conf = "(Copyable)"
+                elif cap == CAP_IC:
+                    conf = "(ImplicitlyCopyable)"
+                s += String("__union ", self.sum_name(i), conf, ":\n")
             for c in range(len(self.sums[i])):
-                s += String("    case ", self.case_name(i, c))
+                # (the sum_cap mutant's cases with a payload less capable
+                # than declared: Mojo reports the first)
+                var less = False
+                for t in self.sums[i][c]:
+                    less = less or self.cap_of(t, []) < cap
+                s += String(
+                    "    ",
+                    MARK if bad and less else "",
+                    "case ",
+                    self.case_name(i, c),
+                )
                 if not self.sum_enum[i]:
                     var ps = List[String]()
                     for t in self.sums[i][c]:
@@ -16547,6 +16975,12 @@ def draw_program(
     )
     if p.near == NR_ASSOC and MARK_NEAR not in decls:
         p.near_made = False  # (the alias was never written)
+    # (DECL_FUZZ_DUMP=<file>: the declarations, written before they're
+    # evaluated, to see one the evaluator crashes on)
+    var dump = getenv("DECL_FUZZ_DUMP")
+    if dump != "":
+        with open(dump, "w") as out:
+            out.write(decls)
     if p.near >= 0:
         if getenv("DECL_FUZZ_STATS") != "":
             var names = materialize[NR_NAMES]()

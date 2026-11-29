@@ -4004,6 +4004,124 @@ workaround off, and 200 hold_set, cond_arm and cond_use mutants (seeds
 arity, `as` references and their mutability, `while case` (moves in the
 test, `else` after a failed test), and type cases.
 
+## Sum-typed places: variables, fields and parameters of unions and enums, `while case` on a variable
+
+The step before kept the program's own unions and enums to temporaries.
+Probes on 2026112805 for places of them:
+- **Capabilities.** An `__enum` is ImplicitlyCopyable (`var m = n`
+  copies, `ic[T: ImplicitlyCopyable](n)` takes it) and has `==`. A
+  `__union` declared with no traits is only Movable ("'U' value has no
+  attribute 'copy'", "cannot be implicitly copied"); `__union
+  U0(Copyable):` and `__union U0(ImplicitlyCopyable):` work when every
+  payload type is as capable. Otherwise the error is on the case: "case
+  'k1' has non-'Copyable' payload type 'S'" (or non-'ImplicitlyCopyable').
+  Unions and enums can be struct fields (declared before or after the
+  struct), parameters with any convention, and results.
+- **Patterns on a place.** `match u:`, `if case .k1(s, i) = u:`, `match
+  t.f1:` and `while case .k1(s, j) = w:` match a variable, a parameter or
+  a field in place. The names are read-only references to the payloads
+  ("expression must be mutable in assignment" when written to); `ref s`
+  writes through (on a mutable place); `var i` copies, and needs an
+  ImplicitlyCopyable payload type ("value of type 'S' cannot be
+  implicitly copied", even for a Copyable S).
+- **`while case` on a variable** the body reassigns tests it again
+  after the body: `while case .k1(s, j) = w:` whose body ends with `w =
+  (U0.k1(S(i), i) if i < 2 else U0.k0())` runs until the test fails, and
+  its `else` then runs.
+
+In FM, unions and enums are in the type pools (DECL_FUZZ_NO_SUM_PLACES=1
+keeps them to temporaries), so they are the types of variables (a
+quarter of the `var` statements take one when the pool has one, half for
+the sum kinds), parameters, results and fields:
+- **Declarations.** A union is declared with no traits, or (half the time,
+  when its payloads allow) `(Copyable)` or `(ImplicitlyCopyable)`, at most
+  as capable as its least payload type; that is its capability (SUM's
+  `sum_cap`), and an enum's is ImplicitlyCopyable. A quarter of the
+  structs (half for the sum kinds) get a field of a new union or enum
+  over earlier types, with payloads at least as capable as the struct.
+  Values are built by a rule of their own (R_SUM, a case's value,
+  `U0.k1(e, ...)`, `N0.e1`); conditional types have no sum arm.
+- **Subjects.** A `match` or an `if`'s `case` clause takes a third of the
+  time (half for the sum kinds) a live variable or a field of one of a
+  sum type as its subject, with the same case patterns as for
+  temporaries. Their names are read-only locals to FM (a binding is a
+  reference to a payload, but nothing changes the place while it's in
+  scope, see below); `var` names copy ImplicitlyCopyable payloads.
+  Not in a `guard`, whose names stay in scope after it.
+- **Frozen places.** While a pattern's names refer into a variable (the
+  arm or the `if`'s first branch, the loop's body), FM makes the
+  variable read-only (`freeze`: its kind read, its `ref` bindings and
+  holders read-only, and listed in `Ctx.isa_ro`, which keeps
+  assign_read, mut_read, move_read and pat_ro from taking it for a read
+  variable, which Mojo would accept assigning). This is the workaround
+  for the bug below.
+- **`while case` on a variable.** Half the `while` loops when an
+  assignable (owned or `mut`) variable of a sum type is in scope are
+  `while case p = v:`, p a pattern of one case (half of them `while
+  case` loops on the counter otherwise). The body ends with `v = (A if
+  iN < k else B)` (A of p's case, B of another, so the loop stops), and
+  so does every way back to the test or out of the loop: before each
+  `continue` and `break` (`loop_exit_end`). That is after the last use
+  of p's names, whose place v is frozen in the body. Three quarters of
+  the loops follow `v = A'` (another value of p's case), so that they
+  run.
+
+| Kind | What | Mojo's error |
+|---|---|---|
+| sum_cap | a union declared `Copyable` or `ImplicitlyCopyable` with a payload type that isn't (the case lines with one are marked) | case 'k1' has non-'Copyable' payload type 'S' |
+| pat_var (extended) | `var bN` for a payload of a place that isn't ImplicitlyCopyable | value of type 'S' cannot be implicitly copied |
+
+In 1,000 stage 2 programs (seed 9911), 519 have struct fields of a
+union or enum type (891 fields), 264 declare a union `Copyable` or
+`ImplicitlyCopyable`, and 80 have functions with a parameter of one
+(112). 82 `match` such a place, 93 have `case` clauses on one, and 37 a
+`while case` on a variable; places are matched 495 times when run, in 30
+programs, and `while case` on a variable iterates 258 times, in 7 (few
+of the functions holding one are called).
+
+**Found: a pattern's names aren't invalidated when its place is
+assigned** ([#7840](https://github.com/modular/modular/issues/7840)). `match u: case .a(p):` then `u =
+U.b(String("hello, world"))` and `print(p.x, p.y)` in the arm compiles
+and prints the String's pointer and length as P's fields; with a payload
+that has a destructor, the arm prints "del" at the assignment and then
+reads the destroyed payload. The same for `case .a(ref p):`, for a `mut`
+parameter, and for `Optional` (`if case .Some(p) = o:` then `o = None`).
+A reference returned by a method is invalidated: `ref r = o.value()`,
+`o = None`, `print(r.x)` is "use of invalidated interior reference
+'o["value"]'". The names seem to get the whole subject's origin, not an
+interior one (as #6846 has for `for ref x in list`). The workaround is
+the freeze above: nothing assigns, moves or passes `mut` a place while
+names bound into it are in scope, but the `while case` reset after their
+last use.
+
+**Validation**, on nightly 1.3.0.dev2026112805. Generator runs found
+three generator bugs before any program was built: `thaw` of a variable
+a clause bound that a later clause froze (out of scope by then),
+`unify` taking a sum type for the struct with the same index (a union's
+call result read as `B0[S1]`, `.f0` on a `U0`), and too few `while case`
+loops on a variable that ran (now usually preceded by `v = A'`). The
+first round (seeds 9971-9974: 300 stage 2 programs, 300 mutants and 300
+near misses of all kinds, 300 sum_cap, pat_var, pat_arity, pat_enum,
+pat_ro, assign_read, mut_read and move_read mutants) found two: `^` on
+an enum copies it, as on an Int (a trivial register type, "transfer
+... has no effect"), so a use_moved mutant using an enum after `v^` was
+accepted (7 of 300 mutants; enums are now `trivial` wherever Ints are
+for moves, but an ImplicitlyCopyable union isn't); and `ref r0 = p0` of
+a read enum parameter, passed by value, is "doesn't have a memory
+origin in 'ref' binding" (1 near miss). The second (seeds 9981-9986:
+400 stage 2 programs, 400 mutants and 400 near misses of all kinds, 300
+move mutants, 200 sum_cap mutants, 300 path and reinit near misses)
+found one: the `v = A'` before a `while case` reading the loop's
+counter, declared after it (14 near misses, "use of unknown
+declaration"). With the final generator everything was OK (seeds
+9991-9996): 700 stage 2 programs, 400 mutants and 400 near misses of all
+kinds, 300 path and reinit near misses, and 300 pattern and move
+mutants, but for one run of a program at -O3 that failed to map its
+ledger under load (`LEDGER_MAP_FAILED`, as once in the first round)
+and passed when run again. The rest matched Mojo: unions' and enums'
+capabilities and declared conformances, place subjects and their names,
+`var` names of payloads, and `while case` on a variable.
+
 ## Beyond the paths
 
 Mojo features FM leaves out for now:
@@ -4032,9 +4150,10 @@ Mojo features FM leaves out for now:
   aliases of conditional types, conditional results bound to locals and
   refined (once #7830's fix lands), `mut` packs forwarded with other
   arguments, and packs of `mut` parameters' values used through a trait.
-- **More patterns:** list patterns (FM has no lists), variables,
-  fields and parameters of the program's own `__union` and `__enum`
-  types (and so `while case` on a variable the body changes), generic
-  unions, `|` of cases with bindings (`.k1(x) | .k2(_, x)`), Optional
-  variables and results, initializer-list patterns, and clauses in
-  `comptime if`.
+- **More patterns:** list patterns (FM has no lists), `ref` names
+  bound into a union place (writing through to the payload) and nested
+  case patterns on a sum-typed field or element, a place assigned while
+  names bound into it are in scope (once #7840 is fixed), enum
+  equality (`n == N0.e1`), generic unions, `|` of cases with bindings
+  (`.k1(x) | .k2(_, x)`), Optional variables and results,
+  initializer-list patterns, and clauses in `comptime if`.
