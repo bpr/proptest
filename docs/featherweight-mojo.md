@@ -4326,6 +4326,86 @@ bug, and no Mojo bug. All three of init_pat's forms occur (on the
 marked lines of 300 mutants, seed 777), and the moved ledger gave no
 LEDGER_MAP_FAILED.
 
+## Lists and list patterns
+
+`List[E]` and the list patterns of Mojo's reference (`[first, *middle,
+last]`). Probes on 1.3.0.dev2026112905:
+- **Values:** a literal `[1, 2]` is a List only where the context says
+  so (`var l: List[Int] = [...]`, an argument, a `return`); elsewhere
+  it's an `Array[Int, 2]` (a ternary of two in an argument: "'Array[Int,
+  Int(2)]' is not compatible with value of type 'Array[Int, Int(1)]'").
+  `List[E]([...])` is a List anywhere, `List[E]()` an empty one;
+  `List[Int](3, 4)` isn't a constructor. A List is Copyable, not
+  ImplicitlyCopyable (`var k = l`: "cannot be implicitly copied"):
+  `.copy()` or a move. `len`, `append`, `for x in l` and patterns work
+  at compile time too.
+- **Patterns:** `[]`, `[x]`, `[a, *_]`, `[*_, z]`, `[first, *mid,
+  last]` in a `match`, `if case` and `guard`; elements `_`, names, `ref`
+  and `var` names, literals, `|`, `== e`. Element names are references
+  into the list, read-only ("expression must be mutable"), `ref` ones
+  writing through; `var` copies (a Movable element: "cannot be
+  implicitly copied"); `*mid` is a read-only view (iterable, indexed,
+  `len`). Two stars: "multiple starred expressions in list pattern". A
+  `match` on a list is never exhaustive to Mojo, not even with `[*x]`,
+  or `[]` and `[x, *_]` ("'match' is not exhaustive; add a '_' case").
+- **Invalidation:** while names bound into a list are in scope, an
+  `append` to it, its reassignment or its move makes their next use
+  "use of invalidated interior reference 'l["element"]'" (unlike a
+  union's, #7840); a write `l[0] = 7` shows through them.
+- **Found** (draft issue `unfiled-mojo-issue-list-pattern-element-type.md`):
+  an element pattern that needs the element type doesn't get it. On
+  `List[S]`, `[S(f0=1, f1=x)]` is "cannot match value of type <<NULL
+  TYPE>> against pattern type 'S'", `[{f0 = 1, f1 = x}]` crashes the
+  compiler, `[.Some(x)]` on `List[Optional[Int]]` is "cannot resolve
+  inferred member without a contextual type", `[[a, *_], *_]` "value of
+  type <<NULL TYPE>> does not conform to 'Sized'". A list pattern in a
+  tuple pattern works.
+
+In FM, half the programs (all for the list kinds) declare one or two
+list types (LIST, `Program.lists`) over Int (half the time), Res or a
+concrete Copyable struct, unless DECL_FUZZ_NO_LISTS=1. They're types of
+functions' parameters and results and of locals (a quarter of the `var`
+statements, half for the list kinds), not of fields:
+- **Values:** `List[E]([e, ...])` or `List[E]()` (E_LIST), copies and
+  moves as for a Copyable struct, `len(x)` an Int (E_LEN, also in the
+  checksum), and the statement `x.append(e)` on a mutable list place
+  (E_APPEND, through take_place, so mut_read and alias reach it).
+- **Patterns:** a quarter of the `match` statements (half for the list
+  kinds) are on a list, a variable or a temporary, with list patterns
+  (PK_LIST) of zero to three flat element patterns and, two thirds of
+  the time, `*_` or `*bN` (a SPAN, read only through `len`), and always
+  a last `case _:`. A variable subject is frozen while the names are in
+  scope (see `freeze`). Element patterns that need the type are left
+  out (the bug above), unless DECL_FUZZ_NO_LIST_ELEM_WORKAROUND=1.
+
+| Kind | What | Mojo's error, or why it's valid |
+|---|---|---|
+| list_star | a list pattern with two stars, `[*_, x, *_]` | multiple starred expressions in list pattern |
+| list_inval | in a case of a `match` on a list variable, `l.append(e)`, then a use of a name the pattern bound into l (both marked) | use of invalidated interior reference |
+| near list_copy | the same with `var vN = l.copy()` and `vN.append(e)` | the names still refer to l, unchanged |
+
+A frozen list is never held or read through a holder: a pointer to it
+(`H(Pointer(to=l))`), or a read through one made before (`len(at(h))`),
+also makes the names' next use "use of invalidated interior reference"
+(a mutable origin; `ref r = l` is fine), so `ref_places`, `spell` and
+`hset_stmt` leave it out (`list_frozen`).
+
+In 1,000 stage 2 programs (seed 9911), 30 match lists against list
+patterns (106 times), and 75 append to lists (276 times).
+
+**Validation**, on 1.3.0.dev2026112905. A first round (seeds
+10201-10206: 300 stage 2 programs, 150 list_star and 100 list_inval
+mutants, 100 list_copy near misses, 300 mutants and 300 near misses of
+all kinds) found one generator bug: a list_inval mutant and a list_copy
+near miss whose case also held (or re-held) the frozen list through a
+holder, which Mojo reported first, at a name's use (the holder rule
+above). With it fixed, a second round (seeds 10203, 10204, 10211-10218:
+400 stage 2 programs, 400 mutants and 400 near misses of all kinds, 200
+list_star and 143 list_inval mutants, 218 list_copy near misses, 300
+move, mutability, pattern and holder mutants, 300 path near misses) was
+all OK. (list_inval and list_copy get fewer programs than asked for:
+most drawn programs have no case for them, and are discarded.)
+
 ## Beyond the paths
 
 Mojo features FM leaves out for now:
@@ -4354,7 +4434,11 @@ Mojo features FM leaves out for now:
   aliases of conditional types, conditional results bound to locals and
   refined (once #7830's fix lands), `mut` packs forwarded with other
   arguments, and packs of `mut` parameters' values used through a trait.
-- **More patterns:** list patterns (FM has no lists), `ref` names in a
+- **More of lists:** `ref` names in list patterns, element patterns
+  that need the element's type (once the bug above is fixed), indexing,
+  lists as fields, `Span` beyond `*name`, lists of lists, and `if case`
+  and `guard` on lists.
+- **More patterns:** `ref` names in a
   `while case` on a variable (its body assigns the place) and nested case
   patterns on places, a place assigned while names bound into it are in
   scope (once #7840 is fixed), generic unions, `|` of cases with bindings

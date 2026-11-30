@@ -445,6 +445,14 @@ comptime SUM = 11
 """The program's own `__union U<tid>` (cases `k<j>(A, ...)`) or `__enum
 N<tid>` (cases `e<j>`): tid indexes Program.sums. Only the type of a
 pattern's temporary subject, never in a pool."""
+comptime LIST = 12
+"""`List[E]`, E Int, Res or a concrete Copyable struct: tid is LIST_BASE
+plus its index in Program.lists."""
+comptime LIST_BASE = 2000
+comptime SPAN = 13
+"""The view a list pattern's `*name` binds (of the elements between its
+others): tid is the list type's. Not in any pool: only `len(name)`
+reads it."""
 
 # capabilities, weakest first
 comptime CAP_M = 0
@@ -522,6 +530,12 @@ alternative * 16 + B's, kids: the variable, e."""
 comptime E_SUM = 22
 """`U0.k1(e, ...)` (`U0.k0()`, an enum's `N0.e1`): a = the case, kids: the
 payloads, ty the SUM type (only as a pattern's subject)."""
+comptime E_LIST = 23
+"""`List[E]([e, ...])` or `List[E]()`: kids the elements."""
+comptime E_LEN = 24
+"""`len(x)` of a list or a list pattern's `*name` (kid x)."""
+comptime E_APPEND = 25
+"""`x.append(e)` (kids: the place x, e), a statement's."""
 comptime OP_ISA = 99
 """An E_TERN's op for a condition `v.isa[A]()` (kids: the E_ISA twice,
 then the branches)."""
@@ -626,6 +640,10 @@ comptime PK_AS = 12
 """`p as name` (kids: p): on a variable subject's top level a `ref`
 binding to the whole variable, which writes through when it's mutable
 (push False, b = -1), else a read local holding the value (push True)."""
+comptime PK_LIST = 13
+"""`[p0, ..., *name, ..., pk]`: kids the element patterns, a the
+position of the star (-1: none), b 1 for `*name` (the binding is
+fields[0]), 0 for `*_`, -11 for a list_star mutant's second star."""
 
 # clauses of an `if`, `guard` or `case`
 comptime CL_BOOL = 0
@@ -652,6 +670,8 @@ comptime R_PACK = 10
 comptime R_VNEW = 11
 comptime R_VGET = 12
 comptime R_SUM = 13
+comptime R_LIST = 14
+comptime R_LEN = 15
 
 # what an `if` does to one variable, for the path-dependent mutants and
 # near misses: its branches move it (it was live), or reinitialize it (it
@@ -811,7 +831,11 @@ comptime STAT_ENUM_EQ = 69
 """Comparisons of enum values (`==`, `!=`)."""
 comptime STAT_INIT_PAT = 70
 """Values matched against initializer-list patterns (`{f0 = p, ...}`)."""
-comptime N_STATS = 71
+comptime STAT_LIST = 71
+"""Lists matched against list patterns."""
+comptime STAT_APPEND = 72
+"""`append`s run."""
+comptime N_STATS = 73
 comptime STAT_NAMES: List[String] = [
     "own",
     "required",
@@ -884,6 +908,8 @@ comptime STAT_NAMES: List[String] = [
     "ref_payload",
     "enum_eq",
     "init_pat",
+    "list",
+    "append",
 ]
 
 # Stage 3: ill-typed mutants (DECL_FUZZ_MUTANTS=1). Each program gets one
@@ -1115,7 +1141,14 @@ comptime MU_INIT_PAT = 64
 (`{f0 = 1, f0 = _}`: "duplicate field 'f0' in initializer-list
 pattern"), or one for an Int (`{f0 = _}`: "'f0' is not a field of
 'Int'")."""
-comptime N_MU = 65
+comptime MU_LIST_STAR = 65
+"""A list pattern with two stars (`[*_, x, *_]`): "multiple starred
+expressions in list pattern"."""
+comptime MU_LIST_INVAL = 66
+"""In a case of a `match` on a list variable, an `append` to it, then a
+use of a name the pattern bound into it: "use of invalidated interior
+reference" (both lines marked)."""
+comptime N_MU = 67
 comptime MU_NAMES: List[String] = [
     "type",
     "use_moved",
@@ -1182,6 +1215,8 @@ comptime MU_NAMES: List[String] = [
     "sum_cap",
     "enum_cmp",
     "init_pat",
+    "list_star",
+    "list_inval",
 ]
 comptime MU_ODDS = 6
 """Each chance to apply the mutation is taken 1 time in MU_ODDS."""
@@ -1316,7 +1351,11 @@ comptime NR_REF_PAYLOAD = 36
 comptime NR_INIT_ORDER = 37
 """A struct or initializer-list pattern naming its fields out of their
 declaration order (`{f1 = x, f0 = 1}`), which matches by name."""
-comptime N_NR = 38
+comptime NR_LIST_COPY = 38
+"""In a case of a `match` on a list variable, an `append` to a copy of
+it, then a use of a name the pattern bound into it: the names still
+refer to the list."""
+comptime N_NR = 39
 comptime NR_NAMES: List[String] = [
     "disjoint",
     "read_alias",
@@ -1356,6 +1395,7 @@ comptime NR_NAMES: List[String] = [
     "while_move",
     "ref_payload",
     "init_order",
+    "list_copy",
 ]
 comptime MARK_NEAR = "@@N@@"
 """In generated text, marks the line of the near miss."""
@@ -2251,6 +2291,8 @@ struct Program(Movable):
     extensions."""
     var variants: List[List[Int]]
     """The alternatives of each `Variant` type (VARIANT)."""
+    var lists: List[Int]
+    """The element type of each `List` type (LIST)."""
     var sums: List[List[List[Int]]]
     """The cases of each of the program's own `__union` and `__enum` types
     (SUM), each a list of payload types (none for an enum's)."""
@@ -2418,6 +2460,7 @@ struct Program(Movable):
         self.sw_near_fn = -1
         self.kw_order = Dict[Int, List[Int]]()
         self.variants = []
+        self.lists = []
         self.sums = []
         self.sum_enum = []
         self.sum_cap = []
@@ -2455,6 +2498,43 @@ struct Program(Movable):
                 return i
         self.variants.append(alts^)
         return len(self.variants) - 1
+
+    def list_index(mut self, et: Int) -> Int:
+        """The index in lists of `List[et]`, added if there's none."""
+        for i in range(len(self.lists)):
+            if self.lists[i] == et:
+                return i
+        self.lists.append(et)
+        return len(self.lists) - 1
+
+    def list_elem(self, ty: Int) -> Int:
+        """A LIST's (or SPAN's) element type."""
+        return self.lists[self.tid[ty] - LIST_BASE]
+
+    def list_kind(self) -> Bool:
+        """Whether the kind drawn is about lists (they get more)."""
+        return (
+            self.mutant == MU_LIST_STAR
+            or self.mutant == MU_LIST_INVAL
+            or self.near == NR_LIST_COPY
+        )
+
+    def list_frozen(self, ctx: Ctx, v: Int) -> Bool:
+        """Whether v is a list a pattern's names refer into now (frozen,
+        see `freeze`): taking a pointer to it, or reading it through a
+        holder (a mutable origin), would make their next use "use of
+        invalidated interior reference"."""
+        return self.tkind[ctx.types[v]] == LIST and has(ctx.isa_ro, v)
+
+    def list_vars(self, ctx: Ctx) -> List[Int]:
+        """Live variables `len` can read: lists, and list patterns'
+        `*name` views."""
+        var out = List[Int]()
+        for v in range(len(ctx.names)):
+            var k = self.tkind[ctx.types[v]]
+            if (k == LIST or k == SPAN) and ctx.live[v] and not ctx.excl[v]:
+                out.append(v)
+        return out^
 
     def sum_name(self, i: Int) -> String:
         return String("N" if self.sum_enum[i] else "U", i)
@@ -2806,6 +2886,11 @@ struct Program(Movable):
             for a in self.variants[self.tid[ty] - VARIANT_BASE]:
                 alts.append(self.ty_str(a, names, self_print))
             return String("Variant[", ", ".join(alts), "]")
+        if kind == LIST:
+            var et = self.lists[self.tid[ty] - LIST_BASE]
+            return String("List[", self.ty_str(et, names, self_print), "]")
+        if kind == SPAN:
+            return "Span"  # (never written: its origin can't be)
         if kind == SUM:
             return self.sum_name(self.tid[ty])
         if kind == COND:
@@ -2874,7 +2959,14 @@ struct Program(Movable):
                 if self.refines(x, t):
                     return True
             return False
-        if kind == RES or kind == ERR or kind == VARIANT or kind == SUM:
+        if (
+            kind == RES
+            or kind == ERR
+            or kind == VARIANT
+            or kind == SUM
+            or kind == LIST
+            or kind == SPAN
+        ):
             return False
         if kind == ASSOC:
             return self.refines(self.traits[self.tid[ty]].assoc, t)
@@ -2977,6 +3069,8 @@ struct Program(Movable):
             return self.structs[self.tid[ty]].cap
         if kind == SUM:
             return self.sum_cap[self.tid[ty]]
+        if kind == SPAN:
+            return CAP_M
         return CAP_IC if kind == INT else CAP_C
 
     def has_arg(self, ty: Int, arg: Int) -> Bool:
@@ -3040,6 +3134,10 @@ struct Program(Movable):
             for a in self.variants[self.tid[ty] - VARIANT_BASE]:
                 cap = min(cap, self.cap_of(a, bounds))
             return cap
+        if kind == LIST:
+            return CAP_C
+        if kind == SPAN:
+            return CAP_M
         if kind == PARAM:
             # (a `where` may give more: `ImplicitlyCopyable` for a
             # `Copyable` bound)
@@ -3084,6 +3182,8 @@ struct Program(Movable):
             pool += self.concrete_types(s)
         for i in range(len(self.variants)):
             pool.append(self.intern(VARIANT, VARIANT_BASE + i, -1))
+        for i in range(len(self.lists)):
+            pool.append(self.intern(LIST, LIST_BASE + i, -1))
         # (the program's own unions and enums, unless
         # DECL_FUZZ_NO_SUM_PLACES=1 keeps them to temporaries)
         if getenv("DECL_FUZZ_NO_SUM_PLACES") == "":
@@ -4108,7 +4208,7 @@ struct Program(Movable):
             return assign[i] == ty
         if kind == INT or kind == RES:
             return self.tkind[ty] == kind
-        if kind == SUM or kind == VARIANT:
+        if kind == SUM or kind == VARIANT or kind == LIST or kind == SPAN:
             return ty == pat  # (a sum's tid isn't a struct's)
         if self.tkind[ty] != STRUCT or self.tid[ty] != self.tid[pat]:
             return False
@@ -4330,6 +4430,9 @@ struct Program(Movable):
                     for a in self.variants[self.tid[t] - VARIANT_BASE]:
                         todo.append(a)
                     break
+                elif kind == LIST:
+                    todo.append(self.lists[self.tid[t] - LIST_BASE])
+                    break
                 elif kind != ASSOC:
                     break
                 t = self.targ[t]
@@ -4402,6 +4505,10 @@ struct Program(Movable):
                 if not self.well_formed(a, bounds):
                     return False
             return True
+        if kind == LIST:
+            return self.well_formed(
+                self.lists[self.tid[ty] - LIST_BASE], bounds
+            )
         if kind != STRUCT or self.targ[ty] < 0:
             return True
         ref sd = self.structs[self.tid[ty]]
@@ -5258,6 +5365,29 @@ struct Program(Movable):
                         data.draw(integers(0, 1)),
                     ]
 
+        # `List` types over Int, Res or a concrete Copyable struct, one or
+        # two, in half the programs (all for the list kinds), unless
+        # DECL_FUZZ_NO_LISTS=1: the types of functions' parameters and
+        # results and of locals, not of fields
+        if getenv("DECL_FUZZ_NO_LISTS") == "" and (
+            self.list_kind() or data.draw(booleans())
+        ):
+            var elems = List[Int]()
+            for t in self.type_pool([], n_structs):
+                var k = self.tkind[t]
+                if (
+                    (k == INT or k == RES or k == STRUCT)
+                    and self.cap_of(t, []) >= CAP_C
+                    and not self.symbolic(t)
+                ):
+                    elems.append(t)
+            for _ in range(data.draw(integers(1, 2))):
+                if len(elems) > 0:
+                    # (Int half the time: literals, `|` and `== e` then)
+                    var et = self.int_ty if data.draw(booleans()) else elems[
+                        pick(data, len(elems))
+                    ]
+                    _ = self.list_index(et)
         # free and generic functions; parameter i < #bounds has type PARAM
         # i, or V[PARAM i] for a value parameter (bound -1), so that Mojo
         # infers each one from the arguments
@@ -7666,6 +7796,28 @@ struct Program(Movable):
             if ctx.kinds[v] != V_OWNED or not ctx.live[v]:
                 continue
             var ty = ctx.types[v]
+            if self.tkind[ty] == LIST:
+                var x = self.add(E_VAR, v, ty, [], [], ctx.names[v])
+                var e = self.add(
+                    E_LEN,
+                    0,
+                    self.int_ty,
+                    [x],
+                    [],
+                    String("len(", ctx.names[v], ")"),
+                )
+                if sum < 0:
+                    sum = e
+                else:
+                    var text = String(
+                        "(",
+                        self.exprs[sum].text,
+                        " + ",
+                        self.exprs[e].text,
+                        ")",
+                    )
+                    sum = self.add(E_BIN, 0, self.int_ty, [sum, e], [], text^)
+                continue
             var paths = self.int_paths(ty, 3)
             for i in range(min(len(paths), 8)):
                 var e = self.add(E_VAR, v, ty, [], [], ctx.names[v])
@@ -9334,6 +9486,8 @@ struct Program(Movable):
             var v = ctx.ref_var[b]
             if not t.endswith(".p[]") or not ctx.live[v]:
                 continue
+            if self.list_frozen(ctx, v):
+                continue
             # (nor of one in a variable a branch refined: its holder,
             # made outside, still has the conditional type)
             if not cond_ok and (
@@ -9417,7 +9571,10 @@ struct Program(Movable):
         passed by value and has no memory origin."""
         var out = List[Int]()
         for v in range(len(ctx.names)):
-            if not ctx.live[v] or self.tkind[ctx.types[v]] == ERR:
+            var vk = self.tkind[ctx.types[v]]
+            if not ctx.live[v] or vk == ERR or vk == SPAN:
+                continue
+            if self.list_frozen(ctx, v):
                 continue
             if (
                 ctx.from_tuple[v]
@@ -9502,8 +9659,12 @@ struct Program(Movable):
             ):
                 self.exprs[e].text = mut_text^
                 return self.mark(e)
+        var no_holder = self.list_frozen(ctx, v)
         for b in range(len(ctx.ref_names)):
             if ctx.ref_var[b] != v or (write and ctx.ref_ro[b]):
+                continue
+            # (a frozen list only through a `ref` binding: see list_frozen)
+            if no_holder and not ctx.ref_names[b].startswith("r"):
                 continue
             if ctx.ref_field[b] == f:
                 texts.append(ctx.ref_names[b])
@@ -9717,6 +9878,14 @@ struct Program(Movable):
         mut self, mut data: ConjectureData, mut ctx: Ctx
     ) raises -> Int:
         ctx.new_statement()
+        # now and then (more for the list kinds) an `append`
+        if len(self.lists) > 0 and data.draw(integers(0, 7)) < (
+            3 if self.list_kind() else 1
+        ):
+            var st = self.append_stmt(data, ctx)
+            if st >= 0:
+                return st
+            ctx.new_statement()
         # assignment targets: whole variables that are assignable (and
         # live, or moved in this block), and fields of live mutable ones
         var t_var = List[Int]()
@@ -9822,8 +9991,12 @@ struct Program(Movable):
         ):
             kinds += [S_MATCH, S_MATCH]
             if (
-                self.mutant >= MU_PAT_FIELD and self.mutant <= MU_PAT_VAR
-            ) or self.mutant == MU_PAT_ARITY:
+                (self.mutant >= MU_PAT_FIELD and self.mutant <= MU_PAT_VAR)
+                or self.mutant == MU_PAT_ARITY
+                or self.mutant == MU_INIT_PAT
+                or self.near == NR_INIT_ORDER
+                or self.list_kind()
+            ):
                 kinds += [S_MATCH, S_MATCH, S_MATCH, S_MATCH]
         if (
             self.cif_fn >= 0
@@ -9954,12 +10127,22 @@ struct Program(Movable):
             # place and loop on)
             var vts = List[Int]()
             var sts = List[Int]()
+            var lts = List[Int]()
             for t in ctx.pool:
                 if self.tkind[t] == VARIANT:
                     vts.append(t)
                 elif self.tkind[t] == SUM:
                     sts.append(t)
-            if len(receivers) > 0 and data.draw(booleans()):
+                elif self.tkind[t] == LIST:
+                    lts.append(t)
+            # (a list a quarter of the time, half for the list kinds, to
+            # match, append to, and take the length of)
+            var want_list = len(lts) > 0 and data.draw(integers(0, 3)) < (
+                2 if self.list_kind() else 1
+            )
+            if want_list:
+                ty = lts[pick(data, len(lts))]
+            elif len(receivers) > 0 and data.draw(booleans()):
                 ty = receivers[pick(data, len(receivers))]
             elif len(vts) > 0 and data.draw(integers(0, 3)) < (
                 2 if self.variant_kind() else 1
@@ -11309,6 +11492,10 @@ struct Program(Movable):
             rules += [R_VNEW, R_VNEW]
         if kind == SUM:
             rules += [R_SUM, R_SUM]
+        if kind == LIST:
+            rules += [R_LIST, R_LIST]
+        if kind == INT and size > 0 and len(self.list_vars(ctx)) > 0:
+            rules += [R_LEN, R_LEN]
         if len(vget) > 0:
             rules += [R_VGET, R_VGET]
         if len(makes) > 0:
@@ -12684,6 +12871,7 @@ struct Program(Movable):
             return True
         if node.kind == PK_AS:
             return self.irrefutable(node.kids[0])
+        # (a list pattern is refutable to Mojo even when it isn't, `[*x]`)
         if node.kind != PK_STRUCT and node.kind != PK_TUPLE:
             return False
         for k in node.kids:
@@ -13442,6 +13630,192 @@ struct Program(Movable):
         self.mutated = True
         return self.add_stmt(Stmt(S_USE, -1, e, -1, 0, [], [], ""))
 
+    def list_pattern(
+        mut self,
+        mut data: ConjectureData,
+        mut ctx: Ctx,
+        lty: Int,
+        mut binds: List[Int],
+    ) raises -> Int:
+        """`[p0, ..., pk]` with zero to three element patterns and, two
+        thirds of the time, a star somewhere: `*_` or `*bN` (a SPAN, the
+        elements between the others). The elements' patterns are
+        flat (`_`, names, `var` names, literals, `|`, `== e`): in a list
+        pattern, one that needs the element type (a struct, initializer
+        list, enum case or list pattern) doesn't get it ("cannot match
+        value of type <<NULL TYPE>>", a crash for an initializer list),
+        unless DECL_FUZZ_NO_LIST_ELEM_WORKAROUND=1. list_star: another
+        `*_`."""
+        var et = self.list_elem(lty)
+        var n = data.draw(integers(0, 3))
+        var star = -1
+        var sb = 0
+        # (for list_inval and list_copy, always `*bN`: a name into the
+        # list; for list_star, always `*_`)
+        var named = self.mutant == MU_LIST_INVAL or self.near == NR_LIST_COPY
+        if self.list_kind() or data.draw(integers(0, 2)) > 0:
+            star = data.draw(integers(0, n))
+            sb = Int(
+                named or (self.mutant != MU_LIST_STAR and data.draw(booleans()))
+            )
+        # (no init_pat mutant in an element: its type is lost there)
+        var mutant = self.mutant
+        if mutant == MU_INIT_PAT:
+            self.mutant = -1
+        var kids = List[Int]()
+        var rest = -1
+        try:
+            for i in range(n + 1):
+                if i == star and sb == 1:
+                    var name = String("b", ctx.counter)
+                    ctx.counter += 1
+                    rest = self.add_pat(
+                        PatNode(
+                            PK_BIND,
+                            self.intern(SPAN, self.tid[lty], -1),
+                            -1,
+                            -1,
+                            True,
+                            name^,
+                            [],
+                            [],
+                        )
+                    )
+                    binds.append(rest)
+                if i < n:
+                    kids.append(self.list_elem_pattern(data, ctx, et, binds))
+        except err:
+            self.mutant = mutant
+            raise err^
+        self.mutant = mutant
+        var b = sb
+        if (
+            star >= 0
+            and sb == 0
+            and not self.in_const_if(ctx)
+            and self.chance(data, MU_LIST_STAR)
+        ):
+            b = -11
+            self.mutated = True
+        var fields = List[Int]()
+        if rest >= 0:
+            fields.append(rest)
+        return self.add_pat(
+            PatNode(PK_LIST, lty, star, b, False, "", fields^, kids^)
+        )
+
+    def list_elem_pattern(
+        mut self,
+        mut data: ConjectureData,
+        mut ctx: Ctx,
+        et: Int,
+        mut binds: List[Int],
+    ) raises -> Int:
+        """An element's pattern in a list pattern (see list_pattern)."""
+        if (
+            getenv("DECL_FUZZ_NO_LIST_ELEM_WORKAROUND") != ""
+            and self.pattern_ok(et)
+            and data.draw(booleans())
+        ):
+            return self.struct_pattern(data, ctx, et, False, 1, binds)
+        return self.sub_pattern(
+            data,
+            ctx,
+            et,
+            -1,
+            False,
+            1,
+            True,
+            binds,
+            self.cap_of(et, ctx.bounds) == CAP_IC,
+            False,
+        )
+
+    def append_stmt(
+        mut self, mut data: ConjectureData, mut ctx: Ctx
+    ) raises -> Int:
+        """`x.append(e)` on a mutable list place (take_place: mut_read and
+        alias reach it), e not reading x; -1 if there's none."""
+        var lts = List[Int]()
+        for t in ctx.pool:
+            if self.tkind[t] == LIST and len(self.mut_places(ctx, t)) > 0:
+                lts.append(t)
+        if len(lts) == 0:
+            return -1
+        var t = lts[pick(data, len(lts))]
+        var x = self.take_place(data, ctx, t, True)
+        var e = self.gen_typed(data, ctx, self.list_elem(t), 2, P_OWNED)
+        var text = String(
+            self.exprs[x].text, ".append(", self.exprs[e].text, ")"
+        )
+        var ap = self.add(E_APPEND, 0, self.int_ty, [x, e], [], text^)
+        return self.add_stmt(Stmt(S_EXPR, -1, ap, -1, 1, [], [], ""))
+
+    def list_case_extra(
+        mut self,
+        mut data: ConjectureData,
+        mut ctx: Ctx,
+        subj: Int,
+        subj_mut: Bool,
+        n: Int,
+        binds: List[Int],
+    ) raises -> List[Int]:
+        """At the start of a case of a `match` on list variable subj, whose
+        pattern bound binds (locals n on), perhaps: list_inval, `subj.
+        append(e)` then a use of a name bound into it (both marked;
+        subj_mut: it was mutable before the pattern froze it); list_copy,
+        `var vN = subj.copy()`, `vN.append(e)`, then the use."""
+        var refs = List[Int]()
+        for i in range(len(binds)):
+            if self.pats[binds[i]].kind == PK_BIND:
+                refs.append(n + i)
+        var out = List[Int]()
+        if len(refs) == 0 or self.in_const_if(ctx):
+            return out^
+        var mutant = (
+            subj_mut
+            and self.wants(MU_LIST_INVAL)
+            and self.chance(data, MU_LIST_INVAL)
+        )
+        var near = not mutant and self.near_chance(data, NR_LIST_COPY)
+        if not mutant and not near:
+            return out^
+        if mutant:
+            self.mutated = True
+        ctx.new_statement()
+        var lty = ctx.types[subj]
+        var target = self.place_expr(ctx, subj, -1)
+        if near:
+            var name = String("v", ctx.counter)
+            ctx.counter += 1
+            var src = self.place_expr(ctx, subj, -1)
+            var ctext = String(self.exprs[src].text, ".copy()")
+            var c = self.add(E_COPY, 0, lty, [src], [], ctext^)
+            out.append(
+                self.add_stmt(Stmt(S_VAR, -1, c, -1, 0, [], [], name.copy()))
+            )
+            ctx.push(name, lty, V_OWNED)
+            target = self.place_expr(ctx, len(ctx.names) - 1, -1)
+            ctx.new_statement()
+        ctx.excl[subj] = True
+        var x = self.gen_typed(data, ctx, self.list_elem(lty), 1, P_OWNED)
+        var text = String(
+            self.exprs[target].text, ".append(", self.exprs[x].text, ")"
+        )
+        var ap = self.add(E_APPEND, 0, self.int_ty, [target, x], [], text^)
+        if near:
+            ap = self.mark_near(ap)
+        var st = self.add_stmt(Stmt(S_EXPR, -1, ap, -1, 1, [], [], ""))
+        out.append(st)
+        ctx.new_statement()
+        var w = refs[pick(data, len(refs))]
+        var use = self.place_expr(ctx, w, -1)
+        var ust = self.add_stmt(Stmt(S_USE, -1, use, -1, 0, [], [], ""))
+        out.append(ust)
+        if mutant:
+            self.marked_stmts += [st, ust]
+        return out^
+
     def match_statement(
         mut self, mut data: ConjectureData, mut ctx: Ctx
     ) raises -> Int:
@@ -13470,6 +13844,21 @@ struct Program(Movable):
             si = self.tid[self.sum_place_ty(ctx, sp)]
         if si >= 0:
             form = 4
+        # (a list, a variable or a temporary, a quarter of the time, half
+        # for the list kinds)
+        var lty = -1
+        var lts = List[Int]()
+        for t in ctx.pool:
+            if self.tkind[t] == LIST:
+                lts.append(t)
+        if (
+            form != 4
+            and len(lts) > 0
+            and data.draw(integers(0, 3)) < (2 if self.list_kind() else 1)
+        ):
+            form = 5
+            lty = lts[pick(data, len(lts))]
+        var subj_mut = False
         var cands = List[Int]()  # (its cases no case has covered yet)
         if si >= 0:
             for c in range(len(self.sums[si])):
@@ -13495,6 +13884,24 @@ struct Program(Movable):
         elif form == 1:
             ty = structs[pick(data, len(structs))]
             e = self.rvalue_subject(data, ctx, ty)
+        elif form == 5:
+            ty = lty
+            var lvs = List[Int]()
+            for v in range(len(ctx.names)):
+                if ctx.types[v] == lty and ctx.live[v] and not ctx.excl[v]:
+                    lvs.append(v)
+            if len(lvs) > 0 and (
+                self.list_kind() or data.draw(integers(0, 2)) > 0
+            ):
+                subj = lvs[pick(data, len(lvs))]
+                ctx.touched[subj] = True
+                name = ctx.names[subj].copy()
+                alias = subj
+                subj_mut = ctx.kinds[subj] != V_READ and not has(
+                    ctx.isa_ro, subj
+                )
+            else:
+                e = self.rvalue_subject(data, ctx, lty)
         elif form == 4:
             ty = self.intern(SUM, si, -1)
             if sp >= 0:
@@ -13522,7 +13929,9 @@ struct Program(Movable):
         var used = List[Int]()  # (the literals of an Int's cases)
         for i in range(n_cases + 1):
             var last = i == n_cases
-            if covered or (last and data.draw(booleans())):
+            # (a `match` on a list always ends with `case _`: Mojo never
+            # takes its cases for exhaustive)
+            if covered or (last and form != 5 and data.draw(booleans())):
                 break
             ctx.new_statement()
             ctx.depth += 1
@@ -13558,6 +13967,10 @@ struct Program(Movable):
                     self.fresh_literals(data, k, used)
                 if sp >= 0 and len(binds) > 0:
                     self.freeze(ctx, sp // 64)
+            elif form == 5:
+                p = self.list_pattern(data, ctx, lty, binds)
+                if subj >= 0 and len(binds) > 0:
+                    self.freeze(ctx, subj)
             elif form == 3:
                 # (`.None` once, and only it after `.Some(<irrefutable>)`:
                 # no unreachable cases; nor a literal twice, #7828)
@@ -13608,6 +14021,10 @@ struct Program(Movable):
             var cfold = Int(self.const_clauses(cs))  # (a constant guard)
             ctx.const_if += cfold
             var body = self.ref_writes(data, ctx, n)
+            if form == 5 and subj >= 0 and not last:
+                body += self.list_case_extra(
+                    data, ctx, subj, subj_mut, n, binds
+                )
             body += self.gen_block(data, ctx, 2)
             ctx.const_if -= cfold
             ctx.drop_refs(ctx.depth, n)
@@ -14072,6 +14489,27 @@ struct Program(Movable):
                 var text = String(self.exprs[place].text, ".copy()")
                 return self.add(E_COPY, 0, ty, [place], [], text^)
             return place
+
+        if rule == R_LIST:  # `List[E]([e, ...])`, `List[E]()`
+            var et = self.list_elem(ty)
+            var kids = List[Int]()
+            var parts = List[String]()
+            for _ in range(data.draw(integers(0, 3))):
+                var x = self.gen_typed(data, ctx, et, max(size - 1, 0), P_OWNED)
+                kids.append(x)
+                parts.append(self.exprs[x].text)
+            var text = String(self.cty(ty, ctx), "()")
+            if len(kids) > 0:
+                text = String(self.cty(ty, ctx), "([", ", ".join(parts), "])")
+            return self.add(E_LIST, 0, ty, kids^, [], text^)
+
+        if rule == R_LEN:  # `len(x)`, x a list or a `*name` view
+            var vs = self.list_vars(ctx)
+            var v = vs[pick(data, len(vs))]
+            ctx.touched[v] = True
+            var x = self.spell(data, ctx, v, -1)
+            var text = String("len(", self.exprs[x].text, ")")
+            return self.add(E_LEN, 0, self.int_ty, [x], [], text^)
 
         if rule == R_SUM:  # `U0.k1(e, ...)`, `N0.e1`: a case's value
             var i = self.tid[ty]
@@ -15433,6 +15871,32 @@ struct Program(Movable):
             for v in moved:
                 frame[v] = -1
             return self.new_value(-6, a, vals^)
+        if kind == E_LIST:
+            var vals = List[Int]()
+            var moved = List[Int]()
+            for k in kids:
+                vals.append(self.eval_arg(k, frame, targs, moved))
+            for v in moved:
+                frame[v] = -1
+            return self.new_value(-7, 0, vals^)
+        if kind == E_LEN:
+            var x = self.eval(kids[0], frame, targs)
+            if self.vtag[x] != -7 and self.vtag[x] != -8:
+                raise Error("evaluator: len of a non-list")
+            return self.new_int(len(self.vkids[x]))
+        if kind == E_APPEND:
+            var moved = List[Int]()
+            var x = self.eval_arg(kids[1], frame, targs, moved)
+            for v in moved:
+                frame[v] = -1
+            var l = self.read_place(kids[0], frame)
+            if self.vtag[l] != -7:
+                raise Error("evaluator: append to a non-list")
+            var elems = self.vkids[l].copy()
+            elems.append(x)
+            self.stats[STAT_APPEND] += 1
+            self.write_place(kids[0], self.new_value(-7, 0, elems^), frame)
+            return self.new_int(0)
         if kind == E_VNEW:
             var moved = List[Int]()
             var x = self.eval_arg(kids[0], frame, targs, moved)
@@ -15821,6 +16285,35 @@ struct Program(Movable):
             return self.vint[val] == 1 and self.match_pat(
                 node.kids[0], self.vkids[val][0], frame, targs
             )
+        if node.kind == PK_LIST:
+            if self.vtag[val] != -7:
+                raise Error("evaluator: a list pattern on a non-list")
+            self.stats[STAT_LIST] += 1
+            var elems = self.vkids[val].copy()
+            var n = len(node.kids)
+            if node.a < 0:
+                if len(elems) != n:
+                    return False
+                for i in range(n):
+                    if not self.match_pat(node.kids[i], elems[i], frame, targs):
+                        return False
+                return True
+            if len(elems) < n:
+                return False
+            for i in range(node.a):
+                if not self.match_pat(node.kids[i], elems[i], frame, targs):
+                    return False
+            var tail = len(elems) - (n - node.a)
+            if node.b == 1:
+                var mid = List[Int]()
+                for i in range(node.a, tail):
+                    mid.append(elems[i])
+                frame.append(self.new_value(-8, 0, mid^))
+            for i in range(node.a, n):
+                var j = tail + (i - node.a)
+                if not self.match_pat(node.kids[i], elems[j], frame, targs):
+                    return False
+            return True
         if node.kind == PK_AS:
             if not self.match_pat(node.kids[0], val, frame, targs):
                 return False
@@ -16354,6 +16847,22 @@ struct Program(Movable):
             return String(".", node.name, "(", self.pat_text(node.kids[0]), ")")
         if node.kind == PK_AS:
             return String(self.pat_text(node.kids[0]), " as ", node.name)
+        if node.kind == PK_LIST:
+            var ps = List[String]()
+            for k in node.kids:
+                ps.append(self.pat_text(k))
+            if node.a >= 0:
+                var star = String("*_")
+                if node.b == 1:
+                    star = String("*", self.pats[node.fields[0]].name)
+                ps.insert(node.a, star^)
+                if node.b == -11:  # (a list_star mutant: another star)
+                    if node.a > 0:
+                        ps.insert(0, "*_")
+                    else:
+                        ps.append("*_")
+                    return String(MARK, "[", ", ".join(ps), "]")
+            return String("[", ", ".join(ps), "]")
         if node.kind == PK_CASE:
             var t = self.tid[node.ty]
             var alts = List[String]()
@@ -16468,6 +16977,8 @@ struct Program(Movable):
                 "\n",
             )
         if s.kind == S_EXPR:
+            if s.a == 1:  # (an `append`, which returns nothing)
+                return String(indent, self.exprs[s.e].text, "\n")
             return String(indent, "_ = ", self.exprs[s.e].text, "\n")
         if s.kind == S_VSET:
             return String(indent, s.name, "(", self.exprs[s.e].text, ")\n")
