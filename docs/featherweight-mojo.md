@@ -3900,7 +3900,11 @@ payloads, `case k1(S1, Int)`, made with `U0.k1(e, 3)`) and `__enum`
 - **`as`** binds what a pattern matched: `case S1(f0=1, f1=_) as w` on
   a variable is a reference to it, which writes through when the
   variable is mutable (`w.f0 = 5` changes it; on a read parameter
-  "expression must be mutable"); on a temporary it holds the value.
+  "expression must be mutable"); on a temporary it's a reference to the
+  temporary, mutable (`w.f0 = 5` and `w.m()` for a `mut` method
+  compile), and the pattern's other names refer into it too (after
+  `w.f1 = 3`, `f1=x` reads 3). It can't be moved ("expression does not
+  designate a value with an origin"), and the other names are read-only.
   It goes on a case's top level and inside tuple elements and payloads
   (`.k2(S(f0=x, f1=_) as w, y)`, `(3 as z, _)`), not in a struct
   field ("expected ')' in call argument list").
@@ -3933,7 +3937,8 @@ concrete types. They are only the types of patterns' temporary subjects
   `== e` under it becomes `_` or a literal: `1 | 2 as b` would be
   ambiguous). On a variable it's a `ref` binding to the whole variable
   that writes through, so the write spellings and pat_ro reach it; else
-  a local.
+  a local FM keeps read-only (in `isa_ro`, so that no mut_read mutant
+  takes it: Mojo lets it be written, and FM's other names are copies).
 - **`while case`:** half of the `while` loops (all for the while_move
   kinds) are `while case p = (A if iN < k else B)` on the loop's counter,
   A an Optional's or a case's value that p matches, B one it never does
@@ -3944,7 +3949,13 @@ concrete types. They are only the types of patterns' temporary subjects
   with one to three `case == A:` of distinct concrete types and perhaps
   `case _:`, drawn like `comptime match n:` (outer variables read-only,
   the cases like a constant `if`'s branches); the evaluator picks the
-  case of T's argument.
+  case of T's argument. A nested one on T never contradicts an
+  enclosing case (inside `case == A`, only `case == A`; inside a
+  `case _` after `case == B`, no `case == B`): in such a case, which is
+  never selected, T loses what the function's `where conforms_to(T, Tr)`
+  says ("'Tr1' value has no attribute 'K0'",
+  [modular/modular#7842](https://github.com/modular/modular/issues/7842)), unless
+  DECL_FUZZ_NO_NESTED_TMATCH_WORKAROUND=1.
 
 | Kind | What | Mojo's error, or why it's valid |
 |---|---|---|
@@ -4060,9 +4071,11 @@ the sum kinds), parameters, results and fields:
   `while case p = v:`, p a pattern of one case (half of them `while
   case` loops on the counter otherwise). The body ends with `v = (A if
   iN < k else B)` (A of p's case, B of another, so the loop stops), and
-  so does every way back to the test or out of the loop: before each
-  `continue` and `break` (`loop_exit_end`). That is after the last use
-  of p's names, whose place v is frozen in the body. Three quarters of
+  so does every other way back to the test: before each `continue`
+  (`loop_exit_end`; not before a `break`, after which a variable moved
+  for break_moved or loop_exit stays moved). A and B don't read v. That
+  is after the last use of p's names, whose place v is frozen in the
+  body. Three quarters of
   the loops follow `v = A'` (another value of p's case), so that they
   run.
 
@@ -4122,6 +4135,137 @@ and passed when run again. The rest matched Mojo: unions' and enums'
 capabilities and declared conformances, place subjects and their names,
 `var` names of payloads, and `while case` on a variable.
 
+## More patterns: `ref` names into union places, nested case patterns, enum equality
+
+Probes on 2026112805:
+- **`ref` names** in a case pattern on a union place (`case .k1(ref s,
+  ref i):` on a variable or a field) write through to the payload when
+  the place is mutable (`s.a = 50`, `s = S(7)`, `bumpi(i)`: matching the
+  place again sees them); on a read place a write is "expression must be
+  mutable in assignment". A name shares the place's origin: `bump(s, u)`
+  with s `mut` is "aliasing values passed mutably to 's' argument and
+  passed immutably to 'u' argument" (and two names of one pattern alias
+  each other likewise). Nothing moves out of one: `var x = r^` and `var x
+  = p.r^` (a field) are "expression does not designate a value with an
+  origin".
+- **Nested case patterns:** a field's or an element's pattern can be a
+  case pattern (`case T(f0=.k1(S(a=x), y), f1=z):`, `case (.k1(_, w),
+  3):`), on temporaries as on anything else.
+- **Enums** have `==` and `!=` (`if n == N0.e1:`) but no ordering: `n <
+  m` is "'N0' does not implement the '__lt__' method", even on two
+  constants. Unlike an Int comparison of constants, `N0.e1 == N0.e0`
+  isn't folded: a move in its `if`'s branch counts after the `if`.
+
+In FM:
+- **`ref` names:** in a `match` or `if` case pattern on a union place,
+  half of the payloads (all for the near miss) are `ref bN`. Not on a
+  place frozen already (an outer pattern's names, FM's snapshots, would
+  see the writes), and only where FM and Mojo agree on the variable's
+  mutability (not one FM makes read-only for a while, in a `try` or a
+  `comptime if`). A name into a mutable place is a `mut` variable to FM,
+  else a read one (which assign_read and mut_read then write). Its
+  `Ctx.alias_of` is the variable: passing one `mut` makes the variable
+  and its other names unusable in the statement (mut_places,
+  take_place and the other places that take a variable `mut`), and none
+  is moved (the path kinds and partial moves leave them out). An arm
+  with a `mut` name begins assigning it. The evaluator gives the name a
+  slot of its own and an entry in `aliases` (slot, place, payload): a
+  write to the slot (write_place) writes the payload into the place
+  too; the entries go at the end of the arm (or the `if`'s branch, or a
+  raise out of it), and a call's frame has its own.
+- **Nested case patterns:** a field's, element's or payload's pattern of
+  a temporary of a sum type is a case pattern twice as often as the
+  other kinds (not in a place, whose nested patterns bind nothing).
+- **Enum comparisons:** a quarter of the conditions of `if`s and
+  Boolean clauses (half for the sum kinds), when the pool has an enum,
+  compare two of its values with `==` or `!=`; `const_cmp` keeps them
+  from counting as constant.
+
+| Kind | What | Mojo's error, or why it's valid |
+|---|---|---|
+| enum_cmp | `<` on two enum values | 'N0' does not implement the '__lt__' method |
+| near ref_payload | `bN = e` through a `ref` name into a union place's payload | the place is mutable, the name the only one used in the statement |
+
+In 1,000 stage 2 programs (seed 9911), 27 have `ref` names into union
+places, 201 nested case patterns (272), and 193 enum comparisons (371;
+620 run, in 97 programs). Writes through the names seldom run (2, in 2
+programs: few functions with them are called); 300 ref_payload near
+misses (seed 9911) run 107, in 23.
+
+**Validation**, on nightly 1.3.0.dev2026112805. The first round (seeds
+10001-10007: 400 stage 2 programs, 400 mutants and 400 near misses of
+all kinds, 300 ref_payload near misses, 200 enum_cmp mutants, 300
+pattern and move mutants, 300 pattern and path near misses) found four
+generator bugs and a Mojo bug:
+- `u0(b4.f0, b3, 0)`, two names into one union place passed to a
+  union-origin function: "aliasing values passed mutably" (union_wrap
+  now leaves out a partner aliased with the place, `aliased`);
+- a `while case` on a variable whose body moved it before a `break`
+  (loop_exit), the reset there reading it: no reset before a `break`,
+  and the reset's values don't read the variable;
+- the holder workaround for #7838 missed a place whose variable a
+  `comptime if` had refined to an arm (hset_stmt now skips refined
+  variables);
+- one mutant had no mark (no pattern statements in it; found in round
+  2, below);
+- **Found** (a [comment on #7833](https://github.com/modular/modular/issues/7833#issuecomment-7264718047)): a conditional
+  type doesn't have a trait's methods when an arm conforms to it only
+  through an `__extension` (`p.m1()` on `(V2[n] if 2 > n else S1)` with
+  `__extension S1(Tr0)` is "value has no attribute 'm1'"). The
+  workaround: a conditional type conforms to what both arms conform to
+  without extensions (`cond_conforms`), unless
+  DECL_FUZZ_NO_EXT_CONFORMS_WORKAROUND=1.
+
+With the fixed generator, a second round (seeds 10011-10018: 400
+stage 2 programs, 400 mutants and 400 near misses of all kinds, 300
+ref_payload near misses, 150 enum_cmp mutants, 300 pattern and move
+mutants, 300 path near misses, 200 cond_refine and hold_set near
+misses) found four more generator bugs and two Mojo bugs:
+- **Unmarked mutants** (the one above): with an oracle that only looks
+  for a mark, 33 of 9,000 type mutants had none. A type mutant in a
+  value then dropped without undoing the mutation: `raise_if` and
+  `exit_if` drop a comparison of constants (an enum value or a union's
+  case without payloads is a constant), and `as_pattern` turns an `==
+  e` under `as` into a literal. Both now undo it (none in 12,000 type
+  mutants and 8,000 of all kinds).
+- **`as` names of temporaries** are mutable references to the
+  temporary (see "More patterns" above): 4 mut_read mutants calling a
+  `mut` method through a holder of one were accepted. FM keeps them
+  read-only, out of mut_read's reach.
+- **`guard`** put its bindings back in scope without their union
+  places (`Ctx.alias_of`), so a name and its place could be passed
+  together; found reading the code, not yet seen in a program.
+- **Found** (a [comment on #7814](https://github.com/modular/modular/issues/7814#issuecomment-7266121468)):
+  a third form of #7814's stack overflow, `B0.E0 = B1[B1[Self.T]]` with
+  `B1.f1: B0[Self.T.E0.E0]` and `B1.E0 = B0[B0[Self.T]]` (each struct
+  nests the other twice): a segfault in one of 300 move mutants. The
+  workaround now checks every struct's nesting in a binding, not only
+  its own.
+- **Found** ([#7842](https://github.com/modular/modular/issues/7842)):
+  the nested `comptime match` case above, in 2 programs in 600 stage 2
+  programs and near misses (a new seed).
+
+Then, with the fixes (seeds 10016, 10021-10025, 10031-10033,
+10041-10043): 300 pattern and move mutants, 200 mut_read, move_read and
+pat_var mutants, 1,100 mutants of all kinds and 200 type mutants,
+1,400 stage 2 programs, 700 near misses of all kinds and 300 path
+near misses were OK, but for 3 sig mutants rejected away from their
+marks and one binary whose ledger `mmap` failed (exit 3,
+LEDGER_MAP_FAILED: the address was taken, not a miscompile). The sig
+mutants found one more:
+- **Found** ([#7843](https://github.com/modular/modular/issues/7843)):
+  Mojo takes `make3(x: Int) -> S0` for a requirement `-> Self` when
+  Self has an `@implicit` constructor from S0 (a call through the trait
+  converts the result), and then reports only the body's `return S1(...)`
+  ("cannot implicitly convert 'S1' value to 'S0'"), not the
+  conformance; when that constructor `raises`, the compiler segfaults.
+  A sig mutant's new type now never converts to the old one (for a
+  parameter, the old one to it).
+
+With that fix, 300 mutants of all kinds (seed 10032 again), 300 sig
+mutants, 300 stage 2 programs and 300 near misses were OK (seeds
+10051-10053), but for another LEDGER_MAP_FAILED.
+
 ## Beyond the paths
 
 Mojo features FM leaves out for now:
@@ -4150,10 +4294,9 @@ Mojo features FM leaves out for now:
   aliases of conditional types, conditional results bound to locals and
   refined (once #7830's fix lands), `mut` packs forwarded with other
   arguments, and packs of `mut` parameters' values used through a trait.
-- **More patterns:** list patterns (FM has no lists), `ref` names
-  bound into a union place (writing through to the payload) and nested
-  case patterns on a sum-typed field or element, a place assigned while
-  names bound into it are in scope (once #7840 is fixed), enum
-  equality (`n == N0.e1`), generic unions, `|` of cases with bindings
+- **More patterns:** list patterns (FM has no lists), `ref` names in a
+  `while case` on a variable (its body assigns the place) and nested case
+  patterns on places, a place assigned while names bound into it are in
+  scope (once #7840 is fixed), generic unions, `|` of cases with bindings
   (`.k1(x) | .k2(_, x)`), Optional variables and results,
   initializer-list patterns, and clauses in `comptime if`.
