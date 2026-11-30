@@ -80,9 +80,9 @@ def _draw_between[
         )
     else:
         comptime assert dtype.is_integral(), _NUMERIC_ONLY
-        comptime assert Int128(lo) >= Int128(Scalar[dtype].MIN) and Int128(
+        comptime assert Int128(lo) >= Int128(Scalar[dtype].min) and Int128(
             hi
-        ) <= Int128(Scalar[dtype].MAX), "Bounded[lo, hi]: outside the type"
+        ) <= Int128(Scalar[dtype].max), "Bounded[lo, hi]: outside the type"
         return data.draw(
             integers_of[dtype](Scalar[dtype](lo), Scalar[dtype](hi))
         )

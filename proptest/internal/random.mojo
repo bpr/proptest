@@ -84,7 +84,7 @@ struct Random(Copyable):
 
     def below128(mut self, n: UInt128) -> UInt128:
         """A uniform integer in [0, n) for a 128-bit bound."""
-        if n <= UInt128(UInt64.MAX):
+        if n <= UInt128(UInt64.max):
             return UInt128(self.below(UInt64(n)))
         var threshold = (0 - n) % n
         while True:

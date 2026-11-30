@@ -21,7 +21,7 @@
 # and keep their value in a heap cell of their own (so that a build with
 # `--sanitize address` reports any use of a destroyed one):
 # in variables, struct fields, a `List`, an `Optional`, a `Dict`, a
-# `Variant`, an `__enum`, and two heap cells that are written, taken and
+# `Variant`, a `__union`, and two heap cells that are written, taken and
 # destroyed in place, plus a `Set[Int]`. Statements reach them through `ref`
 # bindings, functions returning `ref`, and `match` and `if case` bindings
 # (`match` also takes Ints, tuples and Optionals). Generic code runs
@@ -98,9 +98,9 @@ comptime CONSTANTS: List[String] = [
     "(-128)",
     "65536",
     "(1 << 32)",
-    "Int.MAX",
-    "Int.MIN",
-    "(Int.MAX - 1)",
+    "Int.max",
+    "Int.min",
+    "(Int.max - 1)",
     "(-7)",
     "1000003",
 ]
@@ -947,7 +947,7 @@ struct ProgramGenerator(Movable):
                 indent, "for ", index, " in range(", bound, "):\n", touch, body
             )
         if choice == 6 and depth < 3:
-            var guard = String("g", self.guards)
+            var gname = String("g", self.guards)
             self.guards += 1
             self.loop_depth += 1
             var cond = self.condition(data, 0)
@@ -957,22 +957,22 @@ struct ProgramGenerator(Movable):
             return String(
                 indent,
                 "var ",
-                guard,
+                gname,
                 " = 0\n",
                 indent,
                 "while ",
-                guard,
+                gname,
                 " < 10 and ",
                 cond,
                 ":\n",
                 inner,
-                guard,
+                gname,
                 " += 1\n",
                 body,
                 indent,
                 self.variable(data),
                 " ^= ",
-                guard,
+                gname,
                 "\n",
             )
         if choice == 7 and self.loop_depth > 0:
@@ -1073,7 +1073,7 @@ struct ProgramGenerator(Movable):
         if choice == 13 and depth < 3:
             # walk the list from a cursor, at most ten steps (lists can
             # be cycles); the body sees the cursor as non-empty
-            var guard = String("g", self.guards)
+            var gname = String("g", self.guards)
             var walker = String("w", self.guards)
             self.guards += 1
             var start = self.cursor_expr(data, 0)
@@ -1124,7 +1124,7 @@ struct ProgramGenerator(Movable):
             return String(
                 indent,
                 "var ",
-                guard,
+                gname,
                 " = 0\n",
                 indent,
                 "var ",
@@ -1136,12 +1136,12 @@ struct ProgramGenerator(Movable):
                 "while ",
                 walker,
                 " and ",
-                guard,
+                gname,
                 " < 10",
                 cond,
                 ":\n",
                 inner,
-                guard,
+                gname,
                 " += 1\n",
                 body,
                 trail,
@@ -1155,7 +1155,7 @@ struct ProgramGenerator(Movable):
                 indent,
                 self.variable(data),
                 " ^= ",
-                guard,
+                gname,
                 "\n",
             )
         if choice == 15:
@@ -1228,7 +1228,7 @@ struct ProgramGenerator(Movable):
                 ")\n",
             )
         if choice >= 37:
-            # more weight on Dict, __enum and match statements
+            # more weight on Dict, __union and match statements
             var c = [32, 32, 35, 36][choice - 37]
             return self.collection_statement(data, c, indent, depth)
         if choice >= 32:
@@ -1840,7 +1840,7 @@ struct ProgramGenerator(Movable):
         indent: String,
         depth: Int,
     ) raises -> String:
-        """A `Dict` and a `Set`, a `Variant`, and `match` on an `__enum`,
+        """A `Dict` and a `Set`, a `Variant`, and `match` on a `__union`,
         Optionals, Ints and tuples."""
         var inner = indent + "    "
         var t = Self.pick(data, self.tracked.copy())
@@ -2146,14 +2146,14 @@ struct ProgramGenerator(Movable):
                 ")\n",
             )
         if choice == 35:
-            # the __enum Tok
+            # the __union Tok
             var kind = data.draw(integers(0, 4))
             var e = self.plain_expr(data, 0)
             if kind == 0:
                 var value = Self.pick(
                     data,
                     [
-                        "materialize[Tok.empty]()",
+                        "Tok.empty()",
                         String(".num(", e, ")"),
                         String(".two(", e, ", ", self.plain_expr(data, 0), ")"),
                         String(".tr(", fresh, ")"),
@@ -2240,7 +2240,9 @@ struct ProgramGenerator(Movable):
                         "\n",
                     )
                 )
-                cases.append(String(indent, "case .empty:\n", inner, "pass\n"))
+                cases.append(
+                    String(indent, "case .empty():\n", inner, "pass\n")
+                )
                 var out = String(indent, "match en:\n")
                 # a random subset in a random order, then a catch-all
                 var m = data.draw(integers(1, len(cases)))
@@ -3183,6 +3185,24 @@ def _vmix(s0: V0, s1: V1, s2: V2, s3: V3, s4: V4, s5: V5) -> Int:
     return h * 31 + _vhash(s5)
 
 
+@always_inline
+def _min(a: Int, b: Int) -> Int:
+    return min(a, b)
+
+
+@always_inline
+def _max(a: Int, b: Int) -> Int:
+    return max(a, b)
+
+
+def _insert(mut lst: List[Tracked], i: Int, var t: Tracked):
+    lst.insert((i & 1023) % (len(lst) + 1), t^)
+
+
+def _pop_at(mut lst: List[Tracked], i: Int) -> Tracked:
+    return lst.pop((i & 1023) % len(lst))
+
+
 FILE_SPECIFIC_HELPERS
 comptime NodePtr = Pointer[Node, MutUntrackedOrigin]
 
@@ -3316,8 +3336,8 @@ def _pmix(pr: Pair, cells: Cells) -> Int:
     return (h * 31 + cells.at(0)[].val) * 31 + cells.at(1)[].val
 
 
-__enum Tok(Copyable):
-    case empty
+__union Tok(Copyable):
+    case empty()
     case num(Int)
     case two(Int, Int)
     case tr(Tracked)
@@ -3329,7 +3349,7 @@ comptime TV = Variant[Int, Tracked]
 
 def _tmix(t: Tok) -> Int:
     match t:
-        case .empty:
+        case .empty():
             return -3
         case .num(x):
             return x
@@ -3670,27 +3690,9 @@ def _hcopy[F: Copyable](f: F) -> F:
 """
 
 
-comptime RUN_TIME_HELPERS = """@always_inline
-def _min(a: Int, b: Int) -> Int:
-    return min(a, b)
-
-
-@always_inline
-def _max(a: Int, b: Int) -> Int:
-    return max(a, b)
-
-
-def _check_balance(f: Int, live: Int):
+comptime RUN_TIME_HELPERS = """def _check_balance(f: Int, live: Int):
     if live != 0:
         print("UNBALANCED", f, live)
-
-
-def _insert(mut lst: List[Tracked], i: Int, var t: Tracked):
-    lst.insert((i & 1023) % (len(lst) + 1), t^)
-
-
-def _pop_at(mut lst: List[Tracked], i: Int) -> Tracked:
-    return lst.pop((i & 1023) % len(lst))
 
 
 @always_inline
@@ -3732,38 +3734,8 @@ def _vdeint[
 
 
 """
-# Compile time can't evaluate min/max of a small and a large Int
-# (unfiled-mojo-issue-comptime-index-min-max.md), so comptime.mojo
-# defines them without pop.min/pop.max.
-comptime COMPILE_TIME_HELPERS = """def _min(a: Int, b: Int) -> Int:
-    return a if a < b else b
-
-
-def _max(a: Int, b: Int) -> Int:
-    return b if a < b else a
-
-
-def _check_balance(f: Int, live: Int):
+comptime COMPILE_TIME_HELPERS = """def _check_balance(f: Int, live: Int):
     pass  # the live count is part of run_fN's result
-
-
-# At compile time, List.insert and List.pop(i) on Tracked values fail
-# ("write clobbers a pointer region"; unsafe_memmove copies bytes, see
-# unfiled-mojo-issue-comptime-memmove.md), so these move by swaps.
-def _insert(mut lst: List[Tracked], i: Int, var t: Tracked):
-    var k = (i & 1023) % (len(lst) + 1)
-    lst.append(t^)
-    var j = len(lst) - 1
-    while j > k:
-        lst.swap_elements(j, j - 1)
-        j -= 1
-
-
-def _pop_at(mut lst: List[Tracked], i: Int) -> Tracked:
-    var k = (i & 1023) % len(lst)
-    for j in range(k, len(lst) - 1):
-        lst.swap_elements(j, j + 1)
-    return lst.pop()
 
 
 # Lane loops for the operations that are LLVM intrinsics, which compile

@@ -137,7 +137,7 @@ struct ChoiceValue(Copyable, Equatable, Hashable, Writable):
         elif self.kind == BYTES or self.kind == STRING:
             (self.seq).__hash__(hasher)
         else:
-            (UInt64(UInt128(self.i) & UInt128(UInt64.MAX))).__hash__(hasher)
+            (UInt64(UInt128(self.i) & UInt128(UInt64.max))).__hash__(hasher)
             (UInt64(UInt128(self.i) >> 64)).__hash__(hasher)
 
     def write_to(self, mut writer: Some[Writer]):
@@ -483,7 +483,7 @@ def float_index(f: Float64) -> UInt128:
 
 def float_from_index(index: UInt128, c: Constraints) -> Float64:
     var sign = -1.0 if (index >> 64) != 0 else 1.0
-    var result = sign * lex_to_float(UInt64(index & UInt128(UInt64.MAX)))
+    var result = sign * lex_to_float(UInt64(index & UInt128(UInt64.max)))
     return clamp_float(
         result, c.fmin, c.fmax, c.allow_nan, c.smallest_nonzero_magnitude
     )

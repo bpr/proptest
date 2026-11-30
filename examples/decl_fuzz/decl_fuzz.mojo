@@ -245,9 +245,7 @@
 # the decoy for a `mut` argument, a moved variable, or declares uJ `->
 # ref[p0] T`; ref_mut calls fK_mut on a read parameter; the near miss
 # passes disjoint fields of one variable, a read-only decoy for a read,
-# or the place twice. Mojo takes a mutable union-origin reference passed
-# read as passed mutably (modular/modular#7781), so then nothing else in
-# the statement uses x or d.
+# or the place twice.
 #
 # Holders: 2/3 of the programs declare `struct H[mut: Bool, //, T:
 # AnyType, o: Origin[mut=mut]]` with a field `var p: Pointer[Self.T,
@@ -2120,7 +2118,7 @@ struct Ctx(Copyable):
                 i += 1
 
     def truncate(mut self, n: Int):
-        self.drop_refs(Int.MAX, n)
+        self.drop_refs(Int.max, n)
         while len(self.names) > n:
             _ = self.names.pop()
             _ = self.types.pop()
@@ -5794,16 +5792,7 @@ struct Program(Movable):
                 params.append(
                     self.draw_cond(data, vs, vi, f, vwhere, asserts, n_structs)
                 )
-                # (not owned: Mojo never destroys an owned value of a
-                # conditional type that a body reads as an arm, refined:
-                # modular/modular#7830)
-                var conv = draw_conv(data, mut_often)
-                if (
-                    conv == CONV_VAR
-                    and getenv("DECL_FUZZ_NO_COND_VAR_WORKAROUND") == ""
-                ):
-                    conv = CONV_READ
-                convs.append(conv)
+                convs.append(draw_conv(data, mut_often))
             # a third of the functions (2/3 for the kwarg kinds) give the
             # last of their other parameters defaults (not `mut` ones, nor
             # ones of types with parameters), a third of those keyword-only
@@ -6611,8 +6600,10 @@ struct Program(Movable):
             and self.chance(data, MU_TYPE)
         ):
             # (not one that converts to ty)
-            # (nor, for an Optional, its payload, or Optional[Int] for an
-            # Int: Mojo converts them implicitly, in arguments)
+            # (nor, for an Optional, its payload, or an Optional of ty: Mojo
+            # converts a payload implicitly, in arguments, and in a
+            # ternary or comparison it converts the other operand, so
+            # `100 == (Optional[Int](p0) if c else p0)` compiles)
             var others = List[Int]()
             for t in ctx.pool:
                 if (
@@ -6621,6 +6612,7 @@ struct Program(Movable):
                     and not (
                         self.tkind[ty] == OPT and self.opt_payload(ty) == t
                     )
+                    and not (self.tkind[t] == OPT and self.opt_payload(t) == ty)
                 ):
                     others.append(t)
             if len(others) == 0:
@@ -6957,17 +6949,24 @@ struct Program(Movable):
     def raising_int_tie(self, ws: List[Int], j: Int) -> Bool:
         """Whether Mojo finds a value for parameter j ambiguous between
         the read and `var` candidates in ws, though `var` should win: the
-        `var` one raises and returns Int, and the read one doesn't raise
-        or returns a struct (`f(p0: A) raises -> B` with `f(var p0: A)
-        raises -> Int`: `f(A(1))` is "ambiguous call"; returning B and Int
-        the other way round, it isn't: modular/modular#7836). Off with
+        `var` one raises and returns Int (or an enum: register-passable
+        results), and the read one doesn't raise or returns a struct
+        (`f(p0: A) raises -> B` with `f(var p0: A) raises -> Int`:
+        `f(A(1))` is "ambiguous call"; returning B and Int the other way
+        round, it isn't: modular/modular#7836). Off with
         DECL_FUZZ_NO_RAISING_TIE_WORKAROUND."""
         if getenv("DECL_FUZZ_NO_RAISING_TIE_WORKAROUND") != "":
             return False
         for v in ws:
             if v < 0 or self.fns[v].convs[j] != CONV_VAR:
                 continue
-            if self.fns[v].raise_ty == -1 or self.fns[v].ret != self.int_ty:
+            var rt = self.fns[v].ret
+            var rp = rt == self.int_ty or (
+                rt >= 0
+                and self.tkind[rt] == SUM
+                and self.sum_enum[self.tid[rt]]
+            )
+            if self.fns[v].raise_ty == -1 or not rp:
                 continue
             for r in ws:
                 if r < 0 or self.fns[r].convs[j] != CONV_READ:
@@ -9895,18 +9894,14 @@ struct Program(Movable):
         v: Int,
         f: Int,
         write: Bool,
-        fresh: Bool,
     ) raises -> Int:
         """The place e (v or v.f<f>), perhaps written `uJ(e, d, c)` or
         `uJ(d, e, c)`: d a decoy place of the same type, c a literal that
         makes uJ return e, so that the generator and the evaluator still
         see e while Mojo sees a reference to e or d. For write (a `mut`
-        argument) d is mutable too. d is then touched, and excluded from
-        the rest of the statement when the result is mutable (as a `mut`
-        argument's place is): a mutable union-origin reference passed
-        read is taken as passed mutably, so it conflicts with any other
-        use of e or d in the call (modular/modular#7781; fresh says v
-        wasn't used before in the statement). The ref_union mutants: a
+        argument) d is mutable too. d is then touched, and for write
+        excluded from the rest of the statement, with v. The ref_union
+        mutants: a
         read-only d for write, or a moved d. The near miss: d another
         field of v, read-only for a read, or e itself."""
         if (
@@ -9922,7 +9917,6 @@ struct Program(Movable):
         var vmut = self.is_mutable(ctx, v)
         if write and not vmut:
             return e
-        var workaround = getenv("DECL_FUZZ_NO_UNION_READ_WORKAROUND") == ""
         var good = List[Int]()
         var ro = List[Int]()
         var same = List[Int]()
@@ -9985,11 +9979,6 @@ struct Program(Movable):
             d = cands[pick(data, len(cands))]
             near = True
             if d < 0:
-                if not write and vmut and workaround:
-                    if not fresh:
-                        return e
-                    ctx.excl[v] = True
-                    self.exclude_aliases(ctx, v)
                 dtext = self.exprs[e].text
         else:
             var cands = same.copy()
@@ -10004,15 +9993,10 @@ struct Program(Movable):
         if d >= 0:
             var w = d // 64
             var g = d % 64 - 1
-            # (as Mojo sees them: only read parameters are surely
-            # immutable)
-            var both = not ctx.fixed[v] and not ctx.fixed[w]
-            if not write and both and workaround and not fresh and bad < 0:
-                return e
             dtext = self.exprs[self.place_expr(ctx, w, g)].text
             if bad < 0:
                 ctx.touched[w] = True
-                if write or (both and workaround):
+                if write:
                     ctx.excl[w] = True
                     self.exclude_aliases(ctx, w)
                     ctx.excl[v] = True
@@ -11120,7 +11104,7 @@ struct Program(Movable):
         ctx.taken.append(p)
         var e = self.spell(data, ctx, v, p % 64 - 1, True)
         if not recv:
-            e = self.union_wrap(data, ctx, e, v, p % 64 - 1, True, True)
+            e = self.union_wrap(data, ctx, e, v, p % 64 - 1, True)
         return e
 
     def callable_here(
@@ -12478,17 +12462,6 @@ struct Program(Movable):
         ctx.isa_ro.resize(n_isa_ro, 0)
         for b in range(min(len(ro), len(ctx.ref_ro))):
             ctx.ref_ro[b] = ro[b]
-        if (
-            self.is_place(t)
-            and self.is_place(e)
-            and self.exprs[t].text != self.exprs[e].text
-            and self.tkind[ty] != INT
-            and MARK not in self.exprs[e].text
-            and getenv("DECL_FUZZ_NO_TERN_PLACE_WORKAROUND") == ""
-        ):
-            # (modular/modular#7781, as in R_TERN)
-            var text = String(self.exprs[e].text, ".copy()")
-            e = self.add(E_COPY, 0, ty, [e], [], text^)
         var text = String(
             "(",
             self.exprs[t].text,
@@ -13151,16 +13124,15 @@ struct Program(Movable):
 
     def dead_else(self, cs: Int) -> Bool:
         """Whether Mojo takes the `else` of an `if` or `guard` with clause
-        set cs for dead code: when its patterns are irrefutable (it
-        ignores the Boolean clauses: "unreachable code after match that
-        always completes", modular/modular#7829). Such an `else` is drawn like a constant
-        `if`'s dead branch, without raising calls (modular/modular#7813)
-        or mutants."""
+        set cs for dead code: when every clause is an irrefutable pattern
+        ("unreachable code after match that always completes"). Such an
+        `else` is drawn like a constant `if`'s dead branch, without
+        raising calls (modular/modular#7813) or mutants."""
         if self.const_clauses(cs):
             return True
         for c in self.csets[cs]:
             ref cl = self.clauses[c]
-            if cl.kind == CL_CASE and not self.irrefutable(cl.l):
+            if cl.kind == CL_BOOL or not self.irrefutable(cl.l):
                 return False
         return True
 
@@ -14796,11 +14768,10 @@ struct Program(Movable):
                 return self.add(
                     E_MOVE, v, ty, [], [], String(ctx.names[v], "^")
                 )
-            var fresh = not ctx.touched[v]
             ctx.touched[v] = True
             var place = self.spell(data, ctx, v, c.atom_fields[i])
             place = self.union_wrap(
-                data, ctx, place, v, c.atom_fields[i], False, fresh
+                data, ctx, place, v, c.atom_fields[i], False
             )
             if mode == A_COPY:
                 var text = String(self.exprs[place].text, ".copy()")
@@ -15016,19 +14987,6 @@ struct Program(Movable):
             self.facts = facts^
             ctx.const_tern -= const_c
             ctx.no_move -= 1
-            if (
-                self.is_place(t)
-                and self.is_place(e)
-                and self.exprs[t].text != self.exprs[e].text
-                and kind != INT
-                and MARK not in self.exprs[e].text
-                and getenv("DECL_FUZZ_NO_TERN_PLACE_WORKAROUND") == ""
-            ):
-                # a ternary of two places, passed read next to a value
-                # overlapping one of them, is rejected as aliasing a `mut`
-                # argument (modular/modular#7781): copy one
-                var text = String(self.exprs[e].text, ".copy()")
-                e = self.add(E_COPY, 0, ty, [e], [], text^)
             var ops = materialize[CMP_OPS]()
             var text = String(
                 "(",
@@ -16005,11 +15963,8 @@ struct Program(Movable):
             return []
         # `-> T.E0`: a T whose E0 is the type wanted (the first one; T is
         # inferred from the arguments); a conditional result type: a value
-        # selecting the arm wanted, or giving the same conditional type
-        # (not one the caller refines to the arm wanted, unless
-        # DECL_FUZZ_NO_COND_VAR_WORKAROUND=1: a field read of that
-        # temporary is never destroyed, as in modular/modular#7830)
-        var refine_ok = getenv("DECL_FUZZ_NO_COND_VAR_WORKAROUND") != ""
+        # selecting the arm wanted, giving the same conditional type, or
+        # one the caller refines to the arm wanted
         for j in range(len(self.pend_p)):
             var p = self.pend_p[j]
             var pat = self.pend_t[j]
@@ -16020,7 +15975,7 @@ struct Program(Movable):
                 continue
             for c in self.targ_choices(ctx, f, p):
                 var got = self.subst_one(pat, p, c)
-                if got == want or (refine_ok and self.refine(got) == want):
+                if got == want or self.refine(got) == want:
                     assign[p] = c
                     break
             if assign[p] < 0:

@@ -142,7 +142,7 @@ strategies.
 
 | proptest | Hypothesis | values |
 | --- | --- | --- |
-| `integers(min, max)` | `integers()` | `Int` (bounds default to `Int.MIN`/`Int.MAX`) |
+| `integers(min, max)` | `integers()` | `Int` (bounds default to `Int.min`/`Int.max`) |
 | `integers_of[DType.uint8](min, max)` | `integers()` | `Scalar[dtype]`, any integer dtype |
 | `floats(min, max, allow_nan=, allow_infinity=, allow_subnormal=, exclude_min=, exclude_max=)` | `floats()` | `Float64` |
 | `floats32(...)` | `floats(width=32)` | `Float32` |
@@ -724,7 +724,8 @@ port next.
   (`extras/`).
 - The shrinker does not port `widen_to_span_with_recorded_value`. The Pareto optimization of
   targeted examples is limited to 10 × `max_examples` calls.
-- The `DataTree` is uncompressed.
+- The `DataTree` is uncompressed, and stops growing at 500,000 nodes; the
+  result cache also holds at most 500,000 choices in all.
 - When a replayed choice no longer fits (the test now draws under different
   constraints), an out-of-range integer is clamped into range rather than
   replaced by the simplest value. After the shrinker deletes part of a

@@ -337,9 +337,9 @@ def test_minimal_fractional_float() raises:
 
 def test_minimal_infinite_float() raises:
     def inf_(x: Float64) -> Bool:
-        return x == x and abs(x) > Float64.MAX_FINITE
+        return x == x and abs(x) > Float64.max_finite
 
-    assert_equal(find(floats(), inf_), Float64.MAX_FINITE * 10)
+    assert_equal(find(floats(), inf_), Float64.max_finite * 10)
 
 
 def differs_from_lower(s: String) -> Bool:

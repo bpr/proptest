@@ -136,7 +136,8 @@ and RapidCheck (see `docs/ideas.md`).
 - Closure capture lists go after `raises`: `def f(x: Int) raises {mut self} -> Bool:`
 - No negative list indexing.
 - No `len(String)`.
-- `Float64.MAX` is infinity; use `MAX_FINITE`.
+- `Float64.max` is infinity; use `max_finite`. (`MAX`, `MIN`, `MAX_FINITE` and
+  `MIN_FINITE` are the deprecated names.)
 
 ## The book
 

@@ -74,7 +74,7 @@ struct Index(Arbitrary, Copyable, TrivialRegisterPassable, Writable):
 
     @staticmethod
     def arbitrary(mut data: ConjectureData) raises -> Self:
-        return Self(UInt64(data.draw_integer(Int128(0), Int128(UInt64.MAX))))
+        return Self(UInt64(data.draw_integer(Int128(0), Int128(UInt64.max))))
 
     def get(self, size: Int) raises -> Int:
         """The position this index picks in a collection of `size`

@@ -879,8 +879,8 @@ compile. It happens on 1117 and 1123, for a concrete struct, an
 overlapping argument. Filed as
 [#7781](https://github.com/modular/modular/issues/7781). In stage 2,
 only branches of an `ImplicitlyCopyable` type other than `Int` can both
-be places. The generator now copies the else branch when both are
-(`DECL_FUZZ_NO_TERN_PLACE_WORKAROUND=1` turns that off).
+be places. The generator copied the else branch when both were, until
+the fix reached 1.3.0.dev2026113005.
 
 ## Stage 4: near misses
 
@@ -2513,14 +2513,15 @@ none after a `guard`'s first clause
 repeated literal) in a `try` is "'hlcf.unreachable' op attribute
 'fallthroughError' failed to satisfy constraint" (and generated
 programs with one segfaulted at the `try`, as in #7813). Mojo also
-takes the `else` of an `if` or `guard` whose patterns always match for
-dead, ignoring Boolean clauses (it warns "unreachable code after match
+took the `else` of an `if` or `guard` whose patterns always match for
+dead, ignoring Boolean clauses (it warned "unreachable code after match
 that always completes" for `guard a > 0; case P(x=x, y=_) = ... else:`,
-whose `else` does run when `a <= 0`: filed as [#7829](https://github.com/modular/modular/issues/7829)), so a
-raising call there makes the enclosing `try`'s handler for it
-unreachable (#7812). The workaround: no unreachable cases, and such an
-`else` is drawn as a constant `if`'s dead branch, without raise points
-or mutants (`dead_else`). Constant subjects and comparisons (`match
+whose `else` does run when `a <= 0`: filed as [#7829](https://github.com/modular/modular/issues/7829),
+fixed in 1.3.0.dev2026113005), so a raising call there made the
+enclosing `try`'s handler for it unreachable (#7812). The workaround: no
+unreachable cases, and an `else` Mojo takes for dead (every clause an
+irrefutable pattern) is drawn as a constant `if`'s dead branch, without
+raise points or mutants (`dead_else`). Constant subjects and comparisons (`match
 100:`, `if c; S2.K2 == (-3); ...`, a case's `if 1 < 2`) fold the same way
 (`const_clauses`): their branches are drawn as dead ones, and a `guard`
 with one isn't drawn (a false one would leave the rest of its block
@@ -2718,9 +2719,9 @@ reads `p.x` under `comptime if n > 0:` (or after `comptime assert n >
 or reads it in the other branch only, does, as does one that moves it
 out there (`var t = p^`). A local of the type (`var q = p^`) leaks the
 same way; a read parameter doesn't (its caller destroys the value).
-`-O0` and `-O3` alike, 2026112605 too. The workaround: parameters of a
-conditional type are never `var` (DECL_FUZZ_NO_COND_VAR_WORKAROUND=1
-lets them be), and no local has one (locals' types come from the pool).
+`-O0` and `-O3` alike, 2026112605 too. The workaround, until the fix
+reached 1.3.0.dev2026113005: parameters of a conditional type were never
+`var` (no local has one: locals' types come from the pool).
 The first reduction, with a predicate that only looked for
 "UNBALANCED", deleted the check's condition; the second kept the prelude
 and the count of `_born()`/`_died()` calls fixed.
@@ -3170,8 +3171,8 @@ take `mut self` instead of `ref self`. Probes on 2026112705 and
   "aliasing values passed mutably"; 2026112805 accepts it (a plain `ref`
   parameter can't be written through), and the changelog doesn't say.
   Two `mut` parameters, or `mut` and read, still alias.
-- Mojo's bug: a mutable union-origin reference passed read counts as
-  passed mutably, so `rs(u(x, y, 1), x)` (rs reading both) is "aliasing
+- Mojo's bug (fixed in 1.3.0.dev2026113005): a mutable union-origin
+  reference passed read counts as passed mutably, so `rs(u(x, y, 1), x)` (rs reading both) is "aliasing
   values passed mutably to 'a' argument and passed immutably to 'b'",
   while `rs(one(x), x)` with a single origin compiles; so is `print(u(x,
   y, 1).f0, x.f0)` and `rs(u(x, y, 1), u(x, y, 5))`. A `ref` binding of
@@ -3195,12 +3196,12 @@ literal that makes uJ return x. The generator and the evaluator still
 see x; Mojo sees a reference to x or d, checking d's initialization,
 mutability and exclusivity too. So d is live and not used before in the
 statement, mutable for a `mut` argument, and touched (later arguments
-don't move it or pass it `mut`); for a `mut` argument, or when the
-result is mutable, it's excluded from the rest of the statement, and so
-is x. The latter is the workaround for the bug above (only when x
-wasn't used before in the statement; `DECL_FUZZ_NO_UNION_READ_WORKAROUND`
-turns it off: 7 of 400 stage 2 programs then fail to build, as
-`self.m5(u0(self, v2, (-1)), v2)` does). Only read parameters and `self`
+don't move it or pass it `mut`); for a `mut` argument it's excluded from
+the rest of the statement, and so is x. Until 1.3.0.dev2026113005 fixed
+the bug above, that held whenever the result was mutable too (and x
+wasn't used before in the statement), as its workaround: without it 7
+of 400 stage 2 programs failed to build, as `self.m5(u0(self, v2,
+(-1)), v2)` did. Only read parameters and `self`
 count as read-only (`Ctx.fixed`): other variables the generator makes
 read-only for a while (in a `try` body, a `comptime if`) are mutable to
 Mojo. A third of the fields (2/3 for ref_mut) get a `mut self` accessor
@@ -3457,15 +3458,15 @@ instantiated (as found with overloading). It isn't drawn there now.
 
 **Found: a refined field read of a conditional temporary isn't
 destroyed**, as in [#7830](https://github.com/modular/modular/issues/7830)
-(closed on 11-28 as completed, but 2026112805 still has it). With `def
+(closed on 11-28 as completed; 2026112805 still had it, 2026113005
+fixes both forms). With `def
 mk[n: Int](a: Int) -> (R if n > 2 else W)`, R printing in its
 destructor, `comptime if m > 2: return mk[m](1).x` (or `where m > 2`, or
 `var t = mk[m](7).x`) never destroys the R; `takeR(mk[m](1))`,
 `mk[m](1).get()` (refined or not) and a concrete caller's `mk[3](4).x`
-do. The workaround: a generic caller only takes a conditional result
-as the conditional type, never refined to an arm
-(DECL_FUZZ_NO_COND_VAR_WORKAROUND=1, #7830's switch, lifts it). To
-recheck when the fix reaches a nightly.
+do. The workaround, until 1.3.0.dev2026113005: a generic caller only
+took a conditional result as the conditional type, never refined to an
+arm.
 
 **Found: an implicit copy into a conditional result type refined to
 an `ImplicitlyCopyable` arm needs the whole type to be
@@ -3482,8 +3483,7 @@ Moves of non-copyable arms work. On 2026112705 and 2026112805
 ([#7835](https://github.com/modular/modular/issues/7835)). The workaround: a returned value
 of an ImplicitlyCopyable arm, where the conditional result type isn't,
 gets `.copy()` (DECL_FUZZ_NO_COND_COPY_WORKAROUND=1 lifts it: 11 of 300
-stage 2 programs then fail to build); FM never
-passes `var` parameters of conditional types (#7830's workaround).
+stage 2 programs then fail to build).
 
 In 1,000 stage 2 programs (seed 9671), 100 declare a function with a
 conditional result type (129 in all) and 256 a `mut` pack function (276);
@@ -3713,7 +3713,9 @@ Probes on 2026112805:
   [#7836](https://github.com/modular/modular/issues/7836)). Workaround:
   `conv_tie` leaves such a tie undecided (`raising_int_tie`;
   DECL_FUZZ_NO_RAISING_TIE_WORKAROUND: 13 of 250 overload near misses
-  fail, seed 9836).
+  fail, seed 9836). Once the program's own enums came in, a `var`
+  overload returning one tied the same way (1 of 600 near misses on
+  1.3.0.dev2026113005), so `raising_int_tie` takes enum results too.
 - **FOUND (not new to this section, met in its rounds):** in a branch
   Mojo knows is dead (of a `comptime if` on a constant or on a
   proposition the `where` states, or of a constant ternary; the `then`
@@ -3848,8 +3850,8 @@ Probes on 2026112805:
   result, or a union method (`def pk(ref self, ref other: Self, c: Int)
   -> ref[self, other] Self`), passed or printed next to one of its places
   is "aliasing values" (`print(r.f0, x.f0)`, `rq(x.pk(y, 1), x)`): the
-  bug of #7781's comment, which FM works around only for `uJ` (so it
-  leaves these out).
+  bug of #7781's comment (fixed in 1.3.0.dev2026113005; FM leaves these
+  out).
 
 In FM, the programs with H (2/3, all for the hold_set kinds) declare
 `hold`, `pass_h` and `HW` too. A holder statement is, half the time
@@ -4445,7 +4447,10 @@ fields:
 - **Implicit conversions:** an argument for an Optional parameter of a
   call that isn't overloaded (a plain T could pick another overload)
   is, a quarter of the time, an owned T or `None`. A type mutant never
-  puts a T where an `Optional[T]` goes.
+  puts a T where an `Optional[T]` goes, nor an `Optional[T]` where a T
+  goes: in a ternary or a comparison Mojo converts the other operand, so
+  `100 == (Optional[Int](p0) if c else p0)` compiles (1 of 600 mutants
+  on 1.3.0.dev2026113005).
 - **Patterns:** a `match` takes a live Optional variable as its subject
   (try_stmt starts one now and then: `or_else` often moves them before
   a `match` would), or another Optional value (a call's), with
@@ -4504,7 +4509,7 @@ Mojo features FM leaves out for now:
 - **More conditional types and packs:** conditions on Bool parameters
   (`p: V[1] if b else W`, refined by `comptime if b:`), fields and
   aliases of conditional types, conditional results bound to locals and
-  refined (once #7830's fix lands), `mut` packs forwarded with other
+  refined (#7830 is fixed in 1.3.0.dev2026113005), `mut` packs forwarded with other
   arguments, and packs of `mut` parameters' values used through a trait.
 - **More of lists:** `ref` names in list patterns, element patterns
   that need the element's type (once the bug above is fixed), indexing,

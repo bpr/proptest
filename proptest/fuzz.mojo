@@ -462,9 +462,9 @@ def _boundary(mut rnd: Random, c: Constraints, v: ChoiceValue) -> ChoiceValue:
         var k = rnd.below(8)
         var y: Int128
         if k == 0:
-            y = c.min_value if c.has_min else Int128(Int64.MIN)
+            y = c.min_value if c.has_min else Int128(Int64.min)
         elif k == 1:
-            y = c.max_value if c.has_max else Int128(Int64.MAX)
+            y = c.max_value if c.has_max else Int128(Int64.max)
         elif k == 2:
             y = x + 1
         elif k == 3:
@@ -503,7 +503,7 @@ def _boundary(mut rnd: Random, c: Constraints, v: ChoiceValue) -> ChoiceValue:
         elif k == 6:
             f = float_nan()
         elif k == 7:
-            f = Float64.MAX_FINITE
+            f = Float64.max_finite
         elif k == 8:
             f = smallest_subnormal()
         elif k == 9:
@@ -1240,7 +1240,7 @@ struct FuzzTarget[P: Movable & Deinitable](Movable, _Fuzzable):
         """
         var before = self._report(self._ptr)
         var stop_at = perf_counter_ns() + Int(seconds * 1e9)
-        self._step(self._ptr, stop_at, max_inputs.or_else(Int.MAX), guided)
+        self._step(self._ptr, stop_at, max_inputs.or_else(Int.max), guided)
         self._raise(self._ptr, self._name)
         var r = self._report(self._ptr)
         r.inputs -= before.inputs
@@ -1323,7 +1323,7 @@ def fuzz_all[
     if n == 0:
         return List[FuzzReport]()
     var stop_at = perf_counter_ns() + Int(seconds * 1e9)
-    var budget = max_inputs.or_else(Int.MAX)
+    var budget = max_inputs.or_else(Int.max)
     var rnd = Random(UInt64(perf_counter_ns()))
     var before = List[FuzzReport]()
     var stopped = List[Bool]()

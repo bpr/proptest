@@ -59,6 +59,9 @@ from proptest.internal.pareto import (
 from proptest.internal.data import ConjectureResult, Result
 from proptest.internal.choice import ChoiceNode
 from proptest.internal.random import Random
+from proptest.internal.datatree import DataTree
+from proptest.internal.provider import Constants, Provider
+from proptest.internal.engine import ConjectureRunner, CACHE_CHOICES
 
 
 def settings() -> Settings:
@@ -383,6 +386,91 @@ def test_ordering_shrinker_sorts() raises:
 
     # items sorted by keys[item]: keys[1]=10 < keys[2]=20 < keys[0]=30
     assert_equal(shrink_ordering([2, 0, 1], [30, 10, 20], anything), [1, 2, 0])
+
+
+# --- the data tree and the result cache ----------------------------------------
+
+
+def _nodes(values: List[Int], hi: Int = 9) -> List[ChoiceNode]:
+    var out = List[ChoiceNode]()
+    for v in values:
+        out.append(
+            ChoiceNode(
+                ChoiceValue(integer=Int128(v)),
+                Constraints.integer(Int128(0), Int128(hi)),
+                False,
+            )
+        )
+    return out^
+
+
+def _ints(values: List[Int]) -> List[ChoiceValue]:
+    var out = List[ChoiceValue]()
+    for v in values:
+        out.append(ChoiceValue(integer=Int128(v)))
+    return out^
+
+
+def test_data_tree_records_branches() raises:
+    var tree = DataTree()
+    var seqs: List[List[Int]] = [[1, 1], [1, 2], [2, 5]]
+    for seq in seqs:
+        assert_equal(tree.record(_nodes(seq), True), "")
+    assert_equal(len(tree.nodes), 6)
+    assert_equal(tree.nodes[0].n_children(), 2)
+    assert_equal(
+        tree.nodes[tree.nodes[0].child(ChoiceValue(integer=1))].n_children(), 2
+    )
+    for seq in seqs:
+        var used = tree.simulate(_ints(seq))
+        assert_true(Bool(used))
+        assert_true(used.value() == _ints(seq))
+    assert_false(Bool(tree.simulate(_ints([1, 3]))))
+    assert_false(Bool(tree.simulate(_ints([3, 1]))))
+    # a choice drawn past a recorded end is flaky
+    assert_true(tree.record(_nodes([1, 1, 0]), True).byte_length() > 0)
+
+
+def test_data_tree_exhausts_once_every_child_is_seen() raises:
+    var tree = DataTree()
+    _ = tree.record(_nodes([0], hi=2), True)
+    _ = tree.record(_nodes([2], hi=2), True)
+    assert_false(tree.is_exhausted())
+    var random = Random(1)
+    var provider = Provider(random^, ArcPointer(Constants()))
+    var prefix = tree.generate_novel_prefix(provider)
+    assert_true(prefix == _ints([1]), String(prefix[0]))
+    _ = tree.record(_nodes([1], hi=2), True)
+    assert_true(tree.is_exhausted())
+
+
+def test_data_tree_stops_growing_at_max_nodes() raises:
+    var tree = DataTree(max_nodes=3)
+    assert_equal(tree.record(_nodes([1, 2, 3, 4]), True), "")
+    assert_equal(len(tree.nodes), 3)
+    # cut short: not a recorded test case, nor an exhausted path
+    assert_false(Bool(tree.simulate(_ints([1, 2, 3, 4]))))
+    assert_false(tree.nodes[2].conclusion)
+    assert_equal(tree.record(_nodes([5]), True), "")
+    assert_equal(len(tree.nodes), 3)
+    assert_false(tree.is_exhausted())
+
+
+def _many_draws(mut data: ConjectureData) raises:
+    # overruns after about 2950 choices
+    for _ in range(5000):
+        _ = data.draw_integer(Int128(0), Int128(1000))
+
+
+def test_result_cache_holds_a_bounded_number_of_choices() raises:
+    var runner = ConjectureRunner(
+        _many_draws, Settings(database=None, seed=UInt64(3))
+    )
+    for _ in range(200):
+        var data = runner.new_data(List[ChoiceValue]())
+        _ = runner.test_function(data)
+        assert_true(runner.cache_choices <= CACHE_CHOICES)
+    assert_true(len(runner.cache) < 200, String(len(runner.cache)))
 
 
 def main() raises:

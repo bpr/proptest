@@ -77,6 +77,11 @@ from proptest.internal.statistics import (
 )
 
 comptime CACHE_SIZE = 10000
+"""The most test cases the result cache holds (Hypothesis's `CACHE_SIZE`)."""
+comptime CACHE_CHOICES = 500_000
+"""The most choices the result cache's keys hold in all: a test case that
+makes thousands of choices keeps a result of hundreds of kilobytes, so
+10000 of them could fill the memory. Hypothesis has no such bound."""
 comptime MIN_TEST_CALLS = 10
 comptime MAX_SHRINKING_SECONDS = 300
 
@@ -154,6 +159,8 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
     var seed: UInt64
     var constants: ArcPointer[Constants]
     var cache: Dict[List[ChoiceValue], Result]
+    var cache_choices: Int
+    """The choices in the cache's keys, bounded by `CACHE_CHOICES`."""
     var call_count: Int
     var valid_count: Int
     var invalid_count: Int
@@ -243,6 +250,7 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
             Random(seed ^ 0x5DEECE66D), self.constants
         )
         self.cache = Dict[List[ChoiceValue], Result]()
+        self.cache_choices = 0
         self.call_count = 0
         self.valid_count = 0
         self.invalid_count = 0
@@ -345,9 +353,22 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
             return None
         var result = Result(data.as_result())
         self._record(result, msg.value())
-        if len(self.cache) < CACHE_SIZE:
-            self.cache[choices.copy()] = result
+        if not self._cache_full(len(choices)):
+            self._cache_add(choices.copy(), result)
         return result^
+
+    def _cache_full(self, n: Int) -> Bool:
+        """Whether the cache has no room for a key of `n` choices."""
+        return (
+            len(self.cache) >= CACHE_SIZE
+            or self.cache_choices + n > CACHE_CHOICES
+        )
+
+    def _cache_add(mut self, var key: List[ChoiceValue], result: Result):
+        """Cache `result` under `key` (which has room, see `_cache_full`)."""
+        if key not in self.cache:
+            self.cache_choices += len(key)
+        self.cache[key^] = result
 
     def _execute_forked(
         mut self, mut data: ConjectureData, base: Int
@@ -466,9 +487,10 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
             self.consecutive_duplicates += 1
         else:
             self.consecutive_duplicates = 0
-        if len(self.cache) >= CACHE_SIZE:
+        if self._cache_full(len(key)):
             self.cache = Dict[List[ChoiceValue], Result]()
-        self.cache[key^] = result
+            self.cache_choices = 0
+        self._cache_add(key^, result)
         if self.collecting_stats:
             try:
                 self.stats.record(r)
@@ -569,8 +591,8 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
         )
         var result = self.test_function(data)
         if extend == 0 and not extend_simplest:
-            if len(self.cache) < CACHE_SIZE:
-                self.cache[choices.copy()] = result
+            if not self._cache_full(len(choices)):
+                self._cache_add(choices.copy(), result)
         return result^
 
     def pareto_key(self) -> String:

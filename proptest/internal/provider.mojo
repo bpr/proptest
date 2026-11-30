@@ -527,12 +527,12 @@ struct Provider(Movable):
             hi = c.max_value
             lo = -BIG
             if hi < -(BIG // 2):
-                lo = hi * 2 if hi > Int128.MIN // 2 else Int128.MIN + 1
+                lo = hi * 2 if hi > Int128.min // 2 else Int128.min + 1
         elif not c.has_max:
             lo = c.min_value
             hi = BIG
             if lo > BIG // 2:
-                hi = lo * 2 if lo < Int128.MAX // 2 else Int128.MAX
+                hi = lo * 2 if lo < Int128.max // 2 else Int128.max
         else:
             lo = c.min_value
             hi = c.max_value

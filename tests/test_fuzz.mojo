@@ -89,7 +89,7 @@ def test_floats_round_trip_bit_for_bit() raises:
         if not out:
             continue
         var x = bitcast[DType.float64](seen[0])
-        if x != x or x == 0 or abs(x) == Float64.MAX or abs(x) < 1e-300:
+        if x != x or x == 0 or abs(x) == Float64.max or abs(x) < 1e-300:
             special += 1
         var a = seen[0]
         var b = seen[1]
@@ -539,7 +539,9 @@ def test_features_survive_fork_mode() raises:
     )
     var msg = String()
     try:
-        _ = target.fuzz(max_inputs=20_000)
+        # bounded by inputs, not the default 60 seconds: forking each
+        # input under `mojo run` can take longer than that
+        _ = target.fuzz(seconds=1200, max_inputs=20_000)
     except e:
         msg = String(e)
     assert_true("found it" in msg, msg)
@@ -568,7 +570,7 @@ def test_fuzz_shrinks_and_reports_like_given() raises:
 
 def test_fuzz_finds_boundary_values() raises:
     def prop(x: Int, y: Float64) raises:
-        if x == Int(Int64.MAX) and y != y:
+        if x == Int(Int64.max) and y != y:
             fail("max and nan")
 
     var target = fuzz_target(

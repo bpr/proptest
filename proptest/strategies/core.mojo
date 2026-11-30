@@ -74,8 +74,8 @@ def integers(
     """Integers between `min_value` and `max_value` inclusive. Omitted bounds
     are the limits of `Int`. Shrinks towards zero (or the bound nearest zero).
     """
-    var lo = min_value.value() if min_value else Int.MIN
-    var hi = max_value.value() if max_value else Int.MAX
+    var lo = min_value.value() if min_value else Int.min
+    var hi = max_value.value() if max_value else Int.max
     if lo > hi:
         raise Error(
             String(
@@ -115,10 +115,10 @@ def integers_of[
     defaulting to the full range of the type."""
     comptime assert dtype.is_integral(), "integers_of needs an integer dtype"
     var lo = Int128(min_value.value()) if min_value else Int128(
-        Scalar[dtype].MIN
+        Scalar[dtype].min
     )
     var hi = Int128(max_value.value()) if max_value else Int128(
-        Scalar[dtype].MAX
+        Scalar[dtype].max
     )
     if lo > hi:
         raise Error("InvalidArgument: integers_of: min_value > max_value")

@@ -39,8 +39,8 @@ from proptest.internal.floats import (
 )
 from proptest.internal.provider import calc_p_continue, average_size
 
-comptime _UNBOUNDED_MIN = Int128.MIN
-comptime _UNBOUNDED_MAX = Int128.MAX
+comptime _UNBOUNDED_MIN = Int128.min
+comptime _UNBOUNDED_MAX = Int128.max
 comptime _HALF_BOUNDED_SPAN = Int128(1) << 64
 
 
@@ -149,7 +149,7 @@ struct ByteReader(Movable):
         var n = self._bits(65)
         if not n:
             return None
-        var f = lex_to_float(UInt64(n.value() & UInt128(UInt64.MAX)))
+        var f = lex_to_float(UInt64(n.value() & UInt128(UInt64.max)))
         if (n.value() >> 64) != 0:
             f = -f
         return clamp_float(

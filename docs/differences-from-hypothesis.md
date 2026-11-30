@@ -349,7 +349,7 @@ minimum every time (15 of 15 runs, against roughly 1 in 4 failures to do so
 before). Termination is unaffected: the shrinker only accepts candidates
 that are simpler by the sort order.
 
-### 2.4 The `DataTree` is uncompressed
+### 2.4 The `DataTree` is uncompressed and bounded, and so is the result cache
 
 **What.** proptest's `DataTree` records every test case's choices in a
 trie, generates novel prefixes, simulates attempts to avoid re-running
@@ -357,16 +357,30 @@ known ones, detects exhaustion, and detects *flaky strategies* (data
 generation that makes different choices, or a different number of them,
 after the same earlier choices), reported as `FlakyStrategyDefinition`.
 Unlike Hypothesis's it does not compress runs of single-child nodes into
-one node.
+one node; instead a node keeps its first child inline and has a `Dict`
+only for the others. The tree stops growing at `MAX_TREE_NODES` (500,000)
+nodes: after that, the part of a test case past the existing nodes isn't
+recorded, as if the test case had been cut short (so it never counts
+towards exhausting the tree). The result cache holds at most
+`CACHE_SIZE` (10,000) test cases, as in Hypothesis, but also at most
+`CACHE_CHOICES` (500,000) choices in all; when either is full it is
+cleared.
 
 **Why.** Compression is a memory optimization that matters for long-running
 tests with large inputs; proptest's tree uses one node per choice, which
-is simpler and has not been a problem at the sizes tested. Flakiness
-detection checks the cases Hypothesis checks (choice kind and constraints,
-forcedness, and a run stopping earlier or later than an earlier run with
-the same choices), except that, like Hypothesis, a test whose outcome
-changes (failing, then passing) is left to the replay check, which reports
-it as a flaky *test*.
+is simpler. But a test case that makes thousands of choices adds a node
+for nearly every one, and keeps a result of hundreds of kilobytes in the
+cache: a fuzzer generating programs (`examples/decl_fuzz`) grew by about
+5 MB per test case, 8 GB per worker over 2000 of them, until the
+machine ran out of memory. With the bounds it stays near 400 MB however
+long it runs. Hypothesis's tests rarely run that many examples that
+large; proptest's fuzz loop also clears the tree at 200,000 nodes. The
+bounds don't affect small search spaces, whose trees stay far smaller.
+Flakiness detection checks the cases Hypothesis checks (choice kind and
+constraints, forcedness, and a run stopping earlier or later than an
+earlier run with the same choices), except that, like Hypothesis, a test
+whose outcome changes (failing, then passing) is left to the replay
+check, which reports it as a flaky *test*.
 
 ### 2.5 Other engine features
 

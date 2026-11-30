@@ -228,7 +228,7 @@ def summary(name: String, results: List[Int], finds: Bool) -> String:
     var found = 0
     for r in results:
         line += String(" ", r)
-        sorted.append(r if r >= 0 else Int.MAX)
+        sorted.append(r if r >= 0 else Int.max)
         if r >= 0:
             found += 1
     sort(sorted)
@@ -242,7 +242,7 @@ def summary(name: String, results: List[Int], finds: Bool) -> String:
         "/",
         len(results),
         ", median ",
-        String(median) if median != Int.MAX else String("n/a"),
+        String(median) if median != Int.max else String("n/a"),
         " test cases",
     )
 

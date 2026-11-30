@@ -341,7 +341,7 @@ struct ExactCover(Movable):
         return stop
 
     def solve(
-        mut self, limit: Int = Int.MAX, mrv: Bool = True
+        mut self, limit: Int = Int.max, mrv: Bool = True
     ) -> List[List[Int]]:
         """Up to `limit` solutions, each a list of option indices.
         `mrv` branches on the item with the fewest options (Knuth's

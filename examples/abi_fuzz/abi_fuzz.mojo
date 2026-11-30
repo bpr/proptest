@@ -41,9 +41,7 @@
 # runs one at a time). ABI_FUZZ_NO_SHRINK=1 skips shrinking, and
 # PROPTEST_SEED and PROPTEST_MAX_EXAMPLES set the seed and the number of
 # programs. The failing case is kept in the work directory as failing_*.
-# ABI_FUZZ_NO_EMPTY_WORKAROUND=1 passes empty structs through
-# `external_call` and function pointers too, which Mojo gets wrong
-# (#7710), and ABI_FUZZ_NO_SRET_WORKAROUND=1 lets Mojo functions that C
+# ABI_FUZZ_NO_SRET_WORKAROUND=1 lets Mojo functions that C
 # calls take and return large structs, which Mojo miscompiles at -O1 and
 # above (#7711).
 #
@@ -231,13 +229,11 @@ def H(var a: String, b: String) -> String:
 struct Gen(Movable):
     var structs: List[StructDef]
     var fns: List[FnDef]
-    var empty_workaround: Bool
     var sret_workaround: Bool
 
     def __init__(out self):
         self.structs = List[StructDef]()
         self.fns = List[FnDef]()
-        self.empty_workaround = getenv("ABI_FUZZ_NO_EMPTY_WORKAROUND") == ""
         self.sret_workaround = getenv("ABI_FUZZ_NO_SRET_WORKAROUND") == ""
 
     # ---- drawing types
@@ -480,16 +476,9 @@ struct Gen(Movable):
             var tail = List[Bool]()
             if to_c:
                 var can_variadic = len(params) > 0 and self.passable(ret)
-                # external_call and function pointers pass an empty
-                # struct argument as an i32 (#7710); @extern gets it
-                # right
-                var has_empty = False
                 for p in params:
                     can_variadic = can_variadic and self.variadic_ok(p)
-                    has_empty = has_empty or self.empty(p)
                 for path in range(4):
-                    if path > 0 and has_empty and self.empty_workaround:
-                        continue
                     if path == 1 and not self.passable(ret):
                         continue
                     if path == 3 and not can_variadic:
@@ -558,8 +547,8 @@ struct Gen(Movable):
         var c = data.draw(integers(0, 3))
         if bits == 64 and not signed or (bits == 64 and c == 3):
             # full 64-bit range, as an unsigned value
-            var x = data.draw(integers(Int.MIN, Int.MAX))
-            if signed and x != Int.MIN:
+            var x = data.draw(integers(Int.min, Int.max))
+            if signed and x != Int.min:
                 return String(x)
             return String(Scalar[DType.int64](x).cast[DType.uint64]())
         if c == 0:
