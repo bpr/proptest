@@ -12,6 +12,8 @@
 #   BUILD_TIMEOUT <which>     the compiler ran for over $BUILD_TIMEOUT s
 #   BUILD_FAIL <which>        the compiler rejected the program
 #   RUN_FAIL O0=s O3=s        a build crashed or hung (exit statuses)
+#   SKIP LEDGER_MAP_FAILED    a build couldn't map the Res ledger, three
+#                             runs in a row (not a failure)
 #   UNBALANCED                a Res wasn't destroyed exactly once
 #   DIFF_O3                   -O0 and -O3 print different results
 #   DIFF_COMPTIME             compile time and run time (-O0) differ
@@ -64,10 +66,29 @@ report_build O0 $status_o0 build_o0.txt
 report_build O3 $status_o3 build_o3.txt
 report_build comptime $status_ct build_ct.txt
 
-timeout 20 ./o0 > out_o0.txt 2> err_o0.txt
+# Runs a binary; exit status 75 is a ledger it couldn't map (its address
+# taken in that process's layout): run it again, up to three times.
+run_bin() {  # binary out err
+    local st tries=0
+    while :; do
+        timeout 20 "$1" > "$2" 2> "$3"
+        st=$?
+        tries=$((tries + 1))
+        if [ $st -ne 75 ] || ! grep -q LEDGER_MAP_FAILED "$2" || [ $tries -ge 3 ]; then
+            return $st
+        fi
+    done
+}
+run_bin ./o0 out_o0.txt err_o0.txt
 run_o0=$?
-timeout 20 ./o3 > out_o3.txt 2> err_o3.txt
+run_bin ./o3 out_o3.txt err_o3.txt
 run_o3=$?
+
+if { [ $run_o0 -eq 75 ] && grep -q LEDGER_MAP_FAILED out_o0.txt; } \
+    || { [ $run_o3 -eq 75 ] && grep -q LEDGER_MAP_FAILED out_o3.txt; }; then
+    echo "SKIP LEDGER_MAP_FAILED"
+    exit 0
+fi
 ./ct > out_ct.txt 2> err_ct.txt
 
 if [ $run_o0 -ne 0 ] || [ $run_o3 -ne 0 ]; then

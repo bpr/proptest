@@ -368,7 +368,8 @@
 # the number of programs, and the worker processes (0: one per physical
 # core). The failing program is kept as failing_program.mojo in the work
 # directory. Known crashes (known_crashes.txt) give a KNOWN verdict,
-# which isn't a failure.
+# which isn't a failure, nor is SKIP (a run that couldn't set up its
+# ledger, three times).
 #
 # A campaign (DECL_FUZZ_LOG=<file>) goes on past failures: each program's
 # verdict's first line is appended to the file (GEN_ERROR for an error in
@@ -808,7 +809,9 @@ comptime STAT_REF_PAYLOAD = 68
 """Writes through a `ref` name bound to a payload of a union place."""
 comptime STAT_ENUM_EQ = 69
 """Comparisons of enum values (`==`, `!=`)."""
-comptime N_STATS = 70
+comptime STAT_INIT_PAT = 70
+"""Values matched against initializer-list patterns (`{f0 = p, ...}`)."""
+comptime N_STATS = 71
 comptime STAT_NAMES: List[String] = [
     "own",
     "required",
@@ -880,6 +883,7 @@ comptime STAT_NAMES: List[String] = [
     "while_case_var",
     "ref_payload",
     "enum_eq",
+    "init_pat",
 ]
 
 # Stage 3: ill-typed mutants (DECL_FUZZ_MUTANTS=1). Each program gets one
@@ -1105,7 +1109,13 @@ type that isn't: "case 'k1' has non-'Copyable' payload type 'S'"."""
 comptime MU_ENUM_CMP = 63
 """An ordering comparison of enum values (`n < N0.e1`): "'N0' does not
 implement the '__lt__' method"."""
-comptime N_MU = 64
+comptime MU_INIT_PAT = 64
+"""An ill-formed initializer-list pattern: positional (`{1, x}`:
+"initializer-list patterns require field names"), a field twice
+(`{f0 = 1, f0 = _}`: "duplicate field 'f0' in initializer-list
+pattern"), or one for an Int (`{f0 = _}`: "'f0' is not a field of
+'Int'")."""
+comptime N_MU = 65
 comptime MU_NAMES: List[String] = [
     "type",
     "use_moved",
@@ -1171,6 +1181,7 @@ comptime MU_NAMES: List[String] = [
     "while_move",
     "sum_cap",
     "enum_cmp",
+    "init_pat",
 ]
 comptime MU_ODDS = 6
 """Each chance to apply the mutation is taken 1 time in MU_ODDS."""
@@ -1302,7 +1313,10 @@ the loop it's maybe-moved (the test's other branch doesn't move it)."""
 comptime NR_REF_PAYLOAD = 36
 """A write through a `ref` name bound to a payload of a union place
 (`case .k1(ref b3): b3 = e`), which changes the place."""
-comptime N_NR = 37
+comptime NR_INIT_ORDER = 37
+"""A struct or initializer-list pattern naming its fields out of their
+declaration order (`{f1 = x, f0 = 1}`), which matches by name."""
+comptime N_NR = 38
 comptime NR_NAMES: List[String] = [
     "disjoint",
     "read_alias",
@@ -1341,6 +1355,7 @@ comptime NR_NAMES: List[String] = [
     "hold_set",
     "while_move",
     "ref_payload",
+    "init_order",
 ]
 comptime MARK_NEAR = "@@N@@"
 """In generated text, marks the line of the near miss."""
@@ -1393,7 +1408,11 @@ def _use[T: AnyType](x: T):
 
 """
 
-comptime RUN_TIME_RES = """comptime _LEDGER = 0x100000000000
+comptime RUN_TIME_RES = """# (bits 42-44 of the address are 6: tcmalloc, Mojo's allocator, tags its
+# regions there with 0, 3 or 4, and puts them at random addresses with
+# those bits; at 0x100000000000, its NORMAL region took the page now and
+# then; the kernel maps far higher)
+comptime _LEDGER = 0x180000000000
 
 
 def _live() -> Pointer[Int, MutUntrackedOrigin]:
@@ -1405,10 +1424,12 @@ def _ledger_init():
     # PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE
     # (an address mmap doesn't hand out: one taken would make the counts
     # land in other memory)
+    # (exit status 75, EX_TEMPFAIL: the oracle runs it again, in a new
+    # address space, and skips the program if that keeps failing)
     var at = external_call["mmap", Int](_LEDGER, 4096, 3, 0x100022, -1, 0)
     if at != _LEDGER:
         print("LEDGER_MAP_FAILED")
-        external_call["exit", NoneType](3)
+        external_call["exit", NoneType](75)
 
 
 def _check(i: Int):
@@ -12462,6 +12483,19 @@ struct Program(Movable):
             and getenv("DECL_FUZZ_NO_NESTED_CASE") == ""
         ):
             kinds += [PK_CASE, PK_CASE]
+        if (
+            ty == self.int_ty
+            and refutable
+            and not self.in_const_if(ctx)
+            and self.chance(data, MU_INIT_PAT)
+        ):
+            # an init_pat mutant: an initializer-list pattern for an Int
+            self.mutated = True
+            return self.add_pat(
+                PatNode(
+                    PK_WILD, ty, -1, -9, False, String(MARK, "{f0 = _}"), [], []
+                )
+            )
         var k = kinds[pick(data, len(kinds))]
         if k == PK_CASE:
             var si = self.tid[ty]
@@ -12532,8 +12566,13 @@ struct Program(Movable):
         nested: Int,
         mut binds: List[Int],
         allow_var: Bool = True,
+        brace_ok: Bool = True,
     ) raises -> Int:
-        """`Head(f0=p0, ...)` for some of ty's fields (at least one)."""
+        """`Head(f0=p0, ...)` for some of ty's fields (at least one), or
+        (a third of the time, all for the init kinds, with brace_ok) the
+        initializer-list pattern `{f0 = p0, ...}` (PatNode.a = 1), whose
+        type is the subject's. For init_order, the fields out of their
+        order; for init_pat, positional (b = -9) or one twice (b = -10)."""
         var fs = self.fields_of(ty)
         var fields = List[Int]()
         for f in range(len(fs)):
@@ -12558,6 +12597,14 @@ struct Program(Movable):
                 )
             )
         var head = self.cty(ty, ctx)
+        var init_kind = self.wants(MU_INIT_PAT) or self.wants_near(
+            NR_INIT_ORDER
+        )
+        var brace = (
+            brace_ok
+            and (init_kind or data.draw(integers(0, 2)) == 0)
+            and getenv("DECL_FUZZ_NO_INIT_PAT") == ""
+        )
         var bad = -1
         if (
             nested == 0
@@ -12568,8 +12615,34 @@ struct Program(Movable):
             bad = -7
             head = String(MARK, head)
             self.mutated = True
+        elif (
+            brace
+            and not self.in_const_if(ctx)
+            and self.chance(data, MU_INIT_PAT)
+        ):
+            bad = -9 if data.draw(booleans()) else -10
+            head = String(MARK, head)
+            self.mutated = True
+        elif (
+            len(fields) >= 2
+            and not self.in_const_if(ctx)
+            and self.near_chance(data, NR_INIT_ORDER)
+        ):
+            # (the kids with them: a rotation, so the order changes)
+            var r = 1 + pick(data, len(fields) - 1)
+            var nf = List[Int]()
+            var nk = List[Int]()
+            for i in range(len(fields)):
+                nf.append(fields[(i + r) % len(fields)])
+                nk.append(kids[(i + r) % len(kids)])
+            fields = nf^
+            kids = nk^
+            head = String(MARK_NEAR, head)
+            self.near_made = True
         return self.add_pat(
-            PatNode(PK_STRUCT, ty, -1, bad, False, head^, fields^, kids^)
+            PatNode(
+                PK_STRUCT, ty, Int(brace), bad, False, head^, fields^, kids^
+            )
         )
 
     def subject_pattern(
@@ -12589,7 +12662,11 @@ struct Program(Movable):
                     others.append(t)
             if len(others) > 0 and self.chance(data, MU_PAT_TYPE):
                 var t = others[pick(data, len(others))]
-                var p = self.struct_pattern(data, ctx, t, False, 0, binds)
+                # (with its head: an initializer-list pattern's type is
+                # the subject's)
+                var p = self.struct_pattern(
+                    data, ctx, t, False, 0, binds, True, False
+                )
                 self.pats[p].name = String(MARK, self.pats[p].name)
                 self.mutated = True
                 return p
@@ -15781,6 +15858,8 @@ struct Program(Movable):
             var y = self.vint[self.eval(node.a, frame, targs)]
             return self.vint[val] == y
         # PK_STRUCT (fields) or PK_TUPLE (elements)
+        if node.kind == PK_STRUCT and node.a == 1:
+            self.stats[STAT_INIT_PAT] += 1
         for i in range(len(node.kids)):
             var f = node.fields[i] if node.kind == PK_STRUCT else i
             if not self.match_pat(
@@ -16260,6 +16339,8 @@ struct Program(Movable):
     def pat_text(self, p: Int) -> String:
         ref node = self.pats[p]
         if node.kind == PK_WILD:
+            if node.b == -9:  # (an init_pat mutant's `{f0 = _}` on an Int)
+                return node.name.copy()
             return "_"
         if node.kind == PK_BIND:
             return node.name.copy()
@@ -16298,18 +16379,34 @@ struct Program(Movable):
             return String(self.literals[node.a], " | ", self.literals[node.b])
         if node.kind == PK_EQ:
             return String("== ", self.exprs[node.a].text)
+        var brace = node.kind == PK_STRUCT and node.a == 1
         var parts = List[String]()
         for i in range(len(node.kids)):
             var kid = self.pat_text(node.kids[i])
-            if node.kind == PK_STRUCT:
+            if node.kind == PK_STRUCT and not (brace and node.b == -9):
                 # (`f= == e`: `f=== e` doesn't parse)
                 var eq = " " if self.pats[node.kids[i]].kind == PK_EQ else ""
                 var field = self.field_name(node.ty, node.fields[i])
                 if node.b == -7 and i == 0:  # (a pat_field mutant)
                     field = "z"
-                kid = String(field, "=", eq, kid)
+                if brace:
+                    kid = String(field, " = ", kid)
+                else:
+                    kid = String(field, "=", eq, kid)
             parts.append(kid^)
+        if brace and node.b == -10:  # (an init_pat mutant: a field twice)
+            parts.insert(
+                1, String(self.field_name(node.ty, node.fields[0]), " = _")
+            )
         var inner = String(", ").join(parts)
+        if brace:
+            # (a mark the head carried goes before the brace)
+            var mark = String()
+            if MARK in node.name:
+                mark = String(MARK)
+            elif MARK_NEAR in node.name:
+                mark = String(MARK_NEAR)
+            return String(mark, "{", inner, "}")
         if node.kind == PK_STRUCT:
             return String(node.name, "(", inner, ")")
         return String("(", inner, ")")
@@ -17516,14 +17613,19 @@ def main() raises:
             else:
                 var bad = keep_case(
                     log,
-                    ".known" if first.startswith("KNOWN") else ".bad",
+                    ".known" if first.startswith("KNOWN")
+                    or first.startswith("SKIP") else ".bad",
                     first,
                 )
                 _ = run(String("cp ", dir, "/*.mojo ", dir, "/*.txt ", bad))
                 with open(String(bad, "/verdict.txt"), "w") as f:
                     f.write(verdict)
             return
-        if not verdict.startswith("OK") and not verdict.startswith("KNOWN"):
+        if (
+            not verdict.startswith("OK")
+            and not verdict.startswith("KNOWN")
+            and not verdict.startswith("SKIP")
+        ):
             data.note(programs[0])
             data.note(verdict)
             for name in ["program.mojo", "comptime.mojo", "expected.txt"]:

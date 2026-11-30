@@ -536,7 +536,13 @@ unnoticed in 400 programs.
 counts its constructions and copies minus its destructions, at a fixed
 address (`mmap`, since Mojo has no globals). `main` checks the count
 after each entry point and prints `UNBALANCED` if it isn't zero. The
-`comptime` twin gets a `Res` without the count.
+`comptime` twin gets a `Res` without the count. The address,
+0x180000000000, has 6 in bits 42-44: tcmalloc, Mojo's allocator, puts
+its regions at random addresses whose bits 42-44 are its tag for them
+(0 sampled, 3 metadata, 4 normal), and the kernel maps far higher. If
+the mapping fails anyway, the program exits with status 75 and
+LEDGER_MAP_FAILED; the oracle runs it again (in a new address space)
+up to three times, then gives SKIP, which isn't a failure.
 
 ### Generation
 
@@ -2564,7 +2570,10 @@ a `return`), and the harness's `Res` ledger at 0x7E5500000000, where
 mmap can place a malloc arena under ASLR: the MAP_FIXED_NOREPLACE
 mapping then failed, unchecked, and the counts corrupted the heap (an
 UNBALANCED with a pointer for a count, then a glibc assertion, at -O3,
-once in 600 programs). It's now at 0x100000000000, and checked. And
+once in 600 programs). It's now at 0x100000000000, and checked. (That
+address was tcmalloc's normal range: its region took the page in about
+one run in 10,000, LEDGER_MAP_FAILED; it moved to 0x180000000000, see
+**Destruction** above.) And
 the reinitializations at the end of a nested block could move a
 variable the loop over them had passed (`v0 = p0^`), which the next case
 of a `match` then reassigned, so that it looked live after the `match`
@@ -4266,6 +4275,57 @@ With that fix, 300 mutants of all kinds (seed 10032 again), 300 sig
 mutants, 300 stage 2 programs and 300 near misses were OK (seeds
 10051-10053), but for another LEDGER_MAP_FAILED.
 
+## Initializer-list patterns
+
+Mojo's reference lists one more struct pattern, `case {x = 0, y = 0}:`,
+which names fields like `Point(x=0, y=0)` but takes its type from the
+subject. Probes on 1.3.0.dev2026112905:
+- **Where:** anywhere a struct pattern goes: a `match`, `if case` and
+  `guard case`, nested in a struct pattern or another initializer list
+  (`{s = {f0 = 1, f1 = x}, n = y}`, `P(s={f1 = 3}, n=_)`), in union
+  payloads (`.k1({f0 = 1, f1 = x}, y)`), tuple elements and `.Some(...)`,
+  with `as`, on variables (`ref` names write through, `var` names copy)
+  and temporaries, on structs with value parameters or their own
+  `__init__` (it matches fields, not an initializer). Spaces around `=`
+  are optional.
+- **Like a struct pattern:** some fields, in any order (so does
+  `S(f1=x, f0=1)`); `_`, names, literals, `|`, `== e` (`{f0 = == 1}`,
+  and `S(f0= == 1)` with a space); plain names read-only ("expression
+  must be mutable"); `var` out of a temporary copies (a field that isn't
+  ImplicitlyCopyable: "cannot be implicitly copied", as for #7659); one
+  that matches every value makes a `match` exhaustive, and an `if case`'s
+  `else` unreachable (#7829's warning).
+- **Errors:** `{1, x}`, "initializer-list patterns require field
+  names"; `{f0 = 1, f0 = _}`, "duplicate field 'f0' in
+  initializer-list pattern"; `{g = 1}`, "'g' is not a field of 'S'"; on
+  an Int (a subject, field or element), "'f0' is not a field of 'Int'";
+  `{}`, "expression is not a valid match pattern"; `== k + 1` (an
+  unparenthesized operation) too.
+
+In FM, a third of the struct patterns (all for the init kinds) are
+initializer lists (`PatNode.a = 1`; DECL_FUZZ_NO_INIT_PAT=1 turns them
+off), printed `{f0 = p0, ...}`; the evaluator matches them as struct
+patterns. A pat_type mutant keeps its head (an initializer list's type
+is the subject's), and a pat_field mutant's `z` works in both forms.
+
+| Kind | What | Mojo's error, or why it's valid |
+|---|---|---|
+| init_pat | an initializer-list pattern positional (`{1, x}`), with a field twice (`{f0 = 1, f0 = _}`), or for an Int (`{f0 = _}`) | initializer-list patterns require field names; duplicate field 'f0' in initializer-list pattern; 'f0' is not a field of 'Int' |
+| near init_order | a struct or initializer-list pattern with its fields rotated out of declaration order | fields match by name |
+
+In 1,000 stage 2 programs (seed 9911), 169 match values against
+initializer-list patterns (1,418 times).
+
+**Validation**, on 1.3.0.dev2026112905: a first round (seeds
+10101-10104: 200 stage 2 programs, 200 init_pat mutants, 200 init_order
+near misses, 200 pattern mutants), then a second (seeds 10111-10117:
+400 stage 2 programs, 400 mutants and 400 near misses of all kinds, 300
+init_pat mutants, 300 init_order near misses, 300 pattern and move
+mutants, 300 pattern and path near misses) were all OK: no generator
+bug, and no Mojo bug. All three of init_pat's forms occur (on the
+marked lines of 300 mutants, seed 777), and the moved ledger gave no
+LEDGER_MAP_FAILED.
+
 ## Beyond the paths
 
 Mojo features FM leaves out for now:
@@ -4298,5 +4358,5 @@ Mojo features FM leaves out for now:
   `while case` on a variable (its body assigns the place) and nested case
   patterns on places, a place assigned while names bound into it are in
   scope (once #7840 is fixed), generic unions, `|` of cases with bindings
-  (`.k1(x) | .k2(_, x)`), Optional variables and results,
-  initializer-list patterns, and clauses in `comptime if`.
+  (`.k1(x) | .k2(_, x)`), Optional variables and results, and clauses
+  in `comptime if`.
