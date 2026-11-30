@@ -453,6 +453,12 @@ comptime SPAN = 13
 """The view a list pattern's `*name` binds (of the elements between its
 others): tid is the list type's. Not in any pool: only `len(name)`
 reads it."""
+comptime OPT = 14
+"""`Optional[T]`, T Int, Res or a concrete Copyable struct, as the type of
+variables, parameters and results: tid is OPT_BASE plus its index in
+Program.opts. (A temporary Optional subject's E_OPT has the payload's
+type.)"""
+comptime OPT_BASE = 3000
 
 # capabilities, weakest first
 comptime CAP_M = 0
@@ -536,6 +542,11 @@ comptime E_LEN = 24
 """`len(x)` of a list or a list pattern's `*name` (kid x)."""
 comptime E_APPEND = 25
 """`x.append(e)` (kids: the place x, e), a statement's."""
+comptime E_ORELSE = 26
+"""`o.or_else(d)` (kids: the Optional o, owned, and d): o's payload, or
+d."""
+comptime E_ISSOME = 27
+"""`(1 if o else 0)` (kid o), the checksum's for an Optional variable."""
 comptime OP_ISA = 99
 """An E_TERN's op for a condition `v.isa[A]()` (kids: the E_ISA twice,
 then the branches)."""
@@ -672,6 +683,8 @@ comptime R_VGET = 12
 comptime R_SUM = 13
 comptime R_LIST = 14
 comptime R_LEN = 15
+comptime R_OPT = 16
+comptime R_ORELSE = 17
 
 # what an `if` does to one variable, for the path-dependent mutants and
 # near misses: its branches move it (it was live), or reinitialize it (it
@@ -835,7 +848,11 @@ comptime STAT_LIST = 71
 """Lists matched against list patterns."""
 comptime STAT_APPEND = 72
 """`append`s run."""
-comptime N_STATS = 73
+comptime STAT_OR_ELSE = 73
+"""`or_else` calls run."""
+comptime STAT_OPT_VAR = 74
+"""Matches of an Optional variable or parameter (in place)."""
+comptime N_STATS = 75
 comptime STAT_NAMES: List[String] = [
     "own",
     "required",
@@ -910,6 +927,8 @@ comptime STAT_NAMES: List[String] = [
     "init_pat",
     "list",
     "append",
+    "or_else",
+    "opt_var",
 ]
 
 # Stage 3: ill-typed mutants (DECL_FUZZ_MUTANTS=1). Each program gets one
@@ -1148,7 +1167,11 @@ comptime MU_LIST_INVAL = 66
 """In a case of a `match` on a list variable, an `append` to it, then a
 use of a name the pattern bound into it: "use of invalidated interior
 reference" (both lines marked)."""
-comptime N_MU = 67
+comptime MU_OPT_IMPLICIT = 67
+"""An argument for an `Optional[S]` parameter that is a place of S, which
+isn't ImplicitlyCopyable, converted implicitly (the conversion takes an
+owned value): "value of type 'S' cannot be implicitly copied"."""
+comptime N_MU = 68
 comptime MU_NAMES: List[String] = [
     "type",
     "use_moved",
@@ -1217,6 +1240,7 @@ comptime MU_NAMES: List[String] = [
     "init_pat",
     "list_star",
     "list_inval",
+    "opt_implicit",
 ]
 comptime MU_ODDS = 6
 """Each chance to apply the mutation is taken 1 time in MU_ODDS."""
@@ -1355,7 +1379,11 @@ comptime NR_LIST_COPY = 38
 """In a case of a `match` on a list variable, an `append` to a copy of
 it, then a use of a name the pattern bound into it: the names still
 refer to the list."""
-comptime N_NR = 39
+comptime NR_OPT_IMPLICIT = 39
+"""An argument for an `Optional[T]` parameter that is a T, a temporary
+or a move (or any T for an ImplicitlyCopyable one), or `None`,
+converted implicitly."""
+comptime N_NR = 40
 comptime NR_NAMES: List[String] = [
     "disjoint",
     "read_alias",
@@ -1396,6 +1424,7 @@ comptime NR_NAMES: List[String] = [
     "ref_payload",
     "init_order",
     "list_copy",
+    "opt_implicit",
 ]
 comptime MARK_NEAR = "@@N@@"
 """In generated text, marks the line of the near miss."""
@@ -2199,6 +2228,9 @@ struct Program(Movable):
     """The kind of mutation to make (MU_*), or -1 for a well-typed program."""
     var mutated: Bool
     """Whether the mutation has been made."""
+    var force_opt: Int
+    """For match_statement: the Optional variable to match (try_stmt
+    picks one now and then), or -1."""
     var tcases: List[Int]
     """The `comptime match` cases on type parameters the statement being
     drawn is in: (parameter type * 4096 + a type) * 2 + 1 for a case `==
@@ -2293,6 +2325,8 @@ struct Program(Movable):
     """The alternatives of each `Variant` type (VARIANT)."""
     var lists: List[Int]
     """The element type of each `List` type (LIST)."""
+    var opts: List[Int]
+    """The payload type of each `Optional` type (OPT)."""
     var sums: List[List[List[Int]]]
     """The cases of each of the program's own `__union` and `__enum` types
     (SUM), each a list of payload types (none for an enum's)."""
@@ -2411,6 +2445,7 @@ struct Program(Movable):
         self.mutant = -1
         self.mutated = False
         self.tcases = []
+        self.force_opt = -1
         self.chances = 0
         self.near = -1
         self.near_made = False
@@ -2461,6 +2496,7 @@ struct Program(Movable):
         self.kw_order = Dict[Int, List[Int]]()
         self.variants = []
         self.lists = []
+        self.opts = []
         self.sums = []
         self.sum_enum = []
         self.sum_cap = []
@@ -2506,6 +2542,71 @@ struct Program(Movable):
                 return i
         self.lists.append(et)
         return len(self.lists) - 1
+
+    def opt_index(mut self, pt: Int) -> Int:
+        """The index in opts of `Optional[pt]`, added if there's none."""
+        for i in range(len(self.opts)):
+            if self.opts[i] == pt:
+                return i
+        self.opts.append(pt)
+        return len(self.opts) - 1
+
+    def opt_payload(self, ty: Int) -> Int:
+        """An OPT's payload type."""
+        return self.opts[self.tid[ty] - OPT_BASE]
+
+    def opt_implicit(
+        mut self, mut data: ConjectureData, mut ctx: Ctx, ty: Int, size: Int
+    ) raises -> Int:
+        """For an argument of Optional type ty (of a call that isn't
+        overloaded: a payload could pick another overload), perhaps (a
+        quarter of the time, all for opt_implicit) one Mojo converts
+        implicitly: an owned payload (a temporary or a move; any place of
+        an ImplicitlyCopyable one), or `None`; for the opt_implicit
+        mutant, a place of a payload that isn't ImplicitlyCopyable (the
+        conversion takes an owned value). -1 if not."""
+        var pt = self.opt_payload(ty)
+        if (
+            self.wants(MU_OPT_IMPLICIT)
+            and not self.in_const_if(ctx)
+            and self.cap_of(pt, ctx.bounds) == CAP_C
+        ):
+            # (variables and their fields)
+            var places = List[Int]()
+            for v in range(len(ctx.names)):
+                if not ctx.live[v] or ctx.excl[v]:
+                    continue
+                if ctx.types[v] == pt:
+                    places.append(v * 64)
+                var fs = self.fields_of(ctx.types[v])
+                for f in range(len(fs)):
+                    if fs[f] == pt:
+                        places.append(v * 64 + f + 1)
+            if len(places) > 0 and self.chance(data, MU_OPT_IMPLICIT):
+                var q = places[pick(data, len(places))]
+                var v = q // 64
+                ctx.touched[v] = True
+                var x = self.spell(data, ctx, v, q % 64 - 1)
+                var text = self.exprs[x].text.copy()
+                return self.mark(self.add(E_OPT, 1, ty, [x], [], text^))
+        var near = self.wants_near(NR_OPT_IMPLICIT)
+        if not near and data.draw(integers(0, 3)) > 0:
+            return -1
+        if near and not self.near_chance(data, NR_OPT_IMPLICIT):
+            return -1
+        var e: Int
+        if data.draw(integers(0, 3)) == 0:
+            e = self.add(E_OPT, 0, ty, [], [], String("None"))
+        else:
+            var x = self.gen_typed(data, ctx, pt, size, P_OWNED)
+            var text = self.exprs[x].text.copy()
+            e = self.add(E_OPT, 1, ty, [x], [], text^)
+        return self.mark_near(e) if near else e
+
+    def opt_kind(self) -> Bool:
+        """Whether the kind drawn is about Optional variables (they get
+        more)."""
+        return self.mutant == MU_OPT_IMPLICIT or self.near == NR_OPT_IMPLICIT
 
     def list_elem(self, ty: Int) -> Int:
         """A LIST's (or SPAN's) element type."""
@@ -2891,6 +2992,9 @@ struct Program(Movable):
             return String("List[", self.ty_str(et, names, self_print), "]")
         if kind == SPAN:
             return "Span"  # (never written: its origin can't be)
+        if kind == OPT:
+            var pt = self.opts[self.tid[ty] - OPT_BASE]
+            return String("Optional[", self.ty_str(pt, names, self_print), "]")
         if kind == SUM:
             return self.sum_name(self.tid[ty])
         if kind == COND:
@@ -2966,6 +3070,7 @@ struct Program(Movable):
             or kind == SUM
             or kind == LIST
             or kind == SPAN
+            or kind == OPT
         ):
             return False
         if kind == ASSOC:
@@ -3071,6 +3176,8 @@ struct Program(Movable):
             return self.sum_cap[self.tid[ty]]
         if kind == SPAN:
             return CAP_M
+        if kind == OPT:
+            return self.cap_of_any(self.opts[self.tid[ty] - OPT_BASE])
         return CAP_IC if kind == INT else CAP_C
 
     def has_arg(self, ty: Int, arg: Int) -> Bool:
@@ -3138,6 +3245,8 @@ struct Program(Movable):
             return CAP_C
         if kind == SPAN:
             return CAP_M
+        if kind == OPT:
+            return self.cap_of(self.opts[self.tid[ty] - OPT_BASE], bounds)
         if kind == PARAM:
             # (a `where` may give more: `ImplicitlyCopyable` for a
             # `Copyable` bound)
@@ -3184,6 +3293,8 @@ struct Program(Movable):
             pool.append(self.intern(VARIANT, VARIANT_BASE + i, -1))
         for i in range(len(self.lists)):
             pool.append(self.intern(LIST, LIST_BASE + i, -1))
+        for i in range(len(self.opts)):
+            pool.append(self.intern(OPT, OPT_BASE + i, -1))
         # (the program's own unions and enums, unless
         # DECL_FUZZ_NO_SUM_PLACES=1 keeps them to temporaries)
         if getenv("DECL_FUZZ_NO_SUM_PLACES") == "":
@@ -4208,7 +4319,13 @@ struct Program(Movable):
             return assign[i] == ty
         if kind == INT or kind == RES:
             return self.tkind[ty] == kind
-        if kind == SUM or kind == VARIANT or kind == LIST or kind == SPAN:
+        if (
+            kind == SUM
+            or kind == VARIANT
+            or kind == LIST
+            or kind == SPAN
+            or kind == OPT
+        ):
             return ty == pat  # (a sum's tid isn't a struct's)
         if self.tkind[ty] != STRUCT or self.tid[ty] != self.tid[pat]:
             return False
@@ -4433,6 +4550,9 @@ struct Program(Movable):
                 elif kind == LIST:
                     todo.append(self.lists[self.tid[t] - LIST_BASE])
                     break
+                elif kind == OPT:
+                    todo.append(self.opts[self.tid[t] - OPT_BASE])
+                    break
                 elif kind != ASSOC:
                     break
                 t = self.targ[t]
@@ -4509,6 +4629,16 @@ struct Program(Movable):
             return self.well_formed(
                 self.lists[self.tid[ty] - LIST_BASE], bounds
             )
+        if kind == OPT:
+            return self.well_formed(self.opts[self.tid[ty] - OPT_BASE], bounds)
+        if kind == SUM:
+            # (a union's payload `B0[S1]`, drawn before S1 gave up a
+            # conformance in draw_bindings)
+            for c in self.sums[self.tid[ty]]:
+                for t in c:
+                    if not self.well_formed(t, bounds):
+                        return False
+            return True
         if kind != STRUCT or self.targ[ty] < 0:
             return True
         ref sd = self.structs[self.tid[ty]]
@@ -4557,6 +4687,9 @@ struct Program(Movable):
                 for t in self.structs[s].fields.copy():
                     if not self.well_formed(t, bounds):
                         raise Error("STUCK")
+            for i in range(len(self.sums)):
+                if not self.well_formed(self.intern(SUM, i, -1), []):
+                    raise Error("STUCK")
         for s in range(len(self.structs)):
             var need = self.closure(self.all_traits(s))
             # (constants only the traits given up needed would be extra,
@@ -5388,6 +5521,33 @@ struct Program(Movable):
                         pick(data, len(elems))
                     ]
                     _ = self.list_index(et)
+        # `Optional` types the same way, unless DECL_FUZZ_NO_OPTIONALS=1
+        if getenv("DECL_FUZZ_NO_OPTIONALS") == "" and (
+            self.opt_kind() or data.draw(booleans())
+        ):
+            var pts = List[Int]()
+            for t in self.type_pool([], n_structs):
+                var k = self.tkind[t]
+                if (
+                    (k == INT or k == RES or k == STRUCT)
+                    and self.cap_of(t, []) >= CAP_C
+                    and not self.symbolic(t)
+                ):
+                    pts.append(t)
+            # (for the Optional kinds, payloads that aren't
+            # ImplicitlyCopyable: an implicit conversion needs an owned one)
+            if self.opt_kind():
+                var nic = List[Int]()
+                for t in pts:
+                    if self.cap_of(t, []) == CAP_C:
+                        nic.append(t)
+                pts = nic^
+            for _ in range(data.draw(integers(1, 2))):
+                if len(pts) > 0:
+                    var pt = pts[pick(data, len(pts))]
+                    if not self.opt_kind() and data.draw(integers(0, 2)) == 0:
+                        pt = self.int_ty
+                    _ = self.opt_index(pt)
         # free and generic functions; parameter i < #bounds has type PARAM
         # i, or V[PARAM i] for a value parameter (bound -1), so that Mojo
         # infers each one from the arguments
@@ -6451,9 +6611,17 @@ struct Program(Movable):
             and self.chance(data, MU_TYPE)
         ):
             # (not one that converts to ty)
+            # (nor, for an Optional, its payload, or Optional[Int] for an
+            # Int: Mojo converts them implicitly, in arguments)
             var others = List[Int]()
             for t in ctx.pool:
-                if t != ty and self.conv_fn(t, ty) < 0:
+                if (
+                    t != ty
+                    and self.conv_fn(t, ty) < 0
+                    and not (
+                        self.tkind[ty] == OPT and self.opt_payload(ty) == t
+                    )
+                ):
                     others.append(t)
             if len(others) == 0:
                 return self.gen(data, ctx, ty, size, pos, False, stmt_root)
@@ -6959,8 +7127,9 @@ struct Program(Movable):
         drawn again without conversions; STUCK if a mutant's argument is
         still taken by a candidate."""
         if len(cands) < 2:
+            # (not overloaded: an Optional argument may be converted)
             return self.gen_args(
-                data, ctx, params, convs, size, mut_call, convert
+                data, ctx, params, convs, size, mut_call, convert, True
             )
         var saved = ctx.copy()
         var state = self.mutation_state()
@@ -7796,6 +7965,28 @@ struct Program(Movable):
             if ctx.kinds[v] != V_OWNED or not ctx.live[v]:
                 continue
             var ty = ctx.types[v]
+            if self.tkind[ty] == OPT:
+                var x = self.add(E_VAR, v, ty, [], [], ctx.names[v])
+                var e = self.add(
+                    E_ISSOME,
+                    0,
+                    self.int_ty,
+                    [x],
+                    [],
+                    String("(1 if ", ctx.names[v], " else 0)"),
+                )
+                if sum < 0:
+                    sum = e
+                else:
+                    var text = String(
+                        "(",
+                        self.exprs[sum].text,
+                        " + ",
+                        self.exprs[e].text,
+                        ")",
+                    )
+                    sum = self.add(E_BIN, 0, self.int_ty, [sum, e], [], text^)
+                continue
             if self.tkind[ty] == LIST:
                 var x = self.add(E_VAR, v, ty, [], [], ctx.names[v])
                 var e = self.add(
@@ -9878,6 +10069,26 @@ struct Program(Movable):
         mut self, mut data: ConjectureData, mut ctx: Ctx
     ) raises -> Int:
         ctx.new_statement()
+        # now and then (more for the Optional kinds) a `match` on a live
+        # Optional variable: they're rarely subjects otherwise (moved by
+        # `or_else`, say)
+        if (
+            ctx.depth < MAX_DEPTH
+            and ctx.no_exit == 0
+            and getenv("DECL_FUZZ_NO_PATTERNS") == ""
+            and data.draw(integers(0, 7)) < (3 if self.opt_kind() else 1)
+        ):
+            var ovs = List[Int]()
+            for v in range(len(ctx.names)):
+                if (
+                    self.tkind[ctx.types[v]] == OPT
+                    and ctx.live[v]
+                    and not ctx.excl[v]
+                ):
+                    ovs.append(v)
+            if len(ovs) > 0:
+                self.force_opt = ovs[pick(data, len(ovs))]
+                return self.match_statement(data, ctx)
         # now and then (more for the list kinds) an `append`
         if len(self.lists) > 0 and data.draw(integers(0, 7)) < (
             3 if self.list_kind() else 1
@@ -9996,6 +10207,7 @@ struct Program(Movable):
                 or self.mutant == MU_INIT_PAT
                 or self.near == NR_INIT_ORDER
                 or self.list_kind()
+                or self.opt_kind()
             ):
                 kinds += [S_MATCH, S_MATCH, S_MATCH, S_MATCH]
         if (
@@ -10140,8 +10352,20 @@ struct Program(Movable):
             var want_list = len(lts) > 0 and data.draw(integers(0, 3)) < (
                 2 if self.list_kind() else 1
             )
+            # (an Optional as often, to match and take `or_else` of)
+            var ots = List[Int]()
+            for t in ctx.pool:
+                if self.tkind[t] == OPT:
+                    ots.append(t)
+            var want_opt = (
+                not want_list
+                and len(ots) > 0
+                and data.draw(integers(0, 3)) < (2 if self.opt_kind() else 1)
+            )
             if want_list:
                 ty = lts[pick(data, len(lts))]
+            elif want_opt:
+                ty = ots[pick(data, len(ots))]
             elif len(receivers) > 0 and data.draw(booleans()):
                 ty = receivers[pick(data, len(receivers))]
             elif len(vts) > 0 and data.draw(integers(0, 3)) < (
@@ -11010,9 +11234,10 @@ struct Program(Movable):
         size: Int,
         mut_call: Bool,
         convert: Bool = False,
+        opt_ok: Bool = False,
     ) raises -> List[Int]:
         """A call's arguments, in order (perhaps implicitly converted, with
-        convert). For a move_copy near miss, after
+        convert; an Optional one, with opt_ok or without convert). For a move_copy near miss, after
         an argument `x^` (not an Int), the later ones may use x: Mojo moves
         it at the call, after evaluating them. Not as a place passed read,
         which would borrow it (an aliasing error): such an argument gets
@@ -11039,6 +11264,7 @@ struct Program(Movable):
                     mut_call,
                     later,
                     convert,
+                    opt_ok,
                 )
                 kids.append(k)
                 if (
@@ -11056,7 +11282,15 @@ struct Program(Movable):
             var saved = ctx.copy()
             var state = self.mutation_state()
             var k = self.gen_arg(
-                data, ctx, params[j], convs[j], size, mut_call, later, convert
+                data,
+                ctx,
+                params[j],
+                convs[j],
+                size,
+                mut_call,
+                later,
+                convert,
+                opt_ok,
             )
             ctx.live[moved] = False
             ctx.kinds[moved] = moved_kind
@@ -11082,6 +11316,7 @@ struct Program(Movable):
                         mut_call,
                         later,
                         convert,
+                        opt_ok,
                     )
             if self.uses_var(k, moved):
                 k = self.mark_near(k)
@@ -11104,10 +11339,20 @@ struct Program(Movable):
         mut_call: Bool = False,
         later: Bool = False,
         convert: Bool = False,
+        opt_ok: Bool = False,
     ) raises -> Int:
         """An argument; mut_call says the call has `mut` arguments, later
-        that more arguments follow this one, and convert that it may be
-        implicitly converted."""
+        that more arguments follow this one, convert that it may be
+        implicitly converted, and opt_ok that an Optional one may be (the
+        callee isn't overloaded)."""
+        if (
+            conv != CONV_MUT
+            and self.tkind[ty] == OPT
+            and (opt_ok or not convert)
+        ):
+            var e = self.opt_implicit(data, ctx, ty, size)
+            if e >= 0:
+                return e
         if conv == CONV_MUT:
             # MU_CONV: a place of a type that converts to ty (a reference
             # can't be converted)
@@ -11494,6 +11739,13 @@ struct Program(Movable):
             rules += [R_SUM, R_SUM]
         if kind == LIST:
             rules += [R_LIST, R_LIST]
+        if kind == OPT:
+            rules += [R_OPT, R_OPT]
+        if size > 0:
+            for o in ctx.pool:
+                if self.tkind[o] == OPT and self.opt_payload(o) == ty:
+                    rules.append(R_ORELSE)
+                    break
         if kind == INT and size > 0 and len(self.list_vars(ctx)) > 0:
             rules += [R_LEN, R_LEN]
         if len(vget) > 0:
@@ -13643,8 +13895,8 @@ struct Program(Movable):
         flat (`_`, names, `var` names, literals, `|`, `== e`): in a list
         pattern, one that needs the element type (a struct, initializer
         list, enum case or list pattern) doesn't get it ("cannot match
-        value of type <<NULL TYPE>>", a crash for an initializer list),
-        unless DECL_FUZZ_NO_LIST_ELEM_WORKAROUND=1. list_star: another
+        value of type <<NULL TYPE>>", a crash for an initializer list,
+        modular/modular#7844), unless DECL_FUZZ_NO_LIST_ELEM_WORKAROUND=1. list_star: another
         `*_`."""
         var et = self.list_elem(lty)
         var n = data.draw(integers(0, 3))
@@ -13833,13 +14085,47 @@ struct Program(Movable):
             form = 1
         if form == 1 and len(structs) == 0:
             form = 2
+        # (a live Optional variable is the subject a quarter of the time,
+        # half for the Optional kinds)
+        var live_opts = List[Int]()
+        for v in range(len(ctx.names)):
+            if (
+                self.tkind[ctx.types[v]] == OPT
+                and ctx.live[v]
+                and not ctx.excl[v]
+            ):
+                live_opts.append(v)
+        var opt_var = -1
+        if self.force_opt >= 0:
+            opt_var = self.force_opt
+            self.force_opt = -1
+            form = 3
+        elif len(live_opts) > 0 and data.draw(integers(0, 3)) < (
+            2 if self.opt_kind() else 1
+        ):
+            opt_var = live_opts[pick(data, len(live_opts))]
+            form = 3
         var oty = self.opt_type(data, ctx) if form == 3 else -1
+        if opt_var >= 0:
+            oty = self.opt_payload(ctx.types[opt_var])
+        elif form == 3:
+            # (half the time, all for the Optional kinds, the payload of
+            # one of the program's Optional types)
+            var pts = List[Int]()
+            for t in ctx.pool:
+                if self.tkind[t] == OPT:
+                    pts.append(self.opt_payload(t))
+            if len(pts) > 0 and (self.opt_kind() or data.draw(booleans())):
+                oty = pts[pick(data, len(pts))]
         if form == 3 and oty < 0:
             form = 2
         # (a temporary of the program's own `__union` or `__enum` types,
         # or a place of one)
         var si = self.draw_sum(data)
         var sp = self.draw_sum_place(data, ctx)
+        if opt_var >= 0:
+            si = -1
+            sp = -1
         if sp >= 0:
             si = self.tid[self.sum_place_ty(ctx, sp)]
         if si >= 0:
@@ -13853,6 +14139,7 @@ struct Program(Movable):
                 lts.append(t)
         if (
             form != 4
+            and opt_var < 0
             and len(lts) > 0
             and data.draw(integers(0, 3)) < (2 if self.list_kind() else 1)
         ):
@@ -13875,7 +14162,35 @@ struct Program(Movable):
         var none_seen = False
         if form == 3:
             ty = oty
-            e = self.opt_subject(data, ctx, oty)
+            # (half the time, all for the Optional kinds, if there's one: a
+            # variable of an Optional type over oty, frozen while the
+            # pattern's names are in scope (modular/modular#7840), or
+            # another Optional value of that type, a call's say)
+            var ovs = List[Int]()
+            var otys = List[Int]()
+            for t in ctx.pool:
+                if self.tkind[t] == OPT and self.opt_payload(t) == oty:
+                    otys.append(t)
+            for v in range(len(ctx.names)):
+                if has(otys, ctx.types[v]) and ctx.live[v] and not ctx.excl[v]:
+                    ovs.append(v)
+            if opt_var >= 0:
+                subj = opt_var
+                ctx.touched[subj] = True
+                name = ctx.names[subj].copy()
+                alias = subj
+            elif len(otys) > 0 and (self.opt_kind() or data.draw(booleans())):
+                if len(ovs) > 0 and data.draw(integers(0, 2)) > 0:
+                    subj = ovs[pick(data, len(ovs))]
+                    ctx.touched[subj] = True
+                    name = ctx.names[subj].copy()
+                    alias = subj
+                else:
+                    e = self.rvalue_subject(
+                        data, ctx, otys[pick(data, len(otys))]
+                    )
+            else:
+                e = self.opt_subject(data, ctx, oty)
         elif form == 0:
             subj = vars[pick(data, len(vars))]
             ctx.touched[subj] = True
@@ -13991,6 +14306,8 @@ struct Program(Movable):
                 )
                 if self.pats[p].kind == PK_SOME:
                     self.fresh_literals(data, self.pats[p].kids[0], used)
+                if subj >= 0 and len(binds) > 0:
+                    self.freeze(ctx, subj)
             else:
                 p = self.subject_pattern(data, ctx, ty, form == 0, binds)
                 p = self.maybe_as(data, ctx, p, ty, subj, binds)
@@ -14502,6 +14819,31 @@ struct Program(Movable):
             if len(kids) > 0:
                 text = String(self.cty(ty, ctx), "([", ", ".join(parts), "])")
             return self.add(E_LIST, 0, ty, kids^, [], text^)
+
+        if rule == R_OPT:  # `Optional[T](e)`, `Optional[T](None)`
+            var pt = self.opt_payload(ty)
+            var t = self.cty(pt, ctx)
+            if data.draw(integers(0, 3)) == 0:
+                return self.add(
+                    E_OPT, 0, ty, [], [], String("Optional[", t, "](None)")
+                )
+            var x = self.gen_typed(data, ctx, pt, max(size - 1, 0), P_OWNED)
+            var text = String("Optional[", t, "](", self.exprs[x].text, ")")
+            return self.add(E_OPT, 1, ty, [x], [], text^)
+
+        if rule == R_ORELSE:  # `o.or_else(d)`, o consumed
+            var os = List[Int]()
+            for o in ctx.pool:
+                if self.tkind[o] == OPT and self.opt_payload(o) == ty:
+                    os.append(o)
+            var o = os[pick(data, len(os))]
+            var half = max(size // 2, 0)
+            var r = self.gen_typed(data, ctx, o, half, P_OWNED)
+            var d = self.gen_typed(data, ctx, ty, half, P_OWNED)
+            var text = String(
+                self.exprs[r].text, ".or_else(", self.exprs[d].text, ")"
+            )
+            return self.add(E_ORELSE, 0, ty, [r, d], [], text^)
 
         if rule == R_LEN:  # `len(x)`, x a list or a `*name` view
             var vs = self.list_vars(ctx)
@@ -15871,6 +16213,21 @@ struct Program(Movable):
             for v in moved:
                 frame[v] = -1
             return self.new_value(-6, a, vals^)
+        if kind == E_ORELSE:
+            var moved = List[Int]()
+            var o = self.eval_arg(kids[0], frame, targs, moved)
+            var d = self.eval_arg(kids[1], frame, targs, moved)
+            for v in moved:
+                frame[v] = -1
+            if self.vtag[o] != -4:
+                raise Error("evaluator: or_else of a non-Optional")
+            self.stats[STAT_OR_ELSE] += 1
+            if self.vint[o] == 1:
+                return self.vkids[o][0]
+            return d
+        if kind == E_ISSOME:
+            var o = self.eval(kids[0], frame, targs)
+            return self.new_int(self.vint[o])
         if kind == E_LIST:
             var vals = List[Int]()
             var moved = List[Int]()
@@ -16609,6 +16966,8 @@ struct Program(Movable):
                 val = frame[self.stmts[s].target]
                 if val < 0:
                     raise Error("evaluator: match of a moved variable")
+                if self.vtag[val] == -4:
+                    self.stats[STAT_OPT_VAR] += 1
             else:
                 var moved = List[Int]()
                 val = self.eval_arg(e, frame, targs, moved)

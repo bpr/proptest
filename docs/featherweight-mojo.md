@@ -4352,7 +4352,7 @@ last]`). Probes on 1.3.0.dev2026112905:
   `append` to it, its reassignment or its move makes their next use
   "use of invalidated interior reference 'l["element"]'" (unlike a
   union's, #7840); a write `l[0] = 7` shows through them.
-- **Found** (draft issue `unfiled-mojo-issue-list-pattern-element-type.md`):
+- **Found** ([#7844](https://github.com/modular/modular/issues/7844)):
   an element pattern that needs the element type doesn't get it. On
   `List[S]`, `[S(f0=1, f1=x)]` is "cannot match value of type <<NULL
   TYPE>> against pattern type 'S'", `[{f0 = 1, f1 = x}]` crashes the
@@ -4406,6 +4406,78 @@ move, mutability, pattern and holder mutants, 300 path near misses) was
 all OK. (list_inval and list_copy get fewer programs than asked for:
 most drawn programs have no case for them, and are discarded.)
 
+## Optional variables, parameters and results
+
+Until now an Optional was only a pattern's temporary subject. Probes on
+1.3.0.dev2026112905:
+- **Values:** `Optional[S](e)`, `Optional[S](None)`; where Mojo converts
+  (arguments, a `return`, `var o: Optional[S] = ...`, an assignment) a
+  plain S or `None` too, through `@implicit` constructors. The one from S
+  takes an owned value: `g(s)` with a variable `s` of a type that isn't
+  ImplicitlyCopyable is "value of type 'S' cannot be implicitly copied"
+  (a temporary, `s.copy()` or `s^` works). An Optional of another type
+  is "cannot be converted from 'T' to 'Optional[S]'"; `var s: S = o`,
+  "cannot implicitly convert 'Optional[S]' value to 'S'".
+- **Capabilities:** `Optional[T]` has T's (`Optional[Int]` is
+  ImplicitlyCopyable; `var p = o` on an `Optional[S]` is "cannot be
+  implicitly copied"), and `o^` moves even an `Optional[Int]` (unlike an
+  enum's `^`, which copies).
+- **`or_else`** is `deinit self`: `o.or_else(d)` consumes o, so on a
+  variable or a read parameter of a type that isn't ImplicitlyCopyable
+  it's "cannot be implicitly copied", and `o.copy().or_else(d)` or
+  `o^.or_else(d)` work. `(1 if o else 0)` tests it. `value()` and `take()`
+  abort on an empty one at run time.
+- **Patterns on a variable:** `.Some(x)` names are read-only, `.Some(ref
+  x)` writes through; reassigning the variable while they're in scope
+  isn't caught (#7840). All of it works at compile time.
+
+In FM, half the programs (all for the Optional kinds) declare one or two
+Optional types (OPT, `Program.opts`) over Int (a third of the time), Res
+or a concrete Copyable struct (only ones that aren't ImplicitlyCopyable
+for the Optional kinds), unless DECL_FUZZ_NO_OPTIONALS=1. Like lists,
+they're types of functions' parameters and results and of locals (a
+quarter of the `var` statements, half for the Optional kinds), not of
+fields:
+- **Values:** `Optional[T](e)` and `Optional[T](None)` (E_OPT, now also
+  with the OPT type), copies and moves by T's capability, `o.or_else(d)`
+  (E_ORELSE, o drawn as an owned value: a copy, a move, or a temporary),
+  and in the checksum `(1 if o else 0)` (E_ISSOME).
+- **Implicit conversions:** an argument for an Optional parameter of a
+  call that isn't overloaded (a plain T could pick another overload)
+  is, a quarter of the time, an owned T or `None`. A type mutant never
+  puts a T where an `Optional[T]` goes.
+- **Patterns:** a `match` takes a live Optional variable as its subject
+  (try_stmt starts one now and then: `or_else` often moves them before
+  a `match` would), or another Optional value (a call's), with
+  `.Some(p)` and `.None` cases; a variable is frozen while the names are
+  in scope (#7840).
+
+| Kind | What | Mojo's error, or why it's valid |
+|---|---|---|
+| opt_implicit | an argument for an `Optional[S]` parameter that is a place of S, S not ImplicitlyCopyable | value of type 'S' cannot be implicitly copied |
+| near opt_implicit | the argument an owned S (a temporary or a move), any T for an ImplicitlyCopyable one, or `None` | converted implicitly |
+
+In 1,000 stage 2 programs (seed 9911), `or_else` runs 16,647 times in
+261 programs, a `match` on an Optional variable 1,407 times in 68, and
+Optional patterns 3,024 times in 239.
+
+**Validation**, on 1.3.0.dev2026112905. A first round (seeds
+10301-10306: 400 stage 2 programs, 22 opt_implicit mutants (few
+programs give it a chance: it needs a place of the payload type where
+an argument converts), 110 opt_implicit near misses, 400 mutants and
+400 near misses of all kinds, 300 type, copy, move and pattern mutants)
+found one generator bug, older than this step: a union's payload type
+`B0[S1]`, drawn before S1 gave up a conformance (draw_bindings), wasn't
+checked again ("'B0' parameter 'T' has 'Tr2' type, but value has type
+'AnyStruct[S1]'", 7 near misses); `well_formed` now looks into unions'
+payloads. With it fixed, 400 stage 2 programs, 400 mutants and 800 near
+misses of all kinds (seeds 10305, 10311-10313) were OK, and so was the
+rest of that round, run after the machine ran low on memory (seeds
+10314-10320): 159 opt_implicit mutants, 68 opt_implicit near misses,
+300 type, copy, move and pattern mutants, 200 list_star, list_inval and
+init_pat mutants, and 300 pattern, path, list_copy and init_order near
+misses.
+
 ## Beyond the paths
 
 Mojo features FM leaves out for now:
@@ -4442,5 +4514,8 @@ Mojo features FM leaves out for now:
   `while case` on a variable (its body assigns the place) and nested case
   patterns on places, a place assigned while names bound into it are in
   scope (once #7840 is fixed), generic unions, `|` of cases with bindings
-  (`.k1(x) | .k2(_, x)`), Optional variables and results, and clauses
-  in `comptime if`.
+  (`.k1(x) | .k2(_, x)`), and clauses in `comptime if`.
+- **More of Optional:** `.Some(ref x)` on variables, Optional fields,
+  `value()` and `take()` where the value is known to be there, `==`
+  between Optionals, implicit conversions in returns and assignments,
+  and payloads that are only Movable.
