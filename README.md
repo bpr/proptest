@@ -663,6 +663,13 @@ the rank invariants, including on union by rank's worst-case trees.
 `examples/skip_list.mojo` is a skip list with spans (as in Redis), whose
 nodes are raw allocations of different sizes; the test case chooses every
 node's level, so the model determines the whole structure.
+`examples/swarm_testing.mojo` translates TigerBeetle's "Swarm Testing
+Data Structures" from Zig, without proptest: an intrusive queue against
+a ring buffer, under random actions whose weights (a random subset of the
+actions, each weighted 1 to 100) are drawn once per run. The actions are
+the fields of a weights struct, read by reflection, and an action with
+no property doesn't compile. A planted bug (an 8-bit count) shows the
+point: uniform choice never reaches 256 queued items, and swarm runs do.
 
 ## How it works
 
