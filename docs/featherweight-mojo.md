@@ -4483,6 +4483,87 @@ rest of that round, run after the machine ran low on memory (seeds
 init_pat mutants, and 300 pattern, path, list_copy and init_order near
 misses.
 
+## More of Optional: `ref` payloads, `value()` and `take()`, `==`, conversions in returns and assignments
+
+Probes on 1.3.0.dev2026113005:
+- **`value()` and `take()`** abort on an empty Optional, so FM tests
+  first: `(o.value() if o else d)` and `(o.take() if o else d)`.
+  `value()` returns a reference: a payload that isn't ImplicitlyCopyable
+  needs `o.value().copy()` ("value of type 'S' cannot be implicitly
+  copied"). `take()` is `mut self`, so it needs a mutable Optional: on a
+  read parameter it's "invalid use of mutating method on rvalue of type
+  'Optional[S]'". It leaves o empty.
+- **`==` and `!=`** need an Equatable payload: `Optional[Int]`s compare
+  (also with `None`), and Optionals of a struct are "no matching method
+  in call to '__eq__'".
+- **Conversions:** `return s` and `o = s` convert S like an argument
+  does, and like an argument they take an owned value: `return s` of a
+  local `s` is "cannot be implicitly copied" (a `return` moves nothing
+  implicitly, converted or not), as is `o = s`.
+  `var o: Optional[S] = s` too.
+- **`.Some(ref x)`** on a variable writes through to its payload; on a
+  read parameter a write is "expression must be mutable in assignment".
+
+In FM:
+- **Values:** `(o.value() if o else d)` and `(o.take() if o else d)`
+  (E_OGET), for an expression of an Optional variable's payload type.
+  `o` is a place (read through a `ref` name now and then), and `d` runs
+  only when o is empty, so nothing is moved in it. `take()` needs a
+  mutable variable (not frozen by a pattern, a `try` or a `comptime if`)
+  untouched in the statement, which it then makes exclusive, as passing
+  it `mut` would; it isn't made where a guard or a pattern's `==` runs.
+  The evaluator empties o's place (through the `ref` names aliasing it).
+- **`==` and `!=`** of two `Optional[Int]` values, read (E_OEQ), as
+  `(1 if x == y else 0)`.
+- **Conversions:** `opt_implicit` (see above) now also draws the value
+  of a `return` of an Optional result, of an assignment to an Optional
+  place, and of a `var` of an Optional type (written `var vN:
+  Optional[S] = e`).
+- **Patterns:** in a `match` on an Optional variable, `.Some(ref bN)`
+  half of the time, as for a union place; a write through it (FM begins
+  the case's block with one, `ref_writes`) updates the variable's
+  payload.
+- For the Optional kinds, half of the signatures' pool types are
+  Optional types, so that read parameters of them are common.
+
+| Kind | What | Mojo's error, or why it's valid |
+|---|---|---|
+| opt_copy | `(o.value() if o else d)` for a payload that isn't ImplicitlyCopyable, without `.copy()` | value of type 'S' cannot be implicitly copied |
+| opt_take | `(o.take() if o else d)` on a read parameter | invalid use of mutating method on rvalue |
+| opt_eq | `==` or `!=` between Optionals of a struct | no matching method in call to '__eq__' |
+| opt_implicit | (now also) a `return`, an assignment or a typed `var` of an Optional type whose value is a place of S | value of type 'S' cannot be implicitly copied |
+| near ref_payload | (now also) a write through `.Some(ref bN)` | writes the variable's payload |
+
+The mutants aren't made in a ternary's branch or a constant `if`'s,
+which Mojo may drop unchecked.
+
+**Validation**, on 1.3.0.dev2026113005. A first round (seeds
+13001-13005: 400 stage 2 programs, 300 mutants of the Optional kinds,
+200 ref_payload and opt_implicit near misses, 300 mutants and 300 near
+misses of all kinds) was OK. In a second (seeds 13021-13024), two
+programs failed, both on generator bugs older than this step:
+- `p.isa[S1]()` on a parameter of conditional type, refined to its
+  Variant arm by a `comptime if`, in the dead branch of a ternary whose
+  condition only looks variable: `V2[n - 1].n - (n + 1) != V2[0].n` is
+  constant, so Mojo takes p for the first arm there (#7770). FM already
+  keeps conditional values out of such branches (`assume_dead`), but
+  missed refined variables in the `isa` ternary's subjects;
+  `dead_hidden` covers them, and Optional variables.
+- `B3[U](...).m1(...)`, m1 a default method of Tr0, where B3 conforms
+  to Tr1 (which refines Tr0) only `where conforms_to(T, Tr2)` and to
+  Tr0 through an `__extension`: Mojo ignores the extension, "lacking
+  evidence to prove correctness" (also on 1.3.0.dev2026111705; recorded
+  in `mojo-bugs/unfiled/ext-refined-cond`). FM no longer declares a
+  trait in an extension when the struct's conditional conformance's
+  trait refines it, unless DECL_FUZZ_NO_EXT_COND_WORKAROUND=1.
+
+With both fixed, a third round (seeds 13031-13035) was OK: 600 stage 2
+programs (`value()` 72 times and `take()` 101 times on present values,
+Optionals compared 1,667 times, `ref` payloads written 50 times), 400
+mutants of all kinds, 300 of the Optional kinds (231 opt_eq, 38
+opt_copy, 35 opt_implicit, 2 opt_take), 400 near misses of all kinds and
+300 ref_payload and opt_implicit near misses.
+
 ## Beyond the paths
 
 Mojo features FM leaves out for now:
@@ -4520,7 +4601,7 @@ Mojo features FM leaves out for now:
   patterns on places, a place assigned while names bound into it are in
   scope (once #7840 is fixed), generic unions, `|` of cases with bindings
   (`.k1(x) | .k2(_, x)`), and clauses in `comptime if`.
-- **More of Optional:** `.Some(ref x)` on variables, Optional fields,
-  `value()` and `take()` where the value is known to be there, `==`
-  between Optionals, implicit conversions in returns and assignments,
-  and payloads that are only Movable.
+- **More of Optional:** Optional fields, payloads that are only
+  Movable, `value()` and `take()` where the context knows the value is
+  there (after `if o:`, in a `.Some` case) rather than behind a test,
+  `==` with `None` and of enums, and `.Some(ref x)` on fields.
