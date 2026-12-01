@@ -4741,6 +4741,110 @@ opt_implicit, 69 opt_copy), 400 opt_none, ref_payload and opt_implicit
 near misses, 400 mut_reinit, maybe_moved and early_return near misses,
 and 400 mutants and 800 near misses of all kinds.
 
+## More of Optional: `for x in o`, `o[]`, defaults, enums, names in struct patterns
+
+Probes on 1.3.0.dev2026113005:
+- **`for x in o`** runs zero or one times. The borrowing form iterates
+  over a copy of o (`Optional.__iter__(ref self)` returns an iterator
+  over `self.copy()`), so the body may assign or move o (`o = None`,
+  `own(o^)`), and x keeps the old payload; it needs a Copyable payload
+  ("constraint failed: Cannot iterate over a non-copyable or non-movable
+  Optional"). x is read-only ("expression must be mutable in
+  assignment"), `for var x in o` an owned copy, and `for x in o^`
+  consumes o (any payload). `for ref y in o` compiles, but writes go to
+  the copy (`optional-for-ref-copy` below).
+- **`o[]`** is `o.value()` that raises `EmptyOptionalError[T]` (Writable,
+  so it converts to Error) on an empty Optional: in a function that
+  doesn't raise it's "cannot call function that may raise in a context
+  that cannot raise", in one that `raises X0` "cannot implicitly convert
+  'EmptyOptionalError[Int]' value to 'X0'", and in a `try` with only
+  typed handlers "unhandled error types in try body:
+  'EmptyOptionalError[Int]'". It's a reference, like `value()`.
+- **Defaults:** `o: Optional[S] = None`, `= S(4)` (converted),
+  `= Optional[S](S(5))`, and for a payload that is only Movable `= M(3)`
+  (materialized at each call, as other defaults are).
+- **Enums:** `Optional[N0]` of an `__enum` is Equatable (`n == N0.e1`,
+  `n != Optional[N0](N0.e0)`).
+- **Struct patterns on a variable:** `case T(f0=1, f1=.Some(z))` binds z
+  to the field's payload (read-only), and `.Some(ref z)` writes through
+  (`z.a = 8` changes `t.f1`).
+
+In FM:
+- **`for` over an Optional:** a quarter of the `for` loops (half for the
+  Optional kinds) are `for bN in o:` (S_FOR, target 3, unless
+  DECL_FUZZ_NO_OPT_FOR=1), o half the time a place of a Copyable
+  payload (any spelling), else an owned value (a copy, a move or a
+  temporary, drawn before the loop); half the time `for var bN`, which
+  the body may move (and then reinitializes). The loop variable is a
+  snapshot, as Mojo's copy makes it, and the place isn't frozen. The
+  evaluator runs the body once for a value. A loop exit drawn on the
+  loop variable (`if iN == k: break`) uses an Int of the body instead.
+- **`o[]`:** half the reads of a known value (`value_known`; all for
+  the Optional kinds) are `o[]` where an Error can go (a function that `raises`, or a `try` body,
+  whose handlers then end with `except:`), unless
+  DECL_FUZZ_NO_OPT_SUBSCRIPT=1; it never raises (E_OGET a = 4). Where no
+  Error can go, it's a raise_ctx mutant.
+- **Defaults:** `default_expr` makes an Optional's: `None`, or the
+  payload's default (a literal, or a constructor of a struct that isn't
+  counted), converted or as `Optional[T](d)` (unless
+  DECL_FUZZ_NO_OPT_DEFAULTS=1). Parameters of Optional types no longer
+  stop a function's defaults.
+- **Unions and enums as payloads:** the Optional types' payloads may be
+  the program's own unions and enums (declared before them; not for
+  fields, declared before the sums), unless DECL_FUZZ_NO_OPT_SUMS=1; a
+  sixth of them (outside the Optional kinds) are enums, which make
+  `x == y` (E_OEQ) on Optionals of enums as well as of Int, and opt_eq
+  mutants on Optionals of unions.
+- **Names in struct patterns:** a struct pattern's variable subject is,
+  half the time (always for the Optional kinds), one with an Optional
+  field (`pattern_var`); the pattern then has all its Optional fields
+  and a third of the others, and 3/4 of the Optional fields' patterns
+  are `.Some(p)` or `.None`. In such a pattern (not in a `guard`), an
+  Optional field's `.Some(p)` binds a name to the payload half the time
+  (unless DECL_FUZZ_NO_OPT_FIELD_BINDS=1): `ref
+  bN`, writing through like a `.Some(ref bN)` on a variable (an alias
+  the evaluator writes back), or a read-only name FM takes for a
+  snapshot. The variable is frozen while they're in scope (#7840), and
+  is their alias (a `mut` use of `ref bN` excludes it).
+
+**Found** (not filed, `mojo-bugs/unfiled/optional-for-ref-copy`): `for
+ref y in o` over an Optional variable compiles and binds a reference to
+a copy, so `y.a = 9` is lost (over a List it writes through); the same
+on every nightly back to 1.3.0.dev2026110305. It may be deliberate, but
+nothing warns. FM doesn't write `for ref` over an Optional.
+
+**Found** (not filed, `mojo-bugs/unfiled/guard-temp-accessor`): a
+`guard case` whose subject is a reference into a temporary through an
+accessor, `guard case S(f1=b) = g(x).f0_ref() else: ...` (or
+`g(x).f0_ref().f1`), fails to build at every optimization level:
+"operand #0 does not dominate this use" (at a
+`pop.stack_alloc.lifetime.end`). A value made from it, a plain field
+`g(x).f0`, and `if case` all build. It looks like #7690's family (a
+later clause on a temporary's field, at -O0), which FM already worked
+around by copying such a subject; the copy now covers this form in every
+clause (DECL_FUZZ_NO_GUARD_FIELD_WORKAROUND=1 lifts both). It turned up
+in a loop_exit/kwarg/deferred/pat_ref near-miss round (one program, a
+stage 2 part of it), so it's older than this step's forms; the cached
+nightlies before `guard` existed can't tell whether it's a regression.
+
+**Validation**, on 1.3.0.dev2026113005. A smoke round (180 programs,
+seeds 14071-14073) and round 8 (3,100 programs, seeds 14081-14087)
+were OK but for the guard-temp-accessor program (3 BUILD_FAILs, one
+program). Round 9, with the workaround and the odds above (seeds
+14101-14108), was all OK: 600 stage 2 programs (`for` over an Optional
+run 117 times in 36 programs), 400 mutants of the Optional kinds and
+raise_ctx (96 raise_ctx, 161 opt_eq on Optionals of structs and
+unions), 400 opt_none, ref_payload, opt_implicit and pat_ref near
+misses, 300 loop_exit, kwarg, deferred and pat_ref near misses, 400
+mutants and 400 near misses of all kinds, and 8,000 programs (stage 2
+and Optional near misses) of which only those binding `ref bN` into an
+Optional field were compiled. `o[]` runs rarely (in 3,000 generated
+stage 2 programs, 50 to 100 times in 8 to 21 programs: a known value in
+a function that raises Error), and names bound into an Optional field
+by a struct pattern on a variable rarer still (generated in 1-2% of
+programs, hardly ever matched when run): they're checked mostly by the
+compiler.
+
 ## Beyond the paths
 
 Mojo features FM leaves out for now:
@@ -4778,7 +4882,8 @@ Mojo features FM leaves out for now:
   patterns on places, a place assigned while names bound into it are in
   scope (once #7840 is fixed), generic unions, `|` of cases with bindings
   (`.k1(x) | .k2(_, x)`), and clauses in `comptime if`.
-- **More of Optional:** `==` of Optionals of enums, `.Some(p)` with
-  bindings in a struct pattern on a variable (deeper places), Optional
-  defaults for parameters, `for x in o` (zero or one iterations), and
-  `o[]`, which raises `EmptyOptionalError[T]` on an empty one.
+- **More of Optional:** `o[]` where it raises (an empty Optional's
+  `EmptyOptionalError[T]`, caught as an Error or by its own typed
+  handler), Optional fields of unions and enums, `.Some(p)` binding
+  deeper in a struct pattern on a variable (`f1=.Some(S(f0=bN))`), and
+  `for ref` over an Optional (see `optional-for-ref-copy` above).
