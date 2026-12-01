@@ -4564,6 +4564,73 @@ mutants of all kinds, 300 of the Optional kinds (231 opt_eq, 38
 opt_copy, 35 opt_implicit, 2 opt_take), 400 near misses of all kinds and
 300 ref_payload and opt_implicit near misses.
 
+## More of Optional: `if o:`, tests against `None`, known values
+
+Probes on 1.3.0.dev2026113005:
+- **Tests:** `if o:`, `if not o:`, `o is None`, `o is not None`, `o ==
+  None`, `o != None`, `None == o`, `None != o` and `~o` (`__invert__`,
+  true when empty) work on an Optional of any payload: `__eq__` and
+  `__ne__` with None need nothing of it, unlike `==` of two Optionals
+  (opt_eq). `None is o` is "'None' does not implement the '__is__'
+  method".
+- **Known values:** Mojo doesn't track what a test says: `o.value()` in
+  `if o:`'s body is a plain call (it would abort on an empty one), and
+  so is `o.take()`, which needs a mutable o as before ("invalid use of
+  mutating method on rvalue of type 'Optional[S]'" on a read parameter)
+  and leaves it empty. `var x = o.value()` of a payload that isn't
+  ImplicitlyCopyable is "value of type 'S' cannot be implicitly copied".
+  In a `.Some(ref x)` case of a `match` on o, `o.value()` sees the writes
+  through x.
+
+In FM:
+- **`if o:`** (S_IFSOME) on a live Optional variable (two chances in the
+  statement kinds, four for the Optional kinds), spelled in one of nine
+  ways (IFSOME_TEXTS), the negated ones with the branches the other way
+  round. As in `if v.isa[A]():`, o and the `ref`s to it are read-only in
+  both branches (`isa_ro`), so the branch where o holds a value knows it
+  throughout (Ctx.some). A third of the time (half for the Optional
+  kinds), where o is mutable, that branch begins with `var vN =
+  o.take()` (E_OGET, a = 3) instead, and then knows nothing.
+- **Known values:** where the context knows o holds a value (that
+  branch, or a `.Some` case of a `match` on o that froze it), an
+  expression of the payload type may be `o.value()` (E_OGET, a = 2;
+  `.copy()` when owned and not ImplicitlyCopyable), at any size. The
+  evaluator rejects the program (a generator bug) if o is empty there.
+- **Tests against None:** half the `R_OEQ` comparisons (all when the
+  pool has no `Optional[Int]`) test an Optional of any type against
+  None: `(1 if x == None else 0)`, `None != x`, `x is None`, `x is not
+  None`, ... (E_OEQ, a + 2). The checksum's test of an Optional variable
+  is spelled four ways.
+
+| Kind | What | Mojo's error, or why it's valid |
+|---|---|---|
+| opt_take | (now also) `var vN = o.take()` beginning `if o:`'s branch, o a read parameter | invalid use of mutating method on rvalue |
+| opt_copy | (now also) `o.value()` without `.copy()` where o is known to hold a value | value of type 'S' cannot be implicitly copied |
+| near opt_none | `x == None`, `x != None`, `None == x` or `None != x` for an Optional of a struct | `__eq__` with None needs nothing of the payload |
+
+**Found** (not filed, `mojo-bugs/unfiled/some-ref-copy`): in a
+`.Some(ref b)` case of a `match` on o, `b = o.value().copy()` is
+"aliasing values passed immutably to 'self' argument and constructed as
+a result in 'copy' call", a regression since 1.3.0.dev2026111316 (it
+compiles on 1.3.0.dev2026110305). Every other spelling of the same copy
+compiles: through `ref v = o.value()`, `b = b.copy()`, in a ternary,
+`o.value() = o.value().copy()`, or without `.copy()` for an
+ImplicitlyCopyable payload. FM doesn't write `o.value().copy()` while a
+`.Some(ref bN)` name into o is in scope, unless
+DECL_FUZZ_NO_SOME_REF_COPY_WORKAROUND=1.
+
+**Validation**, on 1.3.0.dev2026113005. A first round (seeds
+14001-14005: 400 stage 2 programs, 300 mutants of the Optional kinds,
+300 opt_none, ref_payload and opt_implicit near misses, 300 mutants and
+300 near misses of all kinds) found the bug above, in 4 near misses.
+With the workaround, a second round (seeds 14003, 14011-14015) was all
+OK: 600 stage 2 programs (`if o:` run 88 times in 10 programs, known
+values read 251 times in 14, Optionals compared with None 3,658 times in
+146), 400 mutants of the Optional kinds (307 opt_eq, 77 opt_copy, 27
+opt_take, against 2 opt_take in 300 before), 800 opt_none, ref_payload
+and opt_implicit near misses (492 opt_none), 400 mutants and 400 near
+misses of all kinds.
+
 ## Beyond the paths
 
 Mojo features FM leaves out for now:
@@ -4602,6 +4669,6 @@ Mojo features FM leaves out for now:
   scope (once #7840 is fixed), generic unions, `|` of cases with bindings
   (`.k1(x) | .k2(_, x)`), and clauses in `comptime if`.
 - **More of Optional:** Optional fields, payloads that are only
-  Movable, `value()` and `take()` where the context knows the value is
-  there (after `if o:`, in a `.Some` case) rather than behind a test,
-  `==` with `None` and of enums, and `.Some(ref x)` on fields.
+  Movable, `==` of Optionals of enums, `.Some(ref x)` on fields, `for x
+  in o` (zero or one iterations), and `o[]`, which raises
+  `EmptyOptionalError[T]` on an empty one.

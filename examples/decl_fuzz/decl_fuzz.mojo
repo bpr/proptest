@@ -544,14 +544,18 @@ comptime E_ORELSE = 26
 """`o.or_else(d)` (kids: the Optional o, owned, and d): o's payload, or
 d."""
 comptime E_ISSOME = 27
-"""`(1 if o else 0)` (kid o), the checksum's for an Optional variable."""
+"""`(1 if o else 0)` (kid o; or `o is not None`, `o != None`, `None !=
+o`), the checksum's for an Optional variable."""
 comptime E_OGET = 28
 """`(o.value() if o else d)` (a = 0; `o.value().copy()` for a payload
 that isn't ImplicitlyCopyable) or `(o.take() if o else d)` (a = 1, o a
-mutable variable, left empty): kids the place o, d."""
+mutable variable, left empty): kids the place o, d. Where the context
+knows o holds a value (Ctx.some), `o.value()` (a = 2, kids: o), or
+`o.take()` (a = 3, the value of an `if o:` body's first statement)."""
 comptime E_OEQ = 29
 """`(1 if x == y else 0)` (a = 0) or `!=` (a = 1) of two `Optional[Int]`
-values x and y (kids)."""
+values x and y (kids); a + 2 for x of any Optional type and y None (an
+E_OPT: `x == None`, `None == x`, `x is None`, and the negations)."""
 comptime OP_ISA = 99
 """An E_TERN's op for a condition `v.isa[A]()` (kids: the E_ISA twice,
 then the branches)."""
@@ -617,6 +621,23 @@ its S_CMCASE cases (body)."""
 comptime S_CMCASE = 22
 """`case k:`, `case k | l:` or `case _:` (a = how many literals, target and
 e2 = them), body."""
+comptime S_IFSOME = 24
+"""`if o:` on an Optional variable (target: its slot; e: its spelling; a:
+the condition's spelling, IFSOME_TEXTS), body the branch where o holds a
+value, orelse the other (written first for a negated spelling, a >=
+IFSOME_POS)."""
+comptime IFSOME_POS = 4
+comptime IFSOME_TEXTS: List[String] = [
+    "{}",
+    "{} is not None",
+    "{} != None",
+    "None != {}",
+    "not {}",
+    "{} is None",
+    "{} == None",
+    "None == {}",
+    "~{}",
+]
 comptime S_HSET = 23
 """A holder reassigned, `<name> = e` (a = 0: e another holder's text) or
 `<name> = hold(e)` (a = 1: e a place), name `hN` or `wN.h`: the place
@@ -865,7 +886,14 @@ comptime STAT_TAKE = 76
 """`o.take()` run (on a present value, in `(o.take() if o else d)`)."""
 comptime STAT_OPT_EQ = 77
 """Comparisons of Optionals (`==`, `!=`)."""
-comptime N_STATS = 78
+comptime STAT_IF_SOME = 78
+"""`if o:` statements run on Optional variables."""
+comptime STAT_OPT_KNOWN = 79
+"""`o.value()` and `o.take()` run where the context knows o holds a value
+(an `if o:` body, a `.Some` case)."""
+comptime STAT_OPT_NONE = 80
+"""Comparisons of Optionals with None (`o == None`, `o is None`, ...)."""
+comptime N_STATS = 81
 comptime STAT_NAMES: List[String] = [
     "own",
     "required",
@@ -945,6 +973,9 @@ comptime STAT_NAMES: List[String] = [
     "opt_value",
     "opt_take",
     "opt_eq",
+    "if_some",
+    "opt_known",
+    "opt_none",
 ]
 
 # Stage 3: ill-typed mutants (DECL_FUZZ_MUTANTS=1). Each program gets one
@@ -1411,7 +1442,11 @@ comptime NR_OPT_IMPLICIT = 39
 """An argument for an `Optional[T]` parameter that is a T, a temporary
 or a move (or any T for an ImplicitlyCopyable one), or `None`,
 converted implicitly."""
-comptime N_NR = 40
+comptime NR_OPT_NONE = 40
+"""`o == None`, `o != None` (or `None == o`, `None != o`) of an Optional
+of a struct, which isn't Equatable: `__eq__` with None needs nothing of
+the payload (unlike opt_eq)."""
+comptime N_NR = 41
 comptime NR_NAMES: List[String] = [
     "disjoint",
     "read_alias",
@@ -1453,6 +1488,7 @@ comptime NR_NAMES: List[String] = [
     "init_order",
     "list_copy",
     "opt_implicit",
+    "opt_none",
 ]
 comptime MARK_NEAR = "@@N@@"
 """In generated text, marks the line of the near miss."""
@@ -2059,6 +2095,10 @@ struct Ctx(Copyable):
     var isa: List[Int]
     """What the `isa` tests the context is in say: (v * 16 + alternative)
     * 2 + 1 if it's known from the `else` of a test of the other one."""
+    var some: List[Int]
+    """The Optional variables the context knows hold a value (in an `if
+    o:` body, or a `.Some` case of a `match` on o that froze it): read-only
+    there, so that it stays true."""
 
     def __init__(
         out self,
@@ -2114,6 +2154,7 @@ struct Ctx(Copyable):
         self.raised = []
         self.freeze_base = 0
         self.isa = []
+        self.some = []
         self.exit_catch = 0
         self.fin_type = -9
         self.fin_catch = 0
@@ -2640,6 +2681,7 @@ struct Program(Movable):
             or self.mutant == MU_OPT_TAKE
             or self.mutant == MU_OPT_EQ
             or self.near == NR_OPT_IMPLICIT
+            or self.near == NR_OPT_NONE
         )
 
     def opt_vars(self, ctx: Ctx, pt: Int, take: Bool) -> List[Int]:
@@ -8091,7 +8133,14 @@ struct Program(Movable):
                     self.int_ty,
                     [x],
                     [],
-                    String("(1 if ", ctx.names[v], " else 0)"),
+                    # (spelled four ways, by the slot)
+                    String(
+                        "(1 if ",
+                        materialize[IFSOME_TEXTS]()[v % IFSOME_POS].replace(
+                            "{}", ctx.names[v]
+                        ),
+                        " else 0)",
+                    ),
                 )
                 if sum < 0:
                     sum = e
@@ -10371,6 +10420,25 @@ struct Program(Movable):
             kinds += [S_ISA, S_ISA]
             if variant_kind:
                 kinds += [S_ISA, S_ISA, S_ISA]
+        # `if o:` on Optional variables
+        var some_vars = List[Int]()
+        for v in range(len(ctx.types)):
+            if (
+                ctx.live[v]
+                and not ctx.excl[v]
+                and self.tkind[ctx.types[v]] == OPT
+                and not self.dead_hidden(ctx, v)
+            ):
+                some_vars.append(v)
+        if (
+            len(some_vars) > 0
+            and ctx.depth < MAX_DEPTH
+            and ctx.no_exit == 0
+            and getenv("DECL_FUZZ_NO_OPT_VALUE") == ""
+        ):
+            kinds += [S_IFSOME, S_IFSOME]
+            if self.opt_kind():
+                kinds += [S_IFSOME, S_IFSOME]
         if len(set_vars) > 0:
             kinds.append(S_VSET)
         if ctx.depth < MAX_DEPTH:
@@ -10418,6 +10486,8 @@ struct Program(Movable):
             return self.cmatch_statement(data, ctx)
         if kind == S_ISA:
             return self.isa_statement(data, ctx, isa_vars)
+        if kind == S_IFSOME:
+            return self.ifsome_statement(data, ctx, some_vars)
         if kind == S_VSET:
             var v = set_vars[pick(data, len(set_vars))]
             var alts = self.alts_of(ctx.types[v])
@@ -11850,6 +11920,9 @@ struct Program(Movable):
             rules += [R_LIST, R_LIST]
         if kind == OPT:
             rules += [R_OPT, R_OPT]
+        var known = self.has_known(ctx, ty)
+        if known:
+            rules += [R_OGET, R_OGET]
         if size > 0:
             for o in ctx.pool:
                 if self.tkind[o] == OPT and self.opt_payload(o) == ty:
@@ -11868,12 +11941,11 @@ struct Program(Movable):
                             break
             if kind == INT and (
                 len(self.opt_int_types(ctx)) > 0
-                or (
-                    self.wants(MU_OPT_EQ)
-                    and len(self.opt_int_types(ctx, False)) > 0
-                )
+                or len(self.opt_int_types(ctx, False)) > 0
             ):
                 rules.append(R_OEQ)
+                if self.wants_near(NR_OPT_NONE):
+                    rules += [R_OEQ, R_OEQ]
         if kind == INT and size > 0 and len(self.list_vars(ctx)) > 0:
             rules += [R_LEN, R_LEN]
         if len(vget) > 0:
@@ -12561,6 +12633,166 @@ struct Program(Movable):
             ctx.ref_ro[b] = ro[b]
         var name = self.cty(alts[alt], ctx)
         return self.add_stmt(Stmt(S_ISA, v, ve, -1, alt, then^, orelse^, name^))
+
+    def ifsome_statement(
+        mut self, mut data: ConjectureData, mut ctx: Ctx, vars: List[Int]
+    ) raises -> Int:
+        """`if o:` (or `if o is not None:`, `if not o:`, `if o == None:`,
+        ... with the branches the other way round), whose branch where o
+        holds a value knows it (Ctx.some: `o.value()`, `value_known`). As
+        in `isa_statement`, o is read-only in both branches, and so are the
+        `ref`s to it. A third of the time (half for the Optional kinds)
+        that branch begins by taking the value out, `var xN = o.take()`,
+        where o is mutable; it then knows nothing. The opt_take mutant
+        takes it out of a read parameter."""
+        var muts = List[Int]()
+        for v in vars:
+            if (
+                ctx.kinds[v] != V_READ
+                and not ctx.fixed[v]
+                and not has(ctx.isa_ro, v)
+                and ctx.no_move == 0
+            ):
+                muts.append(v)
+        var odds = 3 if self.opt_kind() else 2
+        var take = False
+        var v: Int
+        if data.draw(integers(0, 5)) < odds and len(muts) > 0:
+            v = muts[pick(data, len(muts))]
+            take = True
+        else:
+            v = vars[pick(data, len(vars))]
+        var bad = False
+        var kind = ctx.kinds[v]
+        if self.wants(MU_OPT_TAKE) and self.opt_mutant_ok(ctx):
+            var ro = List[Int]()
+            for u in vars:
+                if (
+                    ctx.kinds[u] == V_READ
+                    and ctx.fixed[u]
+                    and not has(ctx.isa_ro, u)
+                ):
+                    ro.append(u)
+            if len(ro) > 0 and self.chance(data, MU_OPT_TAKE):
+                v = ro[pick(data, len(ro))]
+                kind = ctx.kinds[v]
+                take = True
+                bad = True
+        var spelling = pick(data, len(materialize[IFSOME_TEXTS]()))
+        ctx.new_statement()
+        ctx.touched[v] = True
+        var ve = self.spell(data, ctx, v, -1)
+        # (take writes: by name, not through a read-only binding)
+        var place = self.place_expr(ctx, v, -1) if take else -1
+        ctx.kinds[v] = V_READ
+        var n_isa_ro = len(ctx.isa_ro)
+        if kind != V_READ:
+            ctx.isa_ro.append(v)
+        var ro = ctx.ref_ro.copy()
+        for b in range(len(ctx.ref_var)):
+            if ctx.ref_var[b] == v:
+                ctx.ref_ro[b] = True
+        ctx.depth += 1
+        var mark = len(ctx.names)
+        var then = List[Int]()
+        if take:
+            ctx.new_statement()
+            var pt = self.opt_payload(ctx.types[v])
+            var text = String(self.exprs[place].text, ".take()")
+            var e = self.add(E_OGET, 3, pt, [place], [], text^)
+            if bad:
+                e = self.mark(e)
+                self.mutated = True
+            var name = String("v", ctx.counter)
+            ctx.counter += 1
+            ctx.push(name.copy(), pt, V_OWNED)
+            then.append(self.add_stmt(Stmt(S_VAR, -1, e, -1, 0, [], [], name^)))
+            then += self.gen_block(data, ctx, 2, False)
+        else:
+            ctx.some.append(v)
+            then = self.gen_block(data, ctx, 2, False)
+            _ = ctx.some.pop()
+        ctx.truncate(mark)
+        var orelse = self.gen_block(data, ctx, 2, False)
+        ctx.depth -= 1
+        ctx.kinds[v] = kind
+        ctx.isa_ro.resize(n_isa_ro, 0)
+        for b in range(min(len(ro), len(ctx.ref_ro))):
+            ctx.ref_ro[b] = ro[b]
+        return self.add_stmt(
+            Stmt(S_IFSOME, v, ve, -1, spelling, then^, orelse^, String())
+        )
+
+    def has_ref_name(self, ctx: Ctx, v: Int) -> Bool:
+        """Whether a live `ref` name a case pattern bound into v's place
+        (a `.Some(ref bN)`, writable) is in scope."""
+        for u in range(len(ctx.names)):
+            if ctx.alias_of[u] == v and ctx.kinds[u] == V_MUT and ctx.live[u]:
+                return True
+        return False
+
+    def has_known(self, ctx: Ctx, ty: Int) -> Bool:
+        """Whether the context knows an Optional variable over ty holds a
+        value (`value_known` can read it)."""
+        for v in ctx.some:
+            if (
+                v < len(ctx.types)
+                and ctx.live[v]
+                and not ctx.excl[v]
+                and self.opt_payload(ctx.types[v]) == ty
+            ):
+                return True
+        return False
+
+    def value_known(
+        mut self,
+        mut data: ConjectureData,
+        mut ctx: Ctx,
+        ty: Int,
+        pos: Int,
+    ) raises -> Int:
+        """`o.value()` (`.copy()` when owned and not ImplicitlyCopyable,
+        but for the opt_copy mutant) of a variable the context knows holds
+        a value of type ty (Ctx.some), or -1.
+
+        Not `o.value().copy()` while a `.Some(ref bN)` name into o is in
+        scope: `bN = o.value().copy()` is "aliasing values passed immutably
+        to 'self' argument and constructed as a result in 'copy' call"
+        since 1.3.0.dev2026111316 (mojo-bugs/unfiled/some-ref-copy),
+        unless DECL_FUZZ_NO_SOME_REF_COPY_WORKAROUND=1."""
+        var copies = pos == P_OWNED and self.cap_of(ty, ctx.bounds) == CAP_C
+        var workaround = (
+            copies and getenv("DECL_FUZZ_NO_SOME_REF_COPY_WORKAROUND") == ""
+        )
+        var vs = List[Int]()
+        for v in ctx.some:
+            if (
+                v < len(ctx.types)
+                and ctx.live[v]
+                and not ctx.excl[v]
+                and self.opt_payload(ctx.types[v]) == ty
+                and not (workaround and self.has_ref_name(ctx, v))
+            ):
+                vs.append(v)
+        if len(vs) == 0:
+            return -1
+        var v = vs[pick(data, len(vs))]
+        ctx.touched[v] = True
+        var oe = self.spell(data, ctx, v, -1)
+        var text = String(self.exprs[oe].text, ".value()")
+        var bad = False
+        if copies:
+            if (
+                self.wants(MU_OPT_COPY)
+                and self.opt_mutant_ok(ctx)
+                and self.chance(data, MU_OPT_COPY)
+            ):
+                bad = True  # (an opt_copy mutant: no `.copy()`)
+                self.mutated = True
+            else:
+                text += ".copy()"
+        var e = self.add(E_OGET, 2, ty, [oe], [], text^)
+        return self.mark(e) if bad else e
 
     def isa_tern(
         mut self,
@@ -14393,6 +14625,7 @@ struct Program(Movable):
             var n_isa = len(ctx.isa_ro)
             var ro = ctx.ref_ro.copy()
             var p: Int
+            var some_known = False
             if last:
                 p = self.add_pat(
                     PatNode(PK_WILD, ty, -1, -1, False, "", [], [])
@@ -14449,6 +14682,9 @@ struct Program(Movable):
                     self.fresh_literals(data, self.pats[p].kids[0], used)
                 if subj >= 0 and len(binds) > 0:
                     self.freeze(ctx, subj)
+                    # (frozen, a `.Some` case's subject holds a value
+                    # throughout its body)
+                    some_known = self.pats[p].kind == PK_SOME
             else:
                 p = self.subject_pattern(data, ctx, ty, form == 0, binds)
                 p = self.maybe_as(data, ctx, p, ty, subj, binds)
@@ -14483,7 +14719,11 @@ struct Program(Movable):
                 body += self.list_case_extra(
                     data, ctx, subj, subj_mut, n, binds
                 )
+            if some_known:
+                ctx.some.append(subj)
             body += self.gen_block(data, ctx, 2)
+            if some_known:
+                _ = ctx.some.pop()
             ctx.const_if -= cfold
             ctx.drop_refs(ctx.depth, n)
             ctx.truncate(n)
@@ -14986,6 +15226,11 @@ struct Program(Movable):
             return self.add(E_ORELSE, 0, ty, [r, d], [], text^)
 
         if rule == R_OGET:  # `(o.value() if o else d)`, `o.take()`
+            # (`o.value()` where o is known to hold a value)
+            if self.has_known(ctx, ty) and (size == 0 or data.draw(booleans())):
+                var k = self.value_known(data, ctx, ty, pos)
+                if k >= 0:
+                    return k
             var ts = self.opt_vars(ctx, ty, True)
             var take = len(ts) > 0 and data.draw(booleans())
             var vs = ts^ if take else self.opt_vars(ctx, ty, False)
@@ -15041,10 +15286,14 @@ struct Program(Movable):
             var e = self.add(E_OGET, Int(take), ty, [oe, d], [], text^)
             return self.mark(e) if bad else e
 
-        if rule == R_OEQ:  # `(1 if x == y else 0)`, x, y `Optional[Int]`s
+        if rule == R_OEQ:  # `(1 if x == y else 0)`, `(1 if x is None else 0)`
+            # (x, y `Optional[Int]`s; or x of any Optional type and None,
+            # half the time)
             var ots = self.opt_int_types(ctx)
-            var bad = False
             var others = self.opt_int_types(ctx, False)
+            var bad = False
+            var near = False
+            var none = False
             if (
                 len(others) > 0
                 and self.wants(MU_OPT_EQ)
@@ -15054,9 +15303,38 @@ struct Program(Movable):
                 ots = others^  # (an opt_eq mutant: of structs)
                 bad = True
                 self.mutated = True
+            elif (
+                len(others) > 0
+                and self.wants_near(NR_OPT_NONE)
+                and self.near_chance(data, NR_OPT_NONE)
+            ):
+                ots = others^  # (the near miss: of structs, with None)
+                near = True
+                none = True
+            elif len(ots) == 0 or data.draw(booleans()):
+                ots += others^
+                none = True
             if len(ots) == 0:
                 raise Error("STUCK")
             var ot = ots[pick(data, len(ots))]
+            if none:
+                var x = self.gen_typed(data, ctx, ot, max(size - 1, 0), P_READ)
+                var y = self.add(E_OPT, 0, ot, [], [], String("None"))
+                # (`is` only with None on the right; the near miss is about
+                # `__eq__` and `__ne__`)
+                var form = data.draw(integers(0, 3 if near else 5))
+                var ne = form % 2 == 1
+                var cmp: String
+                var xt = self.exprs[x].text.copy()
+                if form < 2:
+                    cmp = String(xt, " != None" if ne else " == None")
+                elif form < 4:
+                    cmp = String("None != " if ne else "None == ", xt)
+                else:
+                    cmp = String(xt, " is not None" if ne else " is None")
+                var text = String("(1 if ", cmp, " else 0)")
+                var e = self.add(E_OEQ, 2 + Int(ne), ty, [x, y], [], text^)
+                return self.mark_near(e) if near else e
             var half = max(size // 2, 0)
             var x = self.gen_typed(data, ctx, ot, half, P_READ)
             var y = self.gen_typed(data, ctx, ot, half, P_READ)
@@ -16444,8 +16722,14 @@ struct Program(Movable):
             if self.vtag[o] != -4:
                 raise Error("evaluator: value() of a non-Optional")
             if self.vint[o] == 0:
+                if a >= 2:
+                    raise Error(
+                        "evaluator: an Optional known to hold a value is empty"
+                    )
                 return self.eval(kids[1], frame, targs)
-            if a == 1:
+            if a >= 2:
+                self.stats[STAT_OPT_KNOWN] += 1
+            if a % 2 == 1:
                 self.stats[STAT_TAKE] += 1
                 self.write_place(kids[0], self.new_value(-4, 0, []), frame)
             else:
@@ -16456,12 +16740,12 @@ struct Program(Movable):
             var y = self.eval(kids[1], frame, targs)
             if self.vtag[x] != -4 or self.vtag[y] != -4:
                 raise Error("evaluator: == of a non-Optional")
-            self.stats[STAT_OPT_EQ] += 1
+            self.stats[STAT_OPT_NONE if a >= 2 else STAT_OPT_EQ] += 1
             var eq = self.vint[x] == self.vint[y] and (
                 self.vint[x] == 0
                 or self.vint[self.vkids[x][0]] == self.vint[self.vkids[y][0]]
             )
-            return self.new_int(Int(eq != (a == 1)))
+            return self.new_int(Int(eq != (a % 2 == 1)))
         if kind == E_LIST:
             var vals = List[Int]()
             var moved = List[Int]()
@@ -17079,6 +17363,14 @@ struct Program(Movable):
             if self.vint[x] == self.stmts[s].a:
                 return self.exec_block(self.stmts[s].body.copy(), frame, targs)
             return self.exec_block(self.stmts[s].orelse.copy(), frame, targs)
+        elif kind == S_IFSOME:
+            self.stats[STAT_IF_SOME] += 1
+            var x = self.eval(e, frame, targs)
+            if self.vtag[x] != -4:
+                raise Error("evaluator: `if o:` of a non-Optional")
+            if self.vint[x] == 1:
+                return self.exec_block(self.stmts[s].body.copy(), frame, targs)
+            return self.exec_block(self.stmts[s].orelse.copy(), frame, targs)
         elif kind == S_EXPR:
             if self.exprs[e].kind == E_MOVE:  # `_ = x^` keeps x alive
                 self.stats[STAT_MOVE] += 1
@@ -17581,6 +17873,21 @@ struct Program(Movable):
             return String(indent, "_ = ", self.exprs[s.e].text, "\n")
         if s.kind == S_VSET:
             return String(indent, s.name, "(", self.exprs[s.e].text, ")\n")
+        if s.kind == S_IFSOME:
+            var inner = String(indent, "    ")
+            var cond = materialize[IFSOME_TEXTS]()[s.a].replace(
+                "{}", self.exprs[s.e].text
+            )
+            var text = String(indent, "if ", cond, ":\n")
+            if s.a >= IFSOME_POS:
+                text += self.block_text(s.orelse, inner)
+                text += String(indent, "else:\n")
+                text += self.block_text(s.body, inner)
+            else:
+                text += self.block_text(s.body, inner)
+                text += String(indent, "else:\n")
+                text += self.block_text(s.orelse, inner)
+            return text^
         if s.kind == S_ISA:
             var inner = String(indent, "    ")
             var text = String(
