@@ -126,8 +126,14 @@ and RapidCheck (see `docs/ideas.md`).
 
 - Each test file ends with `TestSuite.discover_tests[__functions_in_module()]().run()`.
 - `tests/run_all.sh` sets `PROPTEST_DATABASE=none` and runs the files in
-  parallel, `PROPTEST_JOBS` at a time (default: the number of CPUs).
-- Compiling a test file takes about a minute (generic instantiation); tests run in seconds.
+  parallel, `PROPTEST_JOBS` at a time (default 2), each in a systemd scope
+  capped at `PROPTEST_MEM_MAX` (default 8G) when `systemd-run --user` works.
+- Compiling a test file takes about a minute (generic instantiation) and up to
+  ~6.5 GB; tests run in seconds. Raise `PROPTEST_JOBS` only if
+  `PROPTEST_JOBS` x 8 GB fits in free memory. Keep test files small: memory
+  grows with the generic instantiations in a file, and `test_strategies.mojo`
+  took 14 GB to compile before it was split into it, `test_combinators.mojo`,
+  `test_text.mojo` and `test_from_type.mojo` (now 6.0, 5.2, 2.6 and 3.4 GB).
 - `TestSuite`'s per-test timings overstate run time. Use `time` on a built
   binary when measuring performance.
 
