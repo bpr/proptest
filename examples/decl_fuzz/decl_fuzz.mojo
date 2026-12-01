@@ -277,6 +277,9 @@
 # unhandled mutant leaves a handler out; raise_ctx calls a raising
 # function where nothing catches it; raise_type raises another type than
 # declared; the unreachable near miss adds a handler that can't run.
+# `o[]` raises `EmptyOptionalError[T]` on an empty Optional, its own type
+# in a `try` (`except EmptyOptionalError[T] __as eN:`) and an Error out of
+# a `raises` function.
 #
 # A third of the methods raise too, in traits and structs; a struct's
 # implementation of a raising trait method may raise nothing instead, and
@@ -453,7 +456,7 @@ others): tid is the list type's. Not in any pool: only `len(name)`
 reads it."""
 comptime OPT = 14
 """`Optional[T]`, T Int, Res, a concrete struct (perhaps only Movable) or
-one of the program's own unions and enums (not in fields), as the type of
+one of the program's own unions and enums, as the type of
 variables, parameters (with defaults), results and fields: tid is OPT_BASE
 plus its index in Program.opts. (A temporary Optional subject's E_OPT
 has the payload's type.)"""
@@ -553,7 +556,9 @@ that isn't ImplicitlyCopyable) or `(o.take() if o else d)` (a = 1, o a
 mutable variable, left empty): kids the place o, d. Where the context
 knows o holds a value (Ctx.some), `o.value()` (a = 2, kids: o),
 `o.take()` (a = 3, the value of an `if o:` body's first statement), or
-`o[]` (a = 4, kids: o)."""
+`o[]` (a = 4, kids: o). Elsewhere `o[]` (a = 5, kids: o; `.copy()` for
+a payload that isn't ImplicitlyCopyable), which raises
+`EmptyOptionalError[T]` (eoe_code) on an empty o."""
 comptime E_OEQ = 29
 """`(1 if x == y else 0)` (a = 0) or `!=` (a = 1) of two Optional values
 x and y (kids) of an Equatable payload (Int or an enum); a + 2 for x of any Optional type and y None (an
@@ -588,11 +593,33 @@ comptime S_TRY = 11
 its line is marked (an unhandled mutant)."""
 comptime S_HANDLER = 12
 """`except Xk __as eN:` (target k, name eN), `except:` (target -1), or
-`except eN:` (target -1, e2 = 1: an Error binding); a = 1 for an
+`except eN:` (target -1, e2 = 1: an Error binding), or `except
+EmptyOptionalError[T] __as eN:` (target eoe_code(T)); a = 1 for an
 unreachable handler (marked: the near miss). Also a `try`'s `else` and
 `finally` clauses, last (target H_ELSE, H_FINALLY)."""
 comptime H_ELSE = -3
 comptime H_FINALLY = -4
+comptime EOE_BASE = -10
+"""Raise codes (FnDecl.raise_ty, Ctx.raised, a handler's target) at or
+below EOE_BASE stand for `EmptyOptionalError[T]` (what `o[]` raises on
+an empty Optional[T]): EOE_BASE - T (`eoe_code`)."""
+
+
+def eoe_code(t: Int) -> Int:
+    """The raise code of `EmptyOptionalError[T]` for payload type t."""
+    return EOE_BASE - t
+
+
+def is_eoe(r: Int) -> Bool:
+    """Whether raise code r is an `EmptyOptionalError[T]`'s."""
+    return r <= EOE_BASE
+
+
+def eoe_payload(r: Int) -> Int:
+    """The payload type T of raise code r (is_eoe)."""
+    return EOE_BASE - r
+
+
 comptime S_CIF = 13
 """`comptime if <prop>:` over the function's value parameter (a = its
 prop_key, name = its text), with body and orelse; outer variables are
@@ -901,8 +928,16 @@ comptime STAT_OPT_SUBSCRIPT = 82
 """`o[]` run (where the context knows o holds a value)."""
 comptime STAT_OPT_FIELD_BIND = 83
 """Names bound to an Optional field's payload in a struct pattern on a
-variable (`S(f1=.Some(bN))`)."""
-comptime N_STATS = 84
+variable (`S(f1=.Some(bN))`, or deeper: `S(f1=.Some(T(f0=bN)))`)."""
+comptime STAT_OPT_RAISE = 84
+"""`o[]` of an empty Optional run (raising `EmptyOptionalError[T]`)."""
+comptime STAT_OPT_CAUGHT = 85
+"""`EmptyOptionalError[T]` caught by its own typed handler."""
+comptime STAT_OPT_DEEP_BIND = 86
+"""Names bound inside an Optional field's payload pattern
+(`S(f1=.Some(T(f0=bN)))`, `.Some(.k1(ref bN))`) tried on a field
+holding a value."""
+comptime N_STATS = 87
 comptime STAT_NAMES: List[String] = [
     "own",
     "required",
@@ -988,6 +1023,9 @@ comptime STAT_NAMES: List[String] = [
     "opt_for",
     "opt_subscript",
     "opt_field_bind",
+    "opt_raise",
+    "opt_caught",
+    "opt_deep_bind",
 ]
 
 # Stage 3: ill-typed mutants (DECL_FUZZ_MUTANTS=1). Each program gets one
@@ -1543,6 +1581,7 @@ def raises_text(r: Int) -> String:
 
 
 comptime PRELUDE_HEAD = """from std.benchmark import black_box
+from std.collections.optional import EmptyOptionalError
 from std.utils import Variant
 from std.ffi import external_call
 
@@ -1994,6 +2033,12 @@ struct Ctx(Copyable):
     var taken: List[Int]
     """The places passed as `mut` in the current statement (v * 64 + f +
     1), for mutants that overlap them."""
+    var interior: List[Int]
+    """The variables a reference into an Optional payload of was read
+    from in the current statement (`o.value()`, `o[]`): it lives to the
+    end of the expression, and a `v.fN_mut()` or a call given a holder of
+    v (with its mutable origin) would be "use of invalidated interior
+    reference" (`spell` makes neither)."""
     var bounds: List[Int]
     var param_names: List[String]
     var rank: Int
@@ -2133,6 +2178,7 @@ struct Ctx(Copyable):
         self.touched = []
         self.excl = []
         self.taken = []
+        self.interior = []
         self.bounds = bounds^
         self.param_names = param_names^
         self.rank = rank
@@ -2227,6 +2273,7 @@ struct Ctx(Copyable):
             self.touched[i] = False
             self.excl[i] = False
         self.taken = []
+        self.interior = []
 
 
 def kind_of_conv(conv: Int) -> Int:
@@ -2305,9 +2352,10 @@ struct Program(Movable):
     """Dynamic counts per STAT_* kind (DECL_FUZZ_STATS=1 prints them)."""
     var aliases: List[Int]
     """In the evaluator, the `ref` names bound to payloads of union places
-    in the current frame, three entries each: the name's slot, the place's
-    expression, and the payload's index. A write to the slot writes the
-    place's payload too (write_place)."""
+    (or fields of an Optional field's payload) in the current frame, three
+    entries each: the name's slot, the place's expression, and the
+    payload's (field's) index. A write to the slot writes the place's
+    payload too (write_place)."""
     var literals: List[String]
     var literal_values: List[Int]
     var int_ty: Int
@@ -2437,6 +2485,9 @@ struct Program(Movable):
     is in scope)."""
     var opt_field_binds: List[Int]
     """The patterns of such names (for the statistics)."""
+    var opt_deep_binds: List[Int]
+    """The payload patterns binding names deeper in such a field
+    (`.Some(T(f0=bN))`, for the statistics)."""
     var kw_order: Dict[Int, List[Int]]
     """For a call of a function written with keywords or leaving out
     parameters with defaults, the parameter of each argument, as written
@@ -2603,6 +2654,7 @@ struct Program(Movable):
         self.opt_bind_subj = -1
         self.opt_bound = False
         self.opt_field_binds = []
+        self.opt_deep_binds = []
         self.ext_conforms_ok = (
             getenv("DECL_FUZZ_NO_EXT_CONFORMS_WORKAROUND") != ""
         )
@@ -3217,6 +3269,12 @@ struct Program(Movable):
         if kind == PARAM:
             return names[self.tid[ty]]
         if kind == ERR:
+            if is_eoe(self.tid[ty]):
+                return String(
+                    "EmptyOptionalError[",
+                    self.ty_str(eoe_payload(self.tid[ty]), names, self_print),
+                    "]",
+                )
             if self.tid[ty] < 0:
                 return "Error"
             return String("X", self.tid[ty])
@@ -5436,7 +5494,8 @@ struct Program(Movable):
                 )
                 fields.append(self.intern(SUM, si, -1))
             # a field of a new `Optional` type over an earlier type (Int,
-            # Res or a concrete struct) at least as capable as the struct,
+            # Res, a concrete struct, or a union or enum: unless
+            # DECL_FUZZ_NO_OPT_SUMS=1) at least as capable as the struct,
             # for a quarter of the structs (half for the Optional kinds),
             # unless DECL_FUZZ_NO_OPT_FIELDS=1
             if (
@@ -5445,10 +5504,16 @@ struct Program(Movable):
                 and data.draw(integers(0, 3)) < (2 if self.opt_kind() else 1)
             ):
                 var pts = List[Int]()
+                var sums_ok = getenv("DECL_FUZZ_NO_OPT_SUMS") == ""
                 for t in self.type_pool([], s):
                     var k = self.tkind[t]
                     if (
-                        (k == INT or k == RES or k == STRUCT)
+                        (
+                            k == INT
+                            or k == RES
+                            or k == STRUCT
+                            or (k == SUM and sums_ok)
+                        )
                         and not self.symbolic(t)
                         and self.cap_of(t, []) >= cap
                         and self.movable_ok(t)
@@ -10225,8 +10290,10 @@ struct Program(Movable):
         var acc = self.has_accessor(vty, f)
         if acc:
             texts.append(String(ctx.names[v], ".f", f, "_ref()"))
-        # `v.f<f>_mut()`, v mutable (ref_mut: read-only)
-        if self.has_mut_acc(vty, f) and not ctx.from_tuple[v]:
+        # `v.f<f>_mut()`, v mutable (ref_mut: read-only); not while a
+        # reference into an Optional payload of v is live (Ctx.interior)
+        var interior = has(ctx.interior, v)
+        if self.has_mut_acc(vty, f) and not ctx.from_tuple[v] and not interior:
             var mut_text = String(ctx.names[v], ".f", f, "_mut()")
             if ctx.kinds[v] != V_READ:
                 texts.append(mut_text^)
@@ -10245,9 +10312,13 @@ struct Program(Movable):
         # mojo-bugs/unfiled/holder-interior-twice, unless
         # DECL_FUZZ_NO_HOLDER_INTERIOR_WORKAROUND=1)
         var pk = self.tkind[self.place_ty(ctx, v, f)]
-        var no_holder = self.list_frozen(ctx, v) or (
-            (pk == OPT or pk == VARIANT)
-            and getenv("DECL_FUZZ_NO_HOLDER_INTERIOR_WORKAROUND") == ""
+        var no_holder = (
+            self.list_frozen(ctx, v)
+            or interior
+            or (
+                (pk == OPT or pk == VARIANT)
+                and getenv("DECL_FUZZ_NO_HOLDER_INTERIOR_WORKAROUND") == ""
+            )
         )
         for b in range(len(ctx.ref_names)):
             if ctx.ref_var[b] != v or (write and ctx.ref_ro[b]):
@@ -10996,6 +11067,7 @@ struct Program(Movable):
         var ofor = -1
         var opt_pt = -1
         var opt_var = False
+        var opt_ref = False
         if (
             not is_while
             and getenv("DECL_FUZZ_NO_OPT_FOR") == ""
@@ -11003,6 +11075,17 @@ struct Program(Movable):
         ):
             ctx.new_statement()
             ofor = self.opt_iterable(data, ctx, opt_pt, opt_var)
+            # (a third of the others `for ref bN`, unless
+            # DECL_FUZZ_NO_OPT_FOR_REF=1: a reference to the copy, which
+            # FM only reads, since writes are lost,
+            # mojo-bugs/unfiled/optional-for-ref-copy)
+            opt_ref = (
+                ofor >= 0
+                and not opt_var
+                and self.cap_of(opt_pt, ctx.bounds) >= CAP_C
+                and getenv("DECL_FUZZ_NO_OPT_FOR_REF") == ""
+                and data.draw(integers(0, 2)) == 0
+            )
         var name = String("b" if ofor >= 0 else "i", ctx.counter)
         ctx.counter += 1
         var n = len(ctx.names)
@@ -11019,6 +11102,9 @@ struct Program(Movable):
         var n_frozen = len(ctx.frozen)
         var n_isa = len(ctx.isa_ro)
         var ro = ctx.ref_ro.copy()
+        if opt_ref:
+            # (mutable to Mojo, read-only to FM: no mut_read mutant takes it)
+            ctx.isa_ro.append(n)
         if wcase:
             cs = self.wcase_clause(data, ctx, n, count, mv, wv, wr, wpre)
         if wpre >= 0:
@@ -11086,6 +11172,8 @@ struct Program(Movable):
             cs = ofor
             if opt_var:
                 name = String("var ", name)
+            elif opt_ref:
+                name = String("ref ", name)
         var loop = self.add_stmt(
             Stmt(S_FOR, target, cs, -1, count, body^, orelse^, name^)
         )
@@ -13049,23 +13137,26 @@ struct Program(Movable):
         var v = q // 64
         ctx.touched[v] = True
         var oe = self.spell(data, ctx, v, q % 64 - 1)
-        # half the time (always for the Optional kinds) `o[]` where an
-        # Error can go (it raises EmptyOptionalError on an empty one: never
-        # here), unless DECL_FUZZ_NO_OPT_SUBSCRIPT=1; for a raise_ctx
+        if not has(ctx.interior, v):
+            ctx.interior.append(v)
+        # half the time (always for the Optional kinds) `o[]` where its
+        # EmptyOptionalError can go (it raises one on an empty Optional:
+        # never here), unless DECL_FUZZ_NO_OPT_SUBSCRIPT=1; for a raise_ctx
         # mutant, where none can
         var sub = False
+        var code = eoe_code(ty)
         if getenv("DECL_FUZZ_NO_OPT_SUBSCRIPT") == "":
-            if self.raise_ok(ctx, -2) and (
+            if self.raise_ok(ctx, code) and (
                 self.opt_kind() or data.draw(booleans())
             ):
                 sub = True
-                if ctx.catching > 0 and not has(ctx.raised, -2):
-                    ctx.raised.append(-2)
+                if ctx.catching > 0 and not has(ctx.raised, code):
+                    ctx.raised.append(code)
             elif (
                 not bad
                 and self.wants(MU_RAISE_CTX)
                 and self.raise_ctx_here(ctx)
-                and not self.raise_ok(ctx, -2)
+                and not self.raise_ok(ctx, code)
                 and self.chance(data, MU_RAISE_CTX)
             ):
                 sub = True
@@ -13686,8 +13777,13 @@ struct Program(Movable):
         opt_bind_subj (unless DECL_FUZZ_NO_OPT_FIELD_BINDS=1): a name, a
         read-only reference to the payload that FM takes for a snapshot
         (the variable is frozen while it's in scope, #7840), or `ref bN`,
-        which writes through when the variable is mutable; else it's any
-        refutable pattern but a `var` name (#7767's form, as for an
+        which writes through when the variable is mutable; or, half the
+        time for a payload of a struct or sum type (unless
+        DECL_FUZZ_NO_OPT_DEEP_BINDS=1), a struct or case pattern on the
+        payload whose names bind deeper (`.Some(T(f0=bN, f1=ref bM))`,
+        `.Some(.k1(ref bN))`), with the payload's place, `v.f1.value()`
+        (an E_FIELD 0 of the field), for its `ref` names. Elsewhere p is
+        any refutable pattern but a `var` name (#7767's form, as for an
         Optional subject)."""
         var pt = self.opt_payload(ty)
         var none = data.draw(integers(0, 2)) == 0
@@ -13712,6 +13808,40 @@ struct Program(Movable):
             and getenv("DECL_FUZZ_NO_OPT_FIELD_BINDS") == ""
             and data.draw(booleans())
         ):
+            var pk = self.tkind[pt]
+            if (
+                getenv("DECL_FUZZ_NO_OPT_DEEP_BINDS") == ""
+                and (pk == SUM or self.pattern_ok(pt))
+                and data.draw(booleans())
+            ):
+                var pe = self.place_expr(ctx, sv, field)
+                var ppe = self.add(
+                    E_FIELD,
+                    0,
+                    pt,
+                    [pe],
+                    [],
+                    String(self.exprs[pe].text, ".value()"),
+                )
+                if not self.ref_payload_ok(ctx, sv):
+                    ppe = -1
+                var pm = ctx.kinds[sv] != V_READ
+                if pk == SUM:
+                    var all = List[Int]()
+                    for c in range(len(self.sums[self.tid[pt]])):
+                        all.append(c)
+                    kid = self.sum_pattern(
+                        data, ctx, self.tid[pt], all, binds, True, True, ppe, pm
+                    )
+                else:
+                    kid = self.struct_pattern(
+                        data, ctx, pt, False, 1, binds, True, True, ppe, pm
+                    )
+                self.opt_bound = True
+                self.opt_deep_binds.append(kid)
+                return self.add_pat(
+                    PatNode(PK_SOME, pt, -1, -1, False, "Some", [], [kid])
+                )
             var name = String("b", ctx.counter)
             ctx.counter += 1
             if self.ref_payload_ok(ctx, sv) and data.draw(booleans()):
@@ -13746,12 +13876,17 @@ struct Program(Movable):
         mut binds: List[Int],
         allow_var: Bool = True,
         brace_ok: Bool = True,
+        place_e: Int = -1,
+        place_mut: Bool = False,
     ) raises -> Int:
         """`Head(f0=p0, ...)` for some of ty's fields (at least one), or
         (a third of the time, all for the init kinds, with brace_ok) the
         initializer-list pattern `{f0 = p0, ...}` (PatNode.a = 1), whose
         type is the subject's. For init_order, the fields out of their
-        order; for init_pat, positional (b = -9) or one twice (b = -10)."""
+        order; for init_pat, positional (b = -9) or one twice (b = -10).
+        With place_e (the expression of the place matched, an Optional
+        field's payload), a third of the fields' patterns are `ref bN`,
+        which writes through when the place is mutable (place_mut)."""
         var fs = self.fields_of(ty)
         var fields = List[Int]()
         # (on a variable whose Optional fields' payloads it may bind:
@@ -13769,6 +13904,28 @@ struct Program(Movable):
             fields.append(pick(data, len(fs)))
         var kids = List[Int]()
         for f in fields:
+            if (
+                place_e >= 0
+                and getenv("DECL_FUZZ_NO_REF_PAYLOAD") == ""
+                and data.draw(integers(0, 2)) == 0
+            ):
+                var rname = String("b", ctx.counter)
+                ctx.counter += 1
+                var k = self.add_pat(
+                    PatNode(
+                        PK_REF,
+                        fs[f],
+                        place_e,
+                        Int(place_mut),
+                        True,
+                        rname^,
+                        [],
+                        [],
+                    )
+                )
+                binds.append(k)
+                kids.append(k)
+                continue
             kids.append(
                 self.sub_pattern(
                     data,
@@ -15211,7 +15368,8 @@ struct Program(Movable):
         mut self, mut data: ConjectureData, mut ctx: Ctx
     ) raises -> Int:
         """`try:` with handlers for the error types its body raises: typed
-        ones (`except Xk __as eN:`, whose bodies can read `eN.code`) in a
+        ones (`except Xk __as eN:`, whose bodies can read `eN.code`, or
+        `except EmptyOptionalError[T] __as eN:` for an `o[]`) in a
         random order, then perhaps `except:` for the rest (always for
         Error). Variables from outside are read-only in the body and the
         handlers (`freeze_base`). An unhandled mutant leaves out a typed
@@ -15226,7 +15384,8 @@ struct Program(Movable):
         ctx.raised = []
         ctx.catching += 1
         ctx.depth += 1
-        var body = self.gen_block(data, ctx, 3, False)
+        var body = self.opt_raise_stmt(data, ctx)
+        body += self.gen_block(data, ctx, 3, False)
         ctx.depth -= 1
         ctx.catching -= 1
         var raised = ctx.raised.copy()
@@ -15315,12 +15474,12 @@ struct Program(Movable):
                     if not caught:
                         left.append(r)
                 bt = left[0] if len(left) == 1 else -2
-            if (t >= 0 and not dead) or bound:
+            if (t != -1 and not dead) or bound:
                 ctx.push(name.copy(), self.intern(ERR, bt, -1), V_READ)
             var hb = List[Int]()
             if not dead:
                 hb = self.gen_block(data, ctx, 2, False)
-                if t >= 0 or bound:
+                if t != -1 or bound:
                     hb += self.reraise(data, ctx, n, bt, name, hb)
             ctx.depth -= 1
             ctx.truncate(n)
@@ -15352,6 +15511,49 @@ struct Program(Movable):
             Stmt(S_TRY, -1, -1, -1, mark, body^, handlers^, String())
         )
 
+    def opt_raise_stmt(
+        mut self, mut data: ConjectureData, mut ctx: Ctx
+    ) raises -> List[Int]:
+        """At the start of a `try` body, half the time (always for the
+        Optional kinds) `var vN = o[]` of an Optional place of a Copyable
+        payload (`.copy()` unless it's ImplicitlyCopyable), which raises
+        `EmptyOptionalError[T]` when o is empty (unless
+        DECL_FUZZ_NO_OPT_RAISE=1), or nothing. (`o[]` elsewhere, as an
+        expression, is mostly in code that doesn't run.)"""
+        if (
+            getenv("DECL_FUZZ_NO_OPT_RAISE") != ""
+            or getenv("DECL_FUZZ_NO_OPT_SUBSCRIPT") != ""
+        ):
+            return []
+        if not (self.opt_kind() or data.draw(booleans())):
+            return []
+        var qs = List[Int]()
+        for q in self.opt_places(ctx):
+            var t = self.opt_payload(self.opt_place_ty(ctx, q))
+            if self.cap_of(t, ctx.bounds) >= CAP_C and self.raise_ok(
+                ctx, eoe_code(t)
+            ):
+                qs.append(q)
+        if len(qs) == 0:
+            return []
+        ctx.new_statement()
+        var q = qs[pick(data, len(qs))]
+        var v = q // 64
+        ctx.touched[v] = True
+        var pt = self.opt_payload(self.opt_place_ty(ctx, q))
+        var oe = self.spell(data, ctx, v, q % 64 - 1)
+        var text = String(self.exprs[oe].text, "[]")
+        if self.cap_of(pt, ctx.bounds) == CAP_C:
+            text += ".copy()"
+        var e = self.add(E_OGET, 5, pt, [oe], [], text^)
+        var code = eoe_code(pt)
+        if not has(ctx.raised, code):
+            ctx.raised.append(code)
+        var name = String("v", ctx.counter)
+        ctx.counter += 1
+        ctx.push(name.copy(), pt, V_OWNED)
+        return [self.add_stmt(Stmt(S_VAR, -1, e, -1, 0, [], [], name^))]
+
     def reraise(
         mut self,
         mut data: ConjectureData,
@@ -15362,14 +15564,14 @@ struct Program(Movable):
         hb: List[Int],
     ) raises -> List[Int]:
         """For a third of the handlers binding the error (in slot; of type
-        Xt, or Error for t = -2), `raise eN^` at the end, where the error
-        goes; for MU_RAISE_TYPE, in a function raising another type. Not
-        after an exit."""
+        Xt, Error for t = -2, or an EmptyOptionalError's for an eoe_code),
+        `raise eN^` at the end, where the error goes; for MU_RAISE_TYPE, in
+        a function raising another type. Not after an exit."""
         if len(hb) > 0:
             var last = self.stmts[hb[len(hb) - 1]].kind
             if last == S_RETURN or last == S_BREAK or last == S_CONTINUE:
                 return []
-        var r = t if t >= 0 else -2
+        var r = t
         var bad = False
         if not self.raise_ok(ctx, r):
             if not (
@@ -15721,6 +15923,53 @@ struct Program(Movable):
             )
             if take:
                 ctx.excl[v] = True
+            # a third of the reads (two thirds for the Optional kinds) of
+            # a Copyable payload are `o[]` where its EmptyOptionalError can
+            # go, raising on an empty Optional (E_OGET a = 5), unless
+            # DECL_FUZZ_NO_OPT_RAISE=1; for a raise_ctx mutant, where it
+            # can't. (Not `o[].copy()` while a `.Some(ref bN)` name into o
+            # is in scope: some-ref-copy, as in `value_known`.)
+            if (
+                not take
+                and not bad
+                and not movable
+                and not (
+                    cap == CAP_C
+                    and self.has_ref_name(ctx, v)
+                    and getenv("DECL_FUZZ_NO_SOME_REF_COPY_WORKAROUND") == ""
+                )
+                and getenv("DECL_FUZZ_NO_OPT_RAISE") == ""
+                and getenv("DECL_FUZZ_NO_OPT_SUBSCRIPT") == ""
+            ):
+                var code = eoe_code(ty)
+                var sub = False
+                if self.raise_ok(ctx, code) and data.draw(integers(0, 2)) < (
+                    2 if self.opt_kind() else 1
+                ):
+                    sub = True
+                    if ctx.catching > 0 and not has(ctx.raised, code):
+                        ctx.raised.append(code)
+                elif (
+                    self.wants(MU_RAISE_CTX)
+                    and self.raise_ctx_here(ctx)
+                    and not self.raise_ok(ctx, code)
+                    and self.chance(data, MU_RAISE_CTX)
+                ):
+                    sub = True
+                    bad = True
+                    self.mutated = True
+                if sub:
+                    # (the reference into the payload lives to the end of
+                    # the expression, and a later `v.fN_mut()` would be
+                    # "use of invalidated interior reference": v is
+                    # exclusive for the rest of the statement, as for a
+                    # `take()`; within an `if o:` v is read-only instead)
+                    ctx.excl[v] = True
+                    var stext = String(self.exprs[oe].text, "[]")
+                    if cap == CAP_C:
+                        stext += ".copy()"
+                    var e = self.add(E_OGET, 5, ty, [oe], [], stext^)
+                    return self.mark(e) if bad else e
             var get = String(".take()") if take else String(".value()")
             if not take and movable:
                 # (no copy of a payload that is only Movable: an opt_copy
@@ -17052,8 +17301,8 @@ struct Program(Movable):
                     self.stats[STAT_REF_PAYLOAD] += 1
                     var pe = self.aliases[k + 1]
                     var u = self.read_place(pe, frame)
-                    if self.vtag[u] != -6 and self.vtag[u] != -4:
-                        raise Error("evaluator: a payload name of a non-union")
+                    if self.vtag[u] == -1:
+                        raise Error("evaluator: a payload name of an Int")
                     var kids = self.vkids[u].copy()
                     kids[self.aliases[k + 2]] = v
                     var nu = self.new_value(self.vtag[u], self.vint[u], kids^)
@@ -17197,16 +17446,22 @@ struct Program(Movable):
             if self.vtag[o] != -4:
                 raise Error("evaluator: value() of a non-Optional")
             if self.vint[o] == 0:
+                if a == 5:
+                    # (`o[]` raises EmptyOptionalError[T])
+                    self.stats[STAT_OPT_RAISE] += 1
+                    self.err_type = eoe_code(self.exprs[e].ty)
+                    self.err_value = self.new_value(-3, 0, [])
+                    raise Error("RAISE")
                 if a >= 2:
                     raise Error(
                         "evaluator: an Optional known to hold a value is empty"
                     )
                 return self.eval(kids[1], frame, targs)
-            if a >= 2:
+            if a >= 2 and a <= 4:
                 self.stats[STAT_OPT_KNOWN] += 1
-            if a == 4:
+            if a >= 4:
                 self.stats[STAT_OPT_SUBSCRIPT] += 1
-            if a % 2 == 1:
+            if a == 1 or a == 3:
                 self.stats[STAT_TAKE] += 1
                 self.write_place(kids[0], self.new_value(-4, 0, []), frame)
             else:
@@ -17642,6 +17897,8 @@ struct Program(Movable):
                 self.aliases += [len(frame), kid.a, 0]
             if has(self.opt_field_binds, node.kids[0]):
                 self.stats[STAT_OPT_FIELD_BIND] += 1
+            if has(self.opt_deep_binds, node.kids[0]):
+                self.stats[STAT_OPT_DEEP_BIND] += 1
             return self.match_pat(
                 node.kids[0], self.vkids[val][0], frame, targs
             )
@@ -17715,6 +17972,11 @@ struct Program(Movable):
             self.stats[STAT_INIT_PAT] += 1
         for i in range(len(node.kids)):
             var f = node.fields[i] if node.kind == PK_STRUCT else i
+            ref kid = self.pats[node.kids[i]]
+            if kid.kind == PK_REF and kid.push and kid.a >= 0:
+                # (`ref bN` into an Optional field's payload: its slot,
+                # next)
+                self.aliases += [len(frame), kid.a, f]
             if not self.match_pat(
                 node.kids[i], self.vkids[val][f], frame, targs
             ):
@@ -17774,6 +18036,7 @@ struct Program(Movable):
         the handler goes on); or, if the body finished without an exit,
         the `else` clause (likewise)."""
         var n = len(frame)
+        var na = len(self.aliases)
         var sig = SIG_NONE
         var finished = False
         try:
@@ -17782,6 +18045,8 @@ struct Program(Movable):
         except err:
             if String(err) != "RAISE":
                 raise err^
+            # (the payload names of patterns the error left are gone)
+            self.aliases.resize(na, 0)
         if finished:
             if sig != SIG_NONE:
                 return sig
@@ -17802,7 +18067,9 @@ struct Program(Movable):
             if ht != t and ht != -1:
                 continue
             self.stats[STAT_CATCH] += 1
-            if ht >= 0 or self.stmts[h].e2 == 1:
+            if is_eoe(ht):
+                self.stats[STAT_OPT_CAUGHT] += 1
+            if ht != -1 or self.stmts[h].e2 == 1:
                 frame.append(v)
             var hsig = self.exec_block(self.stmts[h].body.copy(), frame, targs)
             while len(frame) > n:
@@ -18518,6 +18785,17 @@ struct Program(Movable):
                     text += String(indent, "else:\n")
                 elif hs.target == H_FINALLY:
                     text += String(indent, "finally:\n")
+                elif is_eoe(hs.target):
+                    text += String(
+                        indent,
+                        "except EmptyOptionalError[",
+                        self.ty_str(eoe_payload(hs.target), [], -1),
+                        "] __as ",
+                        hs.name,
+                        ":",
+                        mark,
+                        "\n",
+                    )
                 elif hs.target >= 0:
                     text += String(
                         indent,

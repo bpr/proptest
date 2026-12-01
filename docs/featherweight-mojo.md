@@ -4845,6 +4845,117 @@ by a struct pattern on a variable rarer still (generated in 1-2% of
 programs, hardly ever matched when run): they're checked mostly by the
 compiler.
 
+## More of Optional: `o[]` that raises, Optional fields of unions, deeper names, `for ref`
+
+Probes on 1.3.0.dev2026113005:
+- **`EmptyOptionalError`:** `o[]` on an empty Optional raises
+  `EmptyOptionalError[T]` (in `std.collections.optional`, which a
+  program imports to name it). A typed handler needs a name, `except
+  EmptyOptionalError[Int] __as e:` (`except EmptyOptionalError[Int]:`
+  parses as a bare handler binding a name: "'for' loop variables must be
+  identifiers"). A bare `except e:` binds the error as its own type when
+  the body raises only it (`raise e^` then reaches an outer typed
+  handler), and as an Error when the body raises other types too. Out of
+  a function that `raises`, it's an Error: a typed handler around the
+  call is "unreachable 'except' clause" (a warning).
+- **Optional fields of unions and enums:** `var f2: Optional[U0]` works
+  like other Optional fields; in a struct pattern on a variable,
+  `T(f2=.Some(.k1(ref z, S(a=ref w))))` binds `ref` names into the
+  union's payloads, and writes through them change `t.f2`.
+- **Deeper names:** `T(f1=.Some(S(a=ref x, b=y)))` on a variable binds x
+  to the payload's field (writing through) and y read-only; so does the
+  initializer-list form `.Some({a = ref x, b = 3})`, and the same on a
+  field of a payload that is only Movable.
+- **`for ref y in o`** compiles over a variable, a read-only parameter
+  and a temporary, but y refers to a copy (`optional-for-ref-copy`
+  above); a payload that is only Movable is "Cannot iterate over a
+  non-copyable or non-movable Optional", as for `for y in o`.
+
+In FM:
+- **`o[]` that raises:** a third of the reads `(o.value() if o else d)`
+  of a Copyable payload (two thirds for the Optional kinds) are `o[]`
+  (`.copy()` when the payload isn't ImplicitlyCopyable) where its error
+  can go (E_OGET a = 5), unless DECL_FUZZ_NO_OPT_RAISE=1; where it can't,
+  it's a raise_ctx mutant. Such reads are mostly in code that doesn't
+  run, so half the `try` bodies (all for the Optional kinds) also start
+  with `var vN = o[]` of an Optional place (`opt_raise_stmt`). The
+  reference `o[]` returns lives to the end of its expression, and a
+  later `v.fN_mut()` there is "use of invalidated interior reference
+  'v.f4["value"]'" (Mojo is right: the `mut self` accessor could empty
+  the Optional), so v is exclusive for the rest of the statement, as for
+  `take()`. The error has its own raise code,
+  `eoe_code(T)` (`EOE_BASE - T`, below the Error's -2): `raise_ok` lets
+  it go into a `try` body or out of a function that `raises`, and a
+  `try` gets a typed handler for it, `except EmptyOptionalError[T] __as
+  eN:`, or leaves it to `except:` (whose name is then of its type if it's
+  the only one left, else an Error), as for X0 and X1; handlers re-raise
+  it (`raise eN^`) and unhandled mutants leave its handler out. Known
+  values' `o[]` (which never raise) record the same code now, so their
+  `try`s get typed handlers too. The evaluator raises it when the
+  Optional is empty; out of a `raises` function it becomes an Error, as
+  other errors do.
+- **Optional fields of unions and enums:** a struct's Optional field may
+  be over one of the program's unions and enums made before it, as
+  capable as the struct (unless DECL_FUZZ_NO_OPT_SUMS=1).
+- **Deeper names:** where an Optional field's `.Some(p)` would bind a
+  name (`opt_sub_pattern`, on a variable), half the time for a payload
+  of a struct or sum type p is instead a struct pattern or a case
+  pattern on the payload (unless DECL_FUZZ_NO_OPT_DEEP_BINDS=1). Its
+  names are read-only snapshots, as for a case pattern on a place, or
+  (a third of a struct's fields, half of a case's payloads) `ref bN`
+  into the payload's place: the field's `v.f1.value()`, an E_FIELD 0 of
+  the field, which the evaluator's aliases write back through. The
+  variable is frozen while they're in scope, as before.
+- **`for ref`:** a third of the `for bN in o` loops that aren't `for
+  var` (over a Copyable payload) are `for ref bN in o`, unless
+  DECL_FUZZ_NO_OPT_FOR_REF=1. FM only reads bN (writes would be lost), and
+  keeps it out of the mutants that take a read-only name for one Mojo
+  rejects writes to (`isa_ro`).
+
+The validation found three generator bugs, each in the first form of
+`o[]` that can run anywhere:
+- **A `mut self` accessor after `o[]`:** `self.f4_ref()[] <
+  self.f4_mut().or_else(100)` and `b2.f0_mut()[] != b2.f2_mut()...` are
+  "use of invalidated interior reference": the reference into the
+  payload is live to the end of the expression. A raising `o[]` makes
+  its variable exclusive for the rest of the statement.
+- **A holder call after a payload read:** `add(s.f1.value(), at(h).f0)`
+  (h a holder of s) is rejected the same way, on 1.3.0.dev2026111905
+  too: `at` is given s's mutable origin. Known values' reads made it
+  reachable before, but it needed a holder of the variable declared
+  where the value is known. After any bare read into an Optional
+  payload of v, `spell` makes neither a `v.fN_mut()` nor a holder
+  spelling of v in that statement (Ctx.interior). This also suggests
+  that `holder-interior-twice` above may be Mojo's rule rather than a
+  bug (its README has the details).
+- **some-ref-copy:** `b18 = p1[].copy()` with `.Some(ref b18)` of p1 in
+  scope is the some-ref-copy regression above, which `value_known`
+  already avoided for `o.value().copy()`; the raising `o[]` avoids it
+  too.
+
+The evaluator also forgets the `ref` payload names of patterns an error
+left (a `try` that catches it truncates `aliases`), which could have
+written a later variable in the same slot back into an old place.
+
+**Validation**, on 1.3.0.dev2026113005. Smoke rounds 10 and 11 found
+the three bugs above (5 and 19 BUILD_FAILs, in 1,200 and 1,250
+programs). Round 12 (seeds 14131-14133) and round 13 (seeds
+14141-14148) were all OK:
+- 600 stage 2 programs;
+- 5,000 programs (3,000 of the Optional near-miss kinds, 2,000 of stage
+  2) of which only those with this step's forms were compiled. `o[]`
+  raised 226 times in 82 programs, and its own typed handler caught 142
+  of those errors, in 48 programs;
+- 400 mutants of the Optional kinds, raise_ctx and unhandled;
+- 400 opt_none, ref_payload, opt_implicit and pat_ref near misses, and
+  300 unreachable, try_move and loop_exit ones;
+- 400 mutants and 400 near misses of all kinds.
+
+Deeper names in an Optional field's payload are rare (such pattern
+forms, some of them on temporaries, are in 21 of 1,000 generated
+programs of the Optional kinds) and were never tried on a field holding
+a value in these rounds: they're checked by the compiler only.
+
 ## Beyond the paths
 
 Mojo features FM leaves out for now:
@@ -4882,8 +4993,7 @@ Mojo features FM leaves out for now:
   patterns on places, a place assigned while names bound into it are in
   scope (once #7840 is fixed), generic unions, `|` of cases with bindings
   (`.k1(x) | .k2(_, x)`), and clauses in `comptime if`.
-- **More of Optional:** `o[]` where it raises (an empty Optional's
-  `EmptyOptionalError[T]`, caught as an Error or by its own typed
-  handler), Optional fields of unions and enums, `.Some(p)` binding
-  deeper in a struct pattern on a variable (`f1=.Some(S(f0=bN))`), and
-  `for ref` over an Optional (see `optional-for-ref-copy` above).
+- **More of Optional:** writes through `for ref` over an Optional
+  (once `optional-for-ref-copy` is settled), `.Some(p)` names deeper
+  than a field's payload (`f1=.Some(S(f0=.Some(bN)))`), and Optional
+  payloads of unions.

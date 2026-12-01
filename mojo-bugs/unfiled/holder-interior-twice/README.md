@@ -22,6 +22,23 @@ seems to be taken for a mutable access to v1 (`at` returns a reference
 with a mutable origin), which invalidates the first read's reference
 before the call.
 
+**Maybe intended:** a related form fails on 1.3.0.dev2026111905 as
+well: a payload read directly, then a call given a holder of the
+variable around it, `add(s.f1.value(), at(h).f0)` or `s.f1.value() +
+at(h).f0` (s a struct with an `Optional[Int]` field f1, h a holder of
+s), is "use of invalidated interior reference 's.f1["value"]'", pointing
+at the `at(h)` call. That one looks deliberate: `at` is given a pointer
+with s's mutable origin, so it could empty s.f1 while the reference into
+its payload is live, as a `mut self` accessor could (`s.f1.value() <
+s.f4_mut()`, rejected the same way). The holder call first (`add(at(h).f0,
+s.f1.value())`), a `ref` binding (`ref r = s`, `r.f0`) and a bare
+`Pointer` (`p[].f0`) are fine. By that rule the second `at(h)` in this
+repro may invalidate the first one's reference, and 1.3.0.dev2026113005
+may have closed a hole rather than opened one; still, `at(h)` only reads
+there, and the error points at a reference no write can reach. (Found
+2026-12-01 in the "Optional leftovers" step; decl_fuzz now avoids both
+forms, Ctx.interior.)
+
 **Command:** `pixi run mojo run mojo-bugs/unfiled/holder-interior-twice/repro.mojo`
 
 **Versions:** reproduces on 1.3.0.dev2026113005; compiles on
