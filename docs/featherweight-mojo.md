@@ -4631,6 +4631,116 @@ opt_take, against 2 opt_take in 300 before), 800 opt_none, ref_payload
 and opt_implicit near misses (492 opt_none), 400 mutants and 400 near
 misses of all kinds.
 
+## More of Optional: fields, payloads that are only Movable
+
+Probes on 1.3.0.dev2026113005:
+- **Fields:** a struct field `var f1: Optional[S]` works like an Optional
+  variable: `if t.f1:`, `t.f1.value()`, `t.f1.or_else(d)` (a copy of a
+  read field, `w.f1^.or_else(d)` moving it out, after which `w.f1 = e`
+  reinitializes it), `u.f1.take()` on a mutable variable, assignments
+  converting S and None (`u.f1 = S(3)`, `u.f1 = None`), and `match
+  u.f1:` with `.Some(ref x)`, which writes through to the field. In a
+  struct pattern, a field's pattern may be `.Some(p)` or `.None`
+  (`T(f1=.Some(x), f2=.Some(7))`), on a variable or a temporary.
+- **Movable payloads:** `Optional[M]` of a struct that is only Movable is
+  only Movable: `var p = o` and `own(o)` (a `var` parameter) are "value
+  of type 'Optional[M]' cannot be implicitly copied", `o.copy()` is
+  "invalid call to 'copy': violated constraint", and so is `o.or_else(d)`
+  without `^`. `o.value()` is a reference: reading through it works,
+  `var x = o.value()` and `(o.value() if o else M(2))` are "value of type
+  'M' cannot be implicitly copied". `o.take()`, `o^.or_else(d)`, `.Some(x)`
+  and `.Some(ref x)` (in a `match` on a variable), and conversions from
+  `m^` work; a `.Some(var x)` is "cannot be implicitly copied".
+
+In FM:
+- **Fields:** a quarter of the structs (half for the Optional kinds) get
+  a field of a new Optional type over an earlier type (Int, Res or a
+  concrete struct) at least as capable as the struct, unless
+  DECL_FUZZ_NO_OPT_FIELDS=1. An Optional place is now a variable or a
+  field of a live variable (`opt_places`, v * 64 + f + 1, as for sum
+  places): `(o.value() if o else d)`, `(o.take() if o else d)` (of a
+  mutable variable's field), `if o:` (S_IFSOME: the variable is read-only
+  in both branches, and the known place is recorded, Ctx.some) and
+  `match` subjects (a field's subject is its place expression; `.Some(ref
+  bN)` writes through it, and the variable is frozen while names are in
+  scope) all take fields. In a struct pattern, an Optional field's
+  pattern may be `.Some(p)` or `.None` (`opt_sub_pattern`), p any
+  refutable pattern but a `var` name; on a variable subject, binding
+  nothing (`_`, or an Int's literal). The checksum counts the presence of
+  Optional fields, `(1 if x.f1 else 0)`.
+- **Movable payloads:** Optional types' payloads may be only Movable,
+  unless DECL_FUZZ_NO_OPT_MOVABLE=1 (and so may the Optional fields of
+  Movable structs). The existing capability rules then move them (`o^`)
+  rather than copy them. `(o.value() if o else d)` and an owned
+  `o.value()` aren't made for them (only taken, or read through), but
+  for the opt_copy mutant.
+
+| Kind | What | Mojo's error, or why it's valid |
+|---|---|---|
+| opt_copy | (now also) `(o.value() if o else d)` or an owned `o.value()` for a payload that is only Movable | value of type 'M' cannot be implicitly copied |
+| opt_take | (now also) on a read parameter's field | invalid use of mutating method on rvalue |
+| opt_implicit | (now also) a place of a payload that is only Movable converted | value of type 'M' cannot be implicitly copied |
+
+**Found** (not filed, `mojo-bugs/unfiled/holder-interior-twice`): two
+reads of an Optional's payload through a holder in one call's arguments,
+`add(at(h).value(), at(h).value())`, are "use of invalidated interior
+reference 'v1["value"]'" since 1.3.0.dev2026113005 (they compile on
+1.3.0.dev2026111905); so are a Variant's, `add(at(h)[Int], at(h)[Int])`.
+The same reads through the variable or a `ref` binding compile, and so
+do a list element's through the holder. Known values and fields made
+such reads common. FM spells no Optional or Variant place through a
+holder, unless DECL_FUZZ_NO_HOLDER_INTERIOR_WORKAROUND=1.
+
+The validation also found older generator bugs, which the new forms made
+reachable or more frequent:
+- **sig mutants:** an implementation's result type changed to S where
+  the trait's was `Variant[S, ...]` or `Optional[S]`: both convert S
+  implicitly, so Mojo accepts the signature and reports the body's
+  return. No result type changes for a Variant result now, and none to
+  an Optional's payload.
+- **type mutants:** a Variant in place of a value of another type, in a
+  ternary's branch: Mojo converts the other branch with Variant's
+  `@implicit` constructor (ACCEPTED). No Variant replaces another type
+  now.
+- **Infinite types:** a struct `B1[T]` with a field of type
+  `Self.T.E0.E0` binding `E0 = B1[B3[Self.T.E0]]` (B3 the same): the
+  field of `B1[B1[X]]` grows at each expansion, and Mojo overflows its
+  stack (#7814). With a field of a nested associated type around, a
+  binding has at most one struct around an associated type now
+  (`assoc_depth`).
+- **Constant ternaries:** `sum_subject` and `opt_subject` drew a
+  ternary's branches before its condition, so with a constant one they
+  missed `hide_facts` (`U.make0` through a `where` in the dead branch is
+  "'Tr3' value has no attribute 'make0'", the #7770 comment); they draw
+  the condition first now. `opt_subject`'s payload was drawn as if
+  moves could happen there, too.
+- **A moved `mut` in a `try`'s handlers:** `mut_moved`, which keeps
+  raising calls and `raise` from leaving a function while a `mut`
+  argument is moved, took a `try`'s outer variables for read ones (the
+  `try` makes them read-only while it's drawn), so a handler could call
+  a raising method there ("use of uninitialized value 'self'", a
+  mut_reinit near miss); `Ctx.was_mut` keeps the declared convention
+  (an early return in a handler reinitializes such an argument now,
+  too).
+- **opt_copy at a discard:** `_ = o.value()` without `.copy()` isn't an
+  error (Mojo discards the reference), so no opt_copy mutant goes at the
+  root of `_ = e`.
+
+In 400 generated programs (seed 3), 185 have an Optional field and 33
+an Optional of a struct that is only Movable; `take()` and `value()`
+read a field 316 times.
+
+**Validation**, on 1.3.0.dev2026113005, in six rounds (seeds
+14021-14066). The first five found the bug and the generator bugs above
+(each failing configuration was run again after its fix). The sixth was
+all OK: 600 stage 2 programs (`if o:` run 479 times in 56 programs,
+known values read 615 times in 37, `take()` 86 times, `ref` payloads
+written 87 times, Optionals compared with None 4,323 times in 219), 400
+mutants of the Optional kinds (195 opt_eq, 80 opt_take, 71
+opt_implicit, 69 opt_copy), 400 opt_none, ref_payload and opt_implicit
+near misses, 400 mut_reinit, maybe_moved and early_return near misses,
+and 400 mutants and 800 near misses of all kinds.
+
 ## Beyond the paths
 
 Mojo features FM leaves out for now:
@@ -4668,7 +4778,7 @@ Mojo features FM leaves out for now:
   patterns on places, a place assigned while names bound into it are in
   scope (once #7840 is fixed), generic unions, `|` of cases with bindings
   (`.k1(x) | .k2(_, x)`), and clauses in `comptime if`.
-- **More of Optional:** Optional fields, payloads that are only
-  Movable, `==` of Optionals of enums, `.Some(ref x)` on fields, `for x
-  in o` (zero or one iterations), and `o[]`, which raises
-  `EmptyOptionalError[T]` on an empty one.
+- **More of Optional:** `==` of Optionals of enums, `.Some(p)` with
+  bindings in a struct pattern on a variable (deeper places), Optional
+  defaults for parameters, `for x in o` (zero or one iterations), and
+  `o[]`, which raises `EmptyOptionalError[T]` on an empty one.
