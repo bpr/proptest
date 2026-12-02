@@ -4956,6 +4956,109 @@ forms, some of them on temporaries, are in 21 of 1,000 generated
 programs of the Optional kinds) and were never tried on a field holding
 a value in these rounds: they're checked by the compiler only.
 
+## More of Optional: Optional payloads of unions, names deeper in a payload
+
+Probes on 1.3.0.dev2026113005:
+- **Optional payloads of unions:** `case k1(Optional[Int], S)` and
+  `case m0(Optional[M])` (M only Movable, in a Movable union) work. Case
+  patterns take `.Some(p)` and `.None` for them, nested
+  (`.k2(.Some(S(b=.Some(z))))`), on a temporary or a variable. On a
+  variable, `.k1(.Some(ref x), S(b=.Some(ref y)))` and `.m0(.Some(M(a=ref
+  q)))` write through.
+- **Names deeper in a payload:** `T(f1=.Some(S(a=ref x, b=.Some(ref
+  y))))` binds y to the payload of the payload's Optional field, and
+  writes through it change `t.f1.value().b`. So does a third level,
+  `T2(f0=.Some(T(f1=.Some(S(b=.Some(ref w))))))`, and the
+  initializer-list form `.Some({f1 = .Some(S(b = .None))})`.
+
+In FM:
+- **Optional payloads of unions:** a union's payloads may be of the
+  Optional types made before it: an earlier struct's Optional fields'
+  types, and, for the program's top-level unions, half the time (always
+  for the Optional kinds) a new `Optional` over Int, Res or a concrete
+  struct (unless DECL_FUZZ_NO_UNION_OPTS=1). Nothing else changes:
+  `sum_value` builds such a payload as any Optional value, and a case
+  pattern's payload pattern is already `.Some(p)` or `.None` for an
+  Optional (`opt_sub_pattern`; on a place, its names are read-only
+  snapshots, as for other payloads). Statistic `union_opt` counts the
+  Optional payloads that case patterns tried.
+- **Names deeper in a payload:** in the struct pattern on an Optional
+  field's payload (the previous step's deeper names), every Optional
+  field of the payload is in the pattern, and two thirds of those that
+  aren't `ref bN` get an `opt_sub_pattern` of their own whose name binds
+  the same way: a snapshot, `ref bN` into its place (`v.f1.value().f0`,
+  an E_FIELD of the payload's E_FIELD 0, which the evaluator's aliases
+  write back through), or, for a struct or union payload, a pattern
+  deeper still (unless DECL_FUZZ_NO_OPT_DEEPER=1). Statistic
+  `opt_deeper` counts them tried on a field holding a value.
+- **More of both, for the Optional kinds:** such names need an Optional
+  field over a struct that has one, which was rare, so for the Optional
+  kinds a struct gets an Optional field whenever an earlier struct has
+  one, over such a struct half the time, and the pattern on an Optional
+  field's payload with an Optional field is always a struct pattern.
+
+The smoke round found a generator bug that wasn't about Optional, made
+reachable by compiling more programs with unions: in a body with a
+`where`, the dead branch of a constant ternary (where `hide_facts`
+hides the facts, #7770's form) turned the #7811 workaround off with
+them, so `B0[T](p0, p0, ...)` went without `.copy()` and Int ternaries
+were drawn there: "cannot implicitly convert 'T(Tr1)' value to 'T'".
+The places keep their refined type in such a branch, so
+`where_workaround` now holds while facts are hidden (`where_hidden`).
+
+The first round found one from the previous step: a typed `except
+EmptyOptionalError[T] __as eN:` handler could be drawn as if it were a
+bare one binding the error (the test was `target < 0`, from before
+negative codes other than -1), so the error took the Error type when
+other types were left, and its `raise eN^` recorded an Error that Mojo
+doesn't see. The outer `try` then got an `except:` for it that Mojo
+finds unreachable, and one that uses a variable is "use of
+uninitialized value" (#7812). Seven BUILD_FAILs in 600 programs, one
+program; the test is `target == -1` now.
+
+Round 16 found the "invalidated interior reference" rule of the previous
+step through a pattern's name: `S1(v0[], at(pass_h(h6)), ...)` and
+`at(pass_h(h1)) = p2.value()`, where the holder holds a `.Some(ref bN)`
+name into the Optional (so it has the Optional's origin), and a raising
+`o[]` hadn't marked its variable either. `spell` now treats a name whose
+`Ctx.alias_of` variable has a live payload reference as that variable
+(no holder, no `_mut()` accessor), and the raising `o[]` adds its
+variable to `Ctx.interior`. (An assignment's value is drawn before its
+target, so `at(h) = p.value()` is covered.) Nine BUILD_FAILs in 3,000
+programs, seven programs.
+
+**Found** (not filed, `mojo-bugs/unfiled/tmatch-dead-else`): in a
+function `where n < 2`, a `comptime match T:` on a type parameter in the
+`else` of `comptime if n <= 1:` (dead, by the `where`) is "'Tr0' value
+has no attribute '_enum_case_names'", on 1.3.0.dev2026111905 too. The
+same match is fine in a live branch and in the dead `else` of a literal
+condition, and a `comptime match n + 1:` there compiles. One stage 2
+program in 600 (round 16). The generator draws no type match in such an
+`else` (`Program.in_dead_else`; DECL_FUZZ_NO_DEAD_TMATCH_WORKAROUND=1
+lifts it).
+
+**Validation**, on 1.3.0.dev2026113005, rounds 14 to 18 (seeds
+14161-14204); `build/only_new.sh` compiles only the programs with a
+union over an Optional, a name in an Optional field's payload pattern,
+or a deeper one, and `build/only_deeper.sh` only those with a deeper
+one. The rounds found the four bugs above, each fixed and its round
+re-run with the same seed (all OK). Round 18 and the parts of rounds 15
+to 17 the fixes didn't touch were all OK:
+- 2,400 stage 2 programs;
+- 12,000 filtered programs of the Optional near-miss kinds (unions with
+  an Optional payload are in about a quarter of them: case patterns
+  tried 2,000 such payloads in 20,000 programs);
+- 20,000 more of which only the 14 with a deeper name were compiled;
+- 1,200 Optional and pattern mutants and 800 near misses, 400
+  unreachable, try_move and loop_exit near misses and 400 raise_ctx,
+  unhandled and raise_type mutants;
+- 1,200 mutants and 1,200 near misses of all kinds.
+
+Deeper names are rare even for the Optional kinds (about one program in
+1,400, in three distinct forms, none with a `ref` name) and never ran
+on a field holding a value: the compiler checks them, the evaluator
+doesn't. Names one level down (`.Some(S(...))` on a field) ran 54 times.
+
 ## Beyond the paths
 
 Mojo features FM leaves out for now:
@@ -4994,6 +5097,6 @@ Mojo features FM leaves out for now:
   scope (once #7840 is fixed), generic unions, `|` of cases with bindings
   (`.k1(x) | .k2(_, x)`), and clauses in `comptime if`.
 - **More of Optional:** writes through `for ref` over an Optional
-  (once `optional-for-ref-copy` is settled), `.Some(p)` names deeper
-  than a field's payload (`f1=.Some(S(f0=.Some(bN)))`), and Optional
-  payloads of unions.
+  (once `optional-for-ref-copy` is settled), and `ref` names in a union
+  place's Optional payload (`.k1(.Some(ref bN))`, whose place FM has no
+  expression for).
