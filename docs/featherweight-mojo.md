@@ -5257,6 +5257,118 @@ stage 2 programs and 400 mutants, all OK. The soak ran 12 runs of 1,500
 alongside, on the builds of the day; everything it found is fixed
 above, and its last three runs passed.
 
+## List loops: `for bN in l`, `for ref`, `for var`
+
+Probes on 1.3.0.dev2026113005 (List's iterator, `_ListIter`, holds a
+pointer to l's buffer and the length at the start):
+- **`for x in l:`** binds x as an immutable reference to each element
+  (`x = 5`: "expression must be mutable in assignment"; `x^`:
+  "expression does not designate a value with an origin"). A write
+  `l[k] = e` or `l[k].f0 = e` in the body shows through x, in this
+  iteration and the later ones (`for x in l: l[1] = R(7); print(x.v)`
+  prints the new value on the second iteration).
+- **`for ref x in l:`** is a mutable reference when l is mutable (`x +=
+  1` writes the element), read-only over a read-only list ("expression
+  must be mutable in assignment"). `for var x in l:` copies, only an
+  ImplicitlyCopyable element ("cannot be implicitly copied" for a
+  Copyable struct). Over a value (`for x in List[Res]([...]):`), the
+  owning iterator gives each element: x is owned (`x^` compiles). All
+  of it works at compile time too.
+- **Aliasing:** `l[0] = x.copy()` in the body is "aliasing values
+  passed immutably to 'self' argument and constructed as a result in
+  'copy' call", for `for x` and `for ref x` alike (x may be l[0]), as
+  for a `ref` name's assignment above; `l[0] = l[1].copy()`, `l[0] =
+  Res(x.val)` and `l[0].val = x.val` compile.
+
+**Found** (not filed, `mojo-bugs/unfiled/list-for-invalidation`): an
+`l.append(e)` or a reassignment `l = List[Int](...)` in the body doesn't
+invalidate x: its next use compiles and reads freed memory (`for x in
+l: l.append(1); print(x)` prints 0, 2, 3), and so do the iterator's
+remaining steps. A name a list pattern binds is "use of invalidated
+interior reference" there, as expected. For a field, `for y in s.f1: s
+= S(...); print(y)` is rejected, with an odd message ("field
+'s.f1._storage._alloc' destroyed out of the middle of a value"). Also
+on 1.3.0.dev2026111905 and 1.3.0.dev2026111316. Found probing before
+generating them.
+
+In FM, a quarter of the `for` loops that aren't over an Optional (3/4
+for the list kinds, which also draw more loops) are over a list
+(S_FOR, target 4; `list_iterable`, unless DECL_FUZZ_NO_LIST_FOR=1):
+- **The list:** half the time (two thirds for the list kinds) a list
+  place (`list_places`; half of those a mutable one, if there's one),
+  else a value (a temporary, a copy or a move), whose elements are
+  values of their own (the name is in isa_ro: owned to Mojo, so no
+  read-variable mutant takes it). For the list kinds, half the loops are over a
+  new list, `var vN = List[E]([...])` just before the loop, since
+  mutable list places are rare where loops are drawn.
+- **In place:** `for bN` (read-only, V_READ), a third of the time `for
+  ref bN` (V_MUT when the place is mutable to FM and Mojo, as a
+  pattern's `ref` name, `ref_payload_ok`; else read-only, in isa_ro),
+  and for an ImplicitlyCopyable element a third `for var bN` (a copy,
+  V_OWNED). The name's `alias_of` is the list's variable, it's in
+  `elem_names` (hold_set, see above), and in `Program.for_names`. The
+  variable is frozen for the loop, so the body never appends to the
+  list, reassigns it, moves it or passes it `mut` (the bug above); it
+  knows the list has an element (`Ctx.lens`), and when the list was
+  mutable, `l[k] = e` (S_ISET) may assign elements while the loop's
+  name is in scope (`known_lens` doesn't count `for_names` as a
+  pattern's snapshot names; the value of `l[k] = e` doesn't read
+  them). Half the loops over a place that can be
+  written begin with a write: `bN = e` through a writable `for ref`
+  name (two thirds of the time, `ref_writes`), else `l[k] = e`, without
+  moves (the next iteration would see them).
+- **The evaluator:** a loop over a place reads the element at each
+  iteration's start, the length taken at the loop's start. The loop's
+  name is an alias of element i (`aliases`, so `for ref` writes go
+  back into the list, as a pattern's `ref` name) and a list loop alias
+  (`Program.loop_aliases`, saved across calls and cut back when the body
+  raises): after every write to a variable, `write_place` refreshes the
+  names from their lists, so they see `l[k] = e`. Statistics
+  `list_for` (iterations over a place) and `list_for_ref` (writes
+  through a `for ref` name).
+- The read-variable mutants (assign_read, mut_read, move_read) may take
+  a read-only loop name as they take any read local.
+
+**Found by validation** (rounds 26 and 27, seeds 14271-14285), all
+generator bugs:
+- `l[0] = bN.copy()` with bN a loop name into l: the aliasing above
+  (7 reports of 3 programs). `index_set_stmt`'s value no longer reads names into l.
+- A loop over a value: its name is owned to Mojo, so a move_read
+  mutant's `b1^` compiled (3 WRONG_LINE, one program). It's in isa_ro now. The
+  Optional loops (`for bN in o:`, "More of Optional") had the same
+  bug, unseen until a round of read mutants: an Optional loop's name
+  is immutable but owned, over a place too (`for b in o: var x = b^`
+  compiles; 7 ACCEPTED). Their names are in isa_ro too.
+- Iterating a mutable list takes it `mut` (`__iter__(ref self)`), so a
+  pattern's names into it are invalidated: `case [a, *_]: for x in l:
+  ...; print(a)` is "use of invalidated interior reference
+  'l["element"]'" (over a read-only list it compiles; nested loops over
+  one list do too). Found as `for b9 in b7.f0:` over a temporary's `as`
+  name, mutable to Mojo (5 near misses, 3 programs). `list_iterable` leaves out a
+  list a pattern's names refer into.
+- From the step before: a holder of a list place (`hold(p0.f3_ref())`)
+  while a pattern's names refer into the list, in a `comptime if`. FM
+  makes outside variables read-only there, so `freeze` didn't put the
+  `mut` parameter p0 in isa_ro, and `list_frozen` missed it (5
+  reports of 2 programs). It now also checks `Ctx.frozen`.
+- A stage 2 program (1 in 600) hit #7835 through an argument:
+  `g0[3, (Self if (-1 + 0) < Self.n - 1 else S1)](..., self)`, a `var`
+  parameter whose type is a type parameter bound to a conditional type,
+  in a method whose `where` decides it, is "cannot implicitly convert
+  'V0[n]' value to 'V0[n]'"; `self.copy()` compiles. The
+  `.copy()` workaround for returns (DECL_FUZZ_NO_COND_COPY_WORKAROUND)
+  now covers `var` arguments of a conditional type too.
+
+**Validation.** Smoke rounds 24 and 25 (seeds 14251-14264, 1,800
+programs, all OK) showed list loops over places were rare and never
+began with a write, hence the new lists before loops and the leading
+writes. Rounds 26 and 27 (seeds 14271-14285) found the bugs above. Round
+28 (seeds 14291-14296), with them fixed, was all OK: 1,500 programs with
+list loops (DECL_FUZZ_LISTS=1; at run time 547 iterations over a list
+place in 101 programs, 255 writes through a `for ref` name in 18, 454
+element writes in 77), 400 read-variable mutants, 400 near misses and
+400 mutants of all kinds, 600 stage 2 programs and 600 list programs.
+
 ## Beyond the paths
 
 Mojo features FM leaves out for now:
@@ -5286,10 +5398,11 @@ Mojo features FM leaves out for now:
   refined (#7830 is fixed in 1.3.0.dev2026113005), `mut` packs forwarded with other
   arguments, and packs of `mut` parameters' values used through a trait.
 - **More of lists:** element patterns that need the element's type
-  (once #7844 is fixed), `for x in l` (references: writes through the
-  list show through x) and `for ref`, `ref r = l[k]`, indexes that
-  aren't literals, `Span` beyond `*name`, lists of lists, list `ref`
-  names in a `guard` (once guard-list-name is settled).
+  (once #7844 is fixed), `ref r = l[k]`, indexes that aren't literals,
+  `Span` beyond `*name`, lists of lists, list `ref` names in a `guard`
+  (once guard-list-name is settled), loop bodies that append to the
+  list they iterate (once list-for-invalidation is settled), and a
+  mutant `for var bN` over elements that aren't ImplicitlyCopyable.
 - **More patterns:** `ref` names in a
   `while case` on a variable (its body assigns the place) and nested case
   patterns on places, a place assigned while names bound into it are in

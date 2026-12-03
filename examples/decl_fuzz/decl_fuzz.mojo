@@ -965,7 +965,12 @@ comptime STAT_INDEX = 91
 comptime STAT_INDEX_SET = 92
 """Elements of lists (or their fields) assigned by index (`l[k] = e`,
 `l[k].f0 = e`)."""
-comptime N_STATS = 93
+comptime STAT_LIST_FOR = 93
+"""Iterations of a `for bN in l:` loop over a list place (bN a reference
+into it), `for ref` or not."""
+comptime STAT_LIST_FOR_REF = 94
+"""Writes through a `for ref bN in l:` loop's name into the list."""
+comptime N_STATS = 95
 comptime STAT_NAMES: List[String] = [
     "own",
     "required",
@@ -1060,6 +1065,8 @@ comptime STAT_NAMES: List[String] = [
     "list_ref",
     "index",
     "index_set",
+    "list_for",
+    "list_for_ref",
 ]
 
 # Stage 3: ill-typed mutants (DECL_FUZZ_MUTANTS=1). Each program gets one
@@ -1999,7 +2006,9 @@ struct Stmt(Copyable):
     var target: Int
     """The place assigned (S_ASSIGN); 1 for a `while` loop, 2 for a
     `while case` loop (S_FOR; e: its clause set, orelse: its `else`), 3
-    for a loop over an Optional (S_FOR; e: the Optional), 1 for a
+    for a loop over an Optional (S_FOR; e: the Optional), 4 for a loop
+    over a list (S_FOR; e: the list, e2: 1 for a place, a: 1 for `for
+    ref`, 2 for `for var`), 1 for a
     `comptime match` on a type (S_CMATCH); or -1."""
     var e: Int
     """The value (S_VAR, S_ASSIGN, S_EXPR) or the left operand (S_IF); -1
@@ -2541,6 +2550,14 @@ struct Program(Movable):
     """The names list patterns bound (elements, `*bN`): two of one list
     share its origin, so a holder of one's place has the other's type and
     the hold_set mutant takes neither for the other's."""
+    var for_names: List[String]
+    """The names of `for bN in l:` loops over a list place: references
+    into it that the evaluator keeps up to date (loop_aliases), so that
+    `l[k] = e` in the body may run while they're in scope (known_lens)."""
+    var loop_aliases: List[Int]
+    """For the evaluator, the loop names of the `for bN in l:` loops
+    running in the current frame: (slot, the list's place, the element's
+    index) triples, refreshed after each write (write_place)."""
     var list_field_pats: List[Int]
     """The list patterns of a variable's List fields in its struct
     patterns (`S(f1=[bN, *_])`, for the statistics)."""
@@ -2742,6 +2759,8 @@ struct Program(Movable):
         self.opt_deeper_binds = []
         self.list_field_pats = []
         self.elem_names = []
+        self.for_names = []
+        self.loop_aliases = []
         self.guard_lists = False
         self.lists_env = getenv("DECL_FUZZ_LISTS") != ""
         self.clause_lens = []
@@ -2943,6 +2962,89 @@ struct Program(Movable):
         var_name = data.draw(booleans())
         return e
 
+    def list_iterable(
+        mut self,
+        mut data: ConjectureData,
+        mut ctx: Ctx,
+        mut q: Int,
+        mut et: Int,
+        mut mode: Int,
+        force_q: Int = -1,
+    ) raises -> Int:
+        """For `for bN in l:`, the list l, or -1 (force_q: that place): half the time (two thirds
+        for the list kinds) a list place (list_places, q), else a value (a
+        copy, a move or a temporary; q = -1). Its element type in et. In
+        place, bN is a reference into l (a write `l[k] = e` in the body
+        shows through it), a third of the time `for ref bN` (mode 1), and
+        for an ImplicitlyCopyable element a third `for var bN` (mode 2, a
+        copy); a value's elements are values of their own. Unless
+        DECL_FUZZ_NO_LIST_FOR=1."""
+        q = -1
+        mode = 0
+        if getenv("DECL_FUZZ_NO_LIST_FOR") != "":
+            return -1
+        # (not a list a pattern's names refer into: over a mutable list,
+        # `for x in l` takes l `mut` (`__iter__(ref self)`), and their next
+        # use is "use of invalidated interior reference 'l["element"]'")
+        var places = List[Int]()
+        for p in self.list_places(ctx):
+            var w = p // 64
+            var named = False
+            for u in range(len(ctx.names)):
+                if (
+                    ctx.alias_of[u] == w
+                    and ctx.live[u]
+                    and not ctx.names[u] in self.for_names
+                ):
+                    named = True
+            if not named:
+                places.append(p)
+        if force_q >= 0:
+            places = [force_q]
+        var e: Int
+        var in_place = (
+            data.draw(integers(0, 2)) < 2 if self.list_kind() else data.draw(
+                booleans()
+            )
+        )
+        if len(places) > 0 and (in_place or force_q >= 0):
+            q = places[pick(data, len(places))]
+            # (half the time a mutable one, if there's one: its elements
+            # can be assigned in the body)
+            var wps = List[Int]()
+            for p in places:
+                var w = p // 64
+                if (
+                    ctx.kinds[w] != V_READ
+                    and not ctx.from_tuple[w]
+                    and not has(ctx.isa_ro, w)
+                ):
+                    wps.append(p)
+            if len(wps) > 0 and data.draw(booleans()):
+                q = wps[pick(data, len(wps))]
+            if force_q >= 0:
+                q = force_q
+            var v = q // 64
+            ctx.touched[v] = True
+            et = self.list_elem(self.list_place_ty(ctx, q))
+            e = self.place_expr(ctx, v, q % 64 - 1)
+            var r = data.draw(integers(0, 2))
+            if r == 1:
+                mode = 1
+            elif r == 2 and self.cap_of(et, ctx.bounds) == CAP_IC:
+                mode = 2
+        else:
+            var lts = List[Int]()
+            for t in ctx.pool:
+                if self.tkind[t] == LIST:
+                    lts.append(t)
+            if len(lts) == 0:
+                return -1
+            var lt = lts[pick(data, len(lts))]
+            et = self.list_elem(lt)
+            e = self.gen_typed(data, ctx, lt, BODY_SIZE - 2, P_OWNED)
+        return e
+
     def opt_vars(mut self, ctx: Ctx, pt: Int, take: Bool) -> List[Int]:
         """Places of an Optional type over pt (opt_places) that `(o.value()
         if o else d)` can read, or (take) that `(o.take() if o else d)` can
@@ -3031,7 +3133,12 @@ struct Program(Movable):
         context knows (Ctx.lens): taking a pointer to it, or reading it
         through a holder (a mutable origin), would make their next use "use
         of invalidated interior reference"."""
-        if not has(ctx.isa_ro, v):
+        # (frozen while FM held v read-only, in a `try` or a `comptime if`,
+        # v isn't in isa_ro, but may be mutable to Mojo)
+        var frozen = has(ctx.isa_ro, v)
+        for x in ctx.frozen:
+            frozen = frozen or x // 8 == v
+        if not frozen:
             return False
         var t = ctx.types[v]
         if self.tkind[t] == LIST:
@@ -10996,7 +11103,8 @@ struct Program(Movable):
         if len(len_places) > 0 and ctx.depth < MAX_DEPTH and ctx.no_exit == 0:
             kinds.append(S_IFLEN)
             if self.list_kind():
-                kinds += [S_IFLEN, S_IFLEN]
+                # (and loops, which may be over them)
+                kinds += [S_IFLEN, S_IFLEN, S_FOR, S_FOR]
         if len(self.known_lens(ctx, True)) > 0:
             kinds += [S_ISET, S_ISET]
         if ctx.depth < MAX_DEPTH:
@@ -11379,11 +11487,73 @@ struct Program(Movable):
                 and getenv("DECL_FUZZ_NO_OPT_FOR_REF") == ""
                 and data.draw(integers(0, 2)) == 0
             )
-        var name = String("b" if ofor >= 0 else "i", ctx.counter)
+        # a quarter of the other `for` loops (3/4 for the list kinds) are
+        # over a list, `for bN in l:` (list_iterable)
+        var lfor = -1
+        var lq = -1  # (its place, or -1 for a value)
+        var lpt = -1  # (its element type)
+        var lmode = 0  # (1 `for ref bN`, 2 `for var bN`)
+        if (
+            not is_while
+            and ofor < 0
+            and data.draw(integers(0, 3)) < (3 if self.list_kind() else 1)
+        ):
+            # (for the list kinds, half the time over a new list, `var vN =
+            # List[E]([...])` before the loop: mutable list places are rare
+            # where loops are drawn)
+            var fq = -1
+            var lts = List[Int]()
+            for t in ctx.pool:
+                if self.tkind[t] == LIST:
+                    lts.append(t)
+            if self.list_kind() and len(lts) > 0 and data.draw(booleans()):
+                ctx.new_statement()
+                var lt = lts[pick(data, len(lts))]
+                var init = self.gen(
+                    data, ctx, lt, BODY_SIZE - 1, P_OWNED, False, True
+                )
+                var vname = String("v", ctx.counter)
+                ctx.counter += 1
+                ctx.push(vname.copy(), lt, V_OWNED)
+                fq = (len(ctx.names) - 1) * 64
+                var st = self.add_stmt(
+                    Stmt(S_VAR, -1, init, -1, 0, [], [], vname^)
+                )
+                if pre >= 0:  # (one group)
+                    pre = self.add_stmt(
+                        Stmt(S_USE, -1, -1, -1, 0, [pre, st], [], String())
+                    )
+                else:
+                    pre = st
+            ctx.new_statement()
+            lfor = self.list_iterable(data, ctx, lq, lpt, lmode, fq)
+        # (a `for ref` name writes through when the place is mutable to
+        # both FM and Mojo, as a pattern's `ref` name, ref_payload_ok)
+        var lv = lq // 64 if lq >= 0 else -1
+        var lwr = (
+            lmode == 1
+            and ctx.kinds[lv] != V_READ
+            and not ctx.from_tuple[lv]
+            and self.ref_payload_ok(ctx, lv)
+        ) if lv >= 0 else False
+        var name = String(
+            "b" if ofor >= 0 or lfor >= 0 else "i", ctx.counter
+        )
         ctx.counter += 1
         var n = len(ctx.names)
         if ofor >= 0:
             ctx.push(name.copy(), opt_pt, V_OWNED if opt_var else V_READ)
+        elif lfor >= 0:
+            ctx.push(
+                name.copy(),
+                lpt,
+                V_OWNED if lmode == 2 else (V_MUT if lwr else V_READ),
+            )
+            if lv >= 0 and lmode != 2:
+                # (a reference into the list: shares its origin)
+                ctx.alias_of[n] = lv
+                self.for_names.append(name.copy())
+                self.elem_names.append(name.copy())
         else:
             ctx.push(name.copy(), self.int_ty, V_READ)
         ctx.depth += 1
@@ -11395,9 +11565,34 @@ struct Program(Movable):
         var n_frozen = len(ctx.frozen)
         var n_isa = len(ctx.isa_ro)
         var ro = ctx.ref_ro.copy()
-        if opt_ref:
-            # (mutable to Mojo, read-only to FM: no mut_read mutant takes it)
+        if ofor >= 0 and not opt_var:
+            # (mutable to Mojo with `for ref`, read-only to FM: no mut_read
+            # mutant takes it; with `for bN`, immutable but owned, `bN^`
+            # compiles: no move_read mutant takes it)
             ctx.isa_ro.append(n)
+        var lens_wr = False
+        if lfor >= 0 and lv < 0:
+            # (over a value, List's owning iterator gives each element:
+            # owned to Mojo, `b1^` compiles; read-only to FM, no mutant
+            # takes it for a read variable)
+            ctx.isa_ro.append(n)
+        if lv >= 0:
+            if lmode == 1 and not lwr:
+                ctx.isa_ro.append(n)  # (perhaps mutable to Mojo)
+            # (l frozen while the loop runs: the body doesn't append to it,
+            # reassign it, move it or pass it `mut`, which Mojo allows,
+            # with bN and the loop's iterator left dangling,
+            # mojo-bugs/unfiled/list-for-invalidation; it knows l has an
+            # element, and may assign elements when l was mutable, as in
+            # iflen_statement)
+            lens_wr = (
+                ctx.kinds[lv] != V_READ
+                and not ctx.from_tuple[lv]
+                and not has(ctx.isa_ro, lv)
+            )
+            self.freeze(ctx, lv)
+            if self.index_ok():
+                ctx.lens.append((lq * 8 + 1) * 2 + Int(lens_wr))
         if wcase:
             cs = self.wcase_clause(data, ctx, n, count, mv, wv, wr, wpre)
         if wpre >= 0:
@@ -11426,9 +11621,28 @@ struct Program(Movable):
         var outer_wreset = ctx.wreset
         ctx.wvar = wv
         ctx.wreset = wr
+        # (half the loops over a list place that can be written begin with
+        # a write: `bN = e` through a `for ref` name, or `l[k] = e`, which
+        # shows through bN)
+        var lpre = List[Int]()
+        if (lwr or lens_wr) and data.draw(booleans()):
+            if lwr and data.draw(integers(0, 2)) > 0:
+                lpre = self.ref_writes(data, ctx, n)
+            else:
+                # (no move: the next iteration would see it)
+                ctx.no_move += 1
+                var st = self.index_set_stmt(data, ctx)
+                ctx.no_move -= 1
+                if st >= 0:
+                    lpre.append(st)
         var body = self.gen_block(
             data, ctx, 2, True, -1, dv, pre_moved=mv, pre_keep=keep
         )
+        if len(lpre) > 0:
+            lpre += body^
+            body = lpre^
+        if lv >= 0 and self.index_ok():
+            _ = ctx.lens.pop()
         ctx.wvar = outer_wvar
         ctx.wreset = outer_wreset
         ctx.in_loop -= 1
@@ -11460,6 +11674,7 @@ struct Program(Movable):
                 orelse = self.gen_block(data, ctx, 1)
                 ctx.depth -= 1
         var target = 2 if wcase else (1 if is_while else -1)
+        var e2 = -1
         if ofor >= 0:
             target = 3
             cs = ofor
@@ -11467,8 +11682,17 @@ struct Program(Movable):
                 name = String("var ", name)
             elif opt_ref:
                 name = String("ref ", name)
+        elif lfor >= 0:
+            target = 4
+            cs = lfor
+            e2 = Int(lq >= 0)
+            count = lmode
+            if lmode == 1:
+                name = String("ref ", name)
+            elif lmode == 2:
+                name = String("var ", name)
         var loop = self.add_stmt(
-            Stmt(S_FOR, target, cs, -1, count, body^, orelse^, name^)
+            Stmt(S_FOR, target, cs, e2, count, body^, orelse^, name^)
         )
         if bv >= 0:
             ctx.live[bv] = False
@@ -12217,9 +12441,27 @@ struct Program(Movable):
             var e = self.gen_conv(data, ctx, ty, conv, size)
             if e >= 0:
                 return e
-        return self.gen_typed(
+        var e = self.gen_typed(
             data, ctx, ty, size, P_OWNED if conv == CONV_VAR else P_READ
         )
+        var arm = self.refine(ty)
+        if (
+            conv == CONV_VAR
+            and self.tkind[ty] == COND
+            and self.tkind[arm] != COND
+            and self.cap_of(arm, ctx.bounds) == CAP_IC
+            and self.cap_of_any(ty) < CAP_IC
+            and self.exprs[e].kind != E_COPY
+            and getenv("DECL_FUZZ_NO_COND_COPY_WORKAROUND") == ""
+        ):
+            # (as in gen_ret, #7835: an ImplicitlyCopyable place passed to
+            # a `var` parameter of a conditional type, here a type
+            # parameter bound to one, `g0[3, (Self if c else S1)](..., self)`
+            # where a `where` decides c, is "cannot implicitly convert
+            # 'V0[n]' value to 'V0[n]'": copy explicitly)
+            var text = String("(", self.exprs[e].text, ").copy()")
+            e = self.add(E_COPY, 0, arm, [e], [], text^)
+        return e
 
     def gen(
         mut self,
@@ -13457,7 +13699,13 @@ struct Program(Movable):
                     continue
                 var named = False
                 for u in range(len(ctx.names)):
-                    if ctx.alias_of[u] == v and ctx.live[u]:
+                    # (a list loop's name sees the write: the evaluator
+                    # refreshes it, see for_names)
+                    if (
+                        ctx.alias_of[u] == v
+                        and ctx.live[u]
+                        and not ctx.names[u] in self.for_names
+                    ):
                         named = True
                 if named:
                     continue
@@ -13552,6 +13800,14 @@ struct Program(Movable):
                 [],
                 String(self.exprs[target].text, ".", self.field_name(et, g)),
             )
+        # (the value doesn't read a list loop's name into l: `l[0] =
+        # bN.copy()` is "aliasing values passed immutably to 'self' argument
+        # and constructed as a result in 'copy' call", as for a `ref` name's
+        # assignment, see S_ASSIGN in try_stmt; `l[0] = l[1].copy()` is
+        # fine)
+        for u in range(len(ctx.names)):
+            if ctx.alias_of[u] == v:
+                ctx.excl[u] = True
         var e = self.gen_typed(data, ctx, ty, BODY_SIZE - 1, P_OWNED, True)
         return self.add_stmt(Stmt(S_ASSIGN, target, e, -1, 0, [], [], String()))
 
@@ -18206,6 +18462,15 @@ struct Program(Movable):
                 )
             )
 
+    def loop_alias(self, slot: Int) -> Bool:
+        """Whether slot is a list loop's name (loop_aliases)."""
+        var k = 0
+        while k < len(self.loop_aliases):
+            if self.loop_aliases[k] == slot:
+                return True
+            k += 3
+        return False
+
     def write_place(mut self, e: Int, v: Int, mut frame: List[Int]) raises:
         if self.exprs[e].kind == E_VAR:
             var slot = self.exprs[e].a
@@ -18213,8 +18478,12 @@ struct Program(Movable):
             var k = 0
             while k < len(self.aliases):
                 if self.aliases[k] == slot:
-                    # (a `ref` name into a union place's payload)
-                    self.stats[STAT_REF_PAYLOAD] += 1
+                    # (a `ref` name into a union place's payload, or a
+                    # `for ref` loop's into a list)
+                    if self.loop_alias(slot):
+                        self.stats[STAT_LIST_FOR_REF] += 1
+                    else:
+                        self.stats[STAT_REF_PAYLOAD] += 1
                     var pe = self.aliases[k + 1]
                     var u = self.read_place(pe, frame)
                     if self.vtag[u] == -1:
@@ -18223,6 +18492,14 @@ struct Program(Movable):
                     kids[self.aliases[k + 2]] = v
                     var nu = self.new_value(self.vtag[u], self.vint[u], kids^)
                     self.write_place(pe, nu, frame)
+                k += 3
+            # (list loops' names: references, which see the write)
+            k = 0
+            while k < len(self.loop_aliases):
+                var t = self.loop_aliases[k]
+                if t != slot:
+                    var l = self.read_place(self.loop_aliases[k + 1], frame)
+                    frame[t] = self.vkids[l][self.loop_aliases[k + 2]]
                 k += 3
             return
         var kid = self.exprs[e].kids[0]
@@ -18740,15 +19017,19 @@ struct Program(Movable):
         var result: Int
         # (the callee's frame has its own payload names)
         var outer_aliases = self.aliases.copy()
+        var outer_loop_aliases = self.loop_aliases.copy()
         self.aliases = []
+        self.loop_aliases = []
         try:
             if f >= 0:
                 result = self.run_body(self.fns[f].body, callee, f_targs)
             else:
                 result = self.call_method(m, recv_ty, callee, f_targs)
             self.aliases = outer_aliases.copy()
+            self.loop_aliases = outer_loop_aliases.copy()
         except err:
             self.aliases = outer_aliases.copy()
+            self.loop_aliases = outer_loop_aliases.copy()
             # (`mut` arguments are references: what the callee did to them
             # before it raised stays)
             if String(err) == "RAISE" and has_mut:
@@ -19279,6 +19560,50 @@ struct Program(Movable):
                 _ = frame.pop()
                 if sig == SIG_RETURN:
                     return SIG_RETURN
+        elif self.stmts[s].target == 4:
+            # `for bN in l`: in place, bN refers to l's element (a list
+            # loop alias, which `for ref` writes through), the length
+            # taken at the start (l is frozen: the body only assigns
+            # elements); `for var bN`, and a temporary's, copies
+            var place = self.stmts[s].e2 == 1
+            var l: Int
+            if place:
+                l = self.read_place(e, frame)
+            else:
+                var moved = List[Int]()
+                l = self.eval_arg(e, frame, targs, moved)
+                for v in moved:
+                    frame[v] = -1
+            if self.vtag[l] != -7:
+                raise Error("evaluator: `for` over a non-list")
+            var aliased = place and self.stmts[s].a != 2
+            var body = self.stmts[s].body.copy()
+            for i in range(len(self.vkids[l])):
+                if place:
+                    l = self.read_place(e, frame)
+                    self.stats[STAT_LIST_FOR] += 1
+                var slot = len(frame)
+                frame.append(self.vkids[l][i])
+                var na = len(self.aliases)
+                var nl = len(self.loop_aliases)
+                if aliased:
+                    self.aliases += [slot, e, i]
+                    self.loop_aliases += [slot, e, i]
+                var sig: Int
+                try:
+                    sig = self.exec_block(body, frame, targs)
+                except err:
+                    # (a raise leaves the loop: its names go out of scope)
+                    self.aliases.resize(na, 0)
+                    self.loop_aliases.resize(nl, 0)
+                    raise err^
+                self.aliases.resize(na, 0)
+                self.loop_aliases.resize(nl, 0)
+                _ = frame.pop()
+                if sig == SIG_RETURN:
+                    return SIG_RETURN
+                if sig == SIG_BREAK:
+                    break
         elif self.stmts[s].target == 2:
             # `while case`: the test, then the counter incremented, then the
             # body; the `else` when the test fails (not after a `break`)
@@ -19800,7 +20125,7 @@ struct Program(Movable):
             text += String(indent, "else:\n")
             text += self.block_text(s.orelse, inner)
             return text^
-        if s.target == 3:
+        if s.target == 3 or s.target == 4:
             var text = String(
                 indent, "for ", s.name, " in ", self.exprs[s.e].text, ":\n"
             )
