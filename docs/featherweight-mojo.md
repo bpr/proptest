@@ -5626,6 +5626,13 @@ Probes on 1.3.0.dev2026113005:
   'p' cannot be converted from 'List[Int]' to 'Span[Int, p.origin]', it
   depends on an unresolved parameter". `q[0] = e` through a read-only
   span is "expression must be mutable in assignment".
+- **Inferred mutability:** `Span[E, _]` infers `mut` from its argument as
+  well as its origin. A mutable list makes it a mutable span, a mutable
+  borrow: `f(l)` invalidates a list pattern's names and `ref r = l[0]`, and
+  `k(l, l)` with `k(a: List[Int], p: Span[Int, _])` is an aliasing error.
+  (Round 38 found one program with this: `g0(..., p1=b1, p2=b1.f2)`.)
+  `ImmSpan[E, _]` is a read: none of those errors. The body of either
+  can't write through it ("expression must be mutable").
 - **Origins:** a mutable span of l passed beside l is "aliasing values
   passed immutably to 'a' argument and passed mutably to 's' argument ...
   memory accessed through reference embedded in value of type
@@ -5637,12 +5644,13 @@ Probes on 1.3.0.dev2026113005:
   reading p doesn't invalidate the references taken from p.
 
 In FM, unless DECL_FUZZ_NO_SPANS=1 (or DECL_FUZZ_NO_LISTS=1):
-- **Parameters:** a quarter of the functions (half for the list kinds) take
-  a last parameter `pN: Span[E, _]`, E a list type's element type, a
-  third of them `Span[mut=True, E, _]`. The type is SPAN (as for `*name`
-  views), with MSPAN added to the tid for a mutable one (`span_of`,
-  `span_mut`). Such functions get no overloads, and the parameter no
-  default.
+- **Parameters:** a quarter of the non-generic functions (half for the
+  list kinds; an eighth as many generic ones) take a last parameter `pN`
+  over a list type's element type E. It's `Span[mut=True, E, _]` a third of
+  the time (half for the list kinds); the others are `ImmSpan[E, _]` or
+  `Span[E, _]`, half each. The type is SPAN (as for `*name` views), with
+  MSPAN or ISPAN added to the tid (`span_of`, `span_mut`, `span_imm`).
+  Such functions get no overloads, and the parameter no default.
 - **Arguments:** a read-only span's argument (`span_arg`, the only rule for
   SPAN) is one of:
   - a list place over E, by name, or `Span(l)`;
@@ -5651,6 +5659,11 @@ In FM, unless DECL_FUZZ_NO_SPANS=1 (or DECL_FUZZ_NO_LISTS=1):
     (else `x[0:]` or `x[0:0]`; E_SLICE);
   - a value of a list type over E.
 
+  For `Span[E, _]`, a place (or slice of one) is borrowed as for a `mut`
+  argument (`span_borrow_ok`, `span_borrow`). Its root variable must be
+  unused so far in the statement, and no pattern's name or element binding
+  may refer into it; after it, the variable is excluded from the rest of
+  the statement. An `ImmSpan` argument is a read.
   A mutable span's parameter is CONV_MUT to its callers only (no `mut`
   in the text). So the call goes at a statement's root, and `take_place`
   takes the argument from `span_places`: a mutable list place over E (or
@@ -5665,6 +5678,23 @@ In FM, unless DECL_FUZZ_NO_SPANS=1 (or DECL_FUZZ_NO_LISTS=1):
   arguments, and, over lists of lists, element places `p[k]`. A mutable
   span parameter's elements can be assigned (`lplace_wr`, `span_param`;
   a view's can't). A span is never appended to.
+- **Inside a span's elements:** in a `Span[mut=True, ...]` or `Span[E, _]`
+  parameter p (not an `ImmSpan`), a use of p invalidates the references
+  into its elements' own lists: `print(p[0][0], len(p))`, `ref r =
+  p[0][0]` or `ref r = a[0]` (a a name into p) followed by `len(p)` are
+  "use of invalidated interior reference 'p.origin._mlir_origin["element"]'".
+  This is the holder rule one level down. A loop over `p[0]` with `len(p)`
+  in its body compiles (the list-for-invalidation family). Round 39 found
+  it (`_ = S0(p3[0][p3[0][0] & 0], len(p3))`). So `list_places` gives no
+  places inside such a span's elements (`span_interior`): no element
+  places `p[k]`, and no list or list field of a name into p.
+- **Calls:** for the list kinds, call statements (`_ = gN(...)`, S_EXPR)
+  also call the non-generic functions with a Span parameter (`span_calls`,
+  `Program.span_call`). Half the time, and always without a place, a new
+  `var vN = List[E]([e, e, e])` comes first for a mutable span. A function
+  with a mutable span parameter begins half the time with `if 0 <
+  len(pN):` and an element write (`iflen_statement`, write). Otherwise
+  the functions with a mutable span were almost never called.
 - **The checksum:** writes through a span change no length. So the
   checksum now also adds a `List[Int]` variable's sum, `_lsum(vN)` (a
   prelude function; E_LSUM). Element writes of earlier steps show there
@@ -5682,7 +5712,21 @@ In FM, unless DECL_FUZZ_NO_SPANS=1 (or DECL_FUZZ_NO_LISTS=1):
   parameter), `span_write` (element writes through a span) and `slice`.
   Filter `build/only_span.sh`.
 
-SPAN_VALIDATION_PLACEHOLDER
+**Validation.** All rounds ran with DECL_FUZZ_LISTS=1 except the stage 2
+runs:
+- Round 38 (seeds 14421-14426): 1,500 programs with a Span parameter
+  (filter `build/only_span.sh`), all OK but 4 BUILD_FAIL reports of one
+  program: the inferred mutability above. 300 span_ro, 300 mut_read and
+  type mutants, 400 stage 2 programs, 400 mutants and 400 near misses
+  were all OK.
+- Round 39 (seeds 14441-14446), with `ImmSpan` and the borrows: 2,000 span
+  programs (837 span arguments in 124 programs, 875 writes through a span
+  in 32), all OK but one program: the span interior rule above. The
+  mutants, stage 2 programs and near misses were all OK.
+- Round 40 (seeds 14451-14454), with `span_interior`: 2,000 span programs
+  (1,012 span arguments in 113 programs, 150 writes through a span in
+  13), 500 programs with a list of lists, 63 span_ro mutants and 400 near
+  misses, all OK.
 
 **Found** (not filed, `mojo-bugs/unfiled/span-append-dangling`): `var s =
 Span(l)` takes l's origin, not its buffer's, so `l.append(e)` doesn't
