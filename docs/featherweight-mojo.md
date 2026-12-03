@@ -5512,6 +5512,104 @@ workaround: `list_places` leaves out such variables (they already left
 out their fields), so nothing indexes, iterates or matches them
 (DECL_FUZZ_NO_TUPLE_LIST_WORKAROUND=1 lifts it).
 
+## Lists of lists
+
+Probes on 1.3.0.dev2026113005, `l: List[List[Int]]`:
+- **What works:** `l[k][j]` read and written, `l[k].append(e)`, `len(l[k])`,
+  `ref r = l[k]` and `ref r = l[k][j]`, `for ref x in l: x.append(e)`,
+  `match l[k]:`, `if case [_, b] = l[k]:`, list fields of such types
+  (`s.f1[0][0] = e`), and copies. `for var x in l` is "cannot be implicitly
+  copied" (the element is only Copyable).
+- **One origin for the elements:** Mojo gives all of l's elements one
+  origin, `l["element"]`, and their elements `l["element"]["element"]`.
+  `f(l[0], l[1])` with a `mut` first parameter is "aliasing values passed
+  mutably ... and passed immutably". `l[0] = g(l)`, g returning a
+  `List[Int]`, is "aliasing values passed immutably to 'l' argument and
+  constructed as a result in 'g' call". `ls[0] = h(ls)` on a `List[S]` is
+  the same error, which FM could already draw. `l[0] = l[1].copy()`,
+  `l[0][0] = gi(l)` (an Int result), `l[0].append(gi(l))` and `l[0] =
+  r.copy()` through `ref r = l[1]` are fine.
+- **Invalidation:** `ref r = l[0][0]` is invalidated by an append to any
+  element, `l[1].append(e)` too ("use of invalidated interior reference
+  'l["element"]["element"]'"). `ref r = l[0]` survives `l[0].append(e)`
+  and `l[1].append(e)`, and sees them. A name a list pattern binds into l
+  (`case [a, *_]`) sees `l[0].append(e)`. `for b in l[0]:` with
+  `l[1].append(e)` in its body compiles and runs fine. With `l[0].append(e)`
+  instead, it's list-for-invalidation.
+- **Int elements:** names into an Int element alias nothing: `f(a2, c)`,
+  with c an Int name into a and a2 a `ref` name into l, compiles (an Int
+  argument is a copy).
+
+In FM, unless DECL_FUZZ_NO_NESTED_LISTS=1:
+- **Types:** a list type may be over an earlier list type (`List[List[Int]]`,
+  rarely deeper). This applies to a quarter of the top-level list types
+  (half for the list kinds, which draw up to three) and to a quarter of
+  the List fields' types (half). Values, copies, appends, element reads
+  and writes, element bindings, loops and patterns work on them unchanged.
+  The element patterns are `_` and names: a list pattern for an element is
+  #7844. Names that loops and patterns bind into such a list are list
+  places themselves.
+- **Element places:** where the context knows list place l has more than k
+  elements (`known_lens`), `l[k]` is a list place too. Its code is the
+  list's plus `(k + 1) * ELEM_Q`, decoded by `qv`, `qf`, `qk` and `qbase`.
+  It's spelled by `lplace_expr` and `lplace_spell` (half the time through
+  a `ref rN = l[k]` binding). One level only: not an element's elements.
+  Element places reach everything list places reach: `len(l[k])`, `if j <
+  len(l[k]):` (and then `l[k][j]`, read, written, bound with `ref`, at
+  an index that isn't a literal), `match l[k]:`, `if case`, `for bN in
+  l[k]:` and `for iN in range(len(l[k])):`. l is frozen already, so
+  `ref` names into `l[k]` are mutable exactly when l's elements can be
+  assigned (`lplace_wr`), and the same goes for an element place's
+  `Ctx.lens` entries.
+- **Appends to an element:** `l[k].append(e)` (`append_stmt`,
+  `elem_appends`) goes where l's elements can be assigned. Neither it nor
+  `l[k] = e` goes where the context knows the length of a list inside l's
+  elements (`inner_known`): `l[k] = e` may shorten it, and a loop over it
+  would be left dangling. An append also needs no `ref rN = l[k2][j]`
+  binding in scope (the invalidation above).
+- **Names into names:** a pattern on a loop's name over a list of lists
+  binds names into a name. `alias_root` and `alias_under` follow
+  `Ctx.alias_of` to the end, and these all compare root variables:
+  `aliased`, `alias_used`, `exclude_aliases`, `interior_hit`, the check
+  that no pattern's name (an FM snapshot) sees an element write
+  (`names_into`, in `known_lens`), and `list_iterable`'s check.
+- **No aliasing in element assignments:** the value assigned to `l[k] = e`
+  of a type that isn't ImplicitlyCopyable doesn't read l, except as
+  another element's copy, `l[j].copy()`, which half of those assignments
+  are.
+- **Coverage:** drawn lists are short (0 to 3 elements), so `if 2 <
+  len(l):` over a list of lists is rarely true at run time. A third of
+  the list kinds' `if k < len(l):` statements are `nested_list_stmt`: a new
+  `var vN = List[List[E]]([...])` of three elements of three, then `if k
+  < len(vN):`, which begins with `if j < len(vN[k]):`. An `if k <
+  len(l):` over a list of lists otherwise begins with one half the time,
+  and list places are drawn to be elements, or lists of lists, half the
+  time there's one (`pick_lplace`).
+- **Statistics and filter:** statistics `list_list` (lists of lists
+  built), `nested_index` (reads and writes of `l[k][j]`) and
+  `elem_append`. Filter `build/only_nested.sh`. In 1,000 programs with
+  DECL_FUZZ_LISTS=1 (seed 14374, generation only), 489 have a list of
+  lists. 3,937 were built at run time (251 programs), with 939 reads and
+  writes of `l[k][j]` (6 programs) and 772 appends to an element (43).
+- **Mutants:** eref_inval now also binds `ref rN = l[k][j]` and appends
+  to any element `l[k2]` (Mojo's one origin) before the use.
+
+**Validation.** All rounds ran with DECL_FUZZ_LISTS=1:
+- Round 35 (seed 14381): 600 programs, the oracle on those with a list of
+  lists (filter `build/only_nested.sh`), all OK. At run time, though, no
+  `l[k][j]` and no append to an element ran, hence `nested_list_stmt`.
+- Round 36 (seeds 14391-14394): 1,000 such programs (1,309 lists of lists
+  built in 199 programs, 10 reads and writes of `l[k][j]` in 2), 400
+  stage 2 programs, 400 mutants and 400 near misses (126 `l[k][j]` in 7),
+  all OK.
+- Round 37 (seeds 14401-14403): 3,000 programs, the oracle on those with
+  `l[k][j]` or `l[k].append(e)` (filter `build/only_nested2.sh`; 335 reads
+  and writes of `l[k][j]` in 16 programs, 412 appends to an element in
+  34), 70 eref_inval mutants, and 1,000 more programs with a list of lists,
+  all OK.
+
+No new Mojo bug.
+
 ## Beyond the paths
 
 Mojo features FM leaves out for now:
@@ -5541,10 +5639,13 @@ Mojo features FM leaves out for now:
   refined (#7830 is fixed in 1.3.0.dev2026113005), `mut` packs forwarded with other
   arguments, and packs of `mut` parameters' values used through a trait.
 - **More of lists:** element patterns that need the element's type
-  (once #7844 is fixed), `Span` beyond `*name`, lists of lists, list `ref` names in a `guard`
+  (once #7844 is fixed), `Span` beyond `*name`, list `ref` names in a `guard`
   (once guard-list-name is settled), loop bodies that append to the
-  list they iterate (once list-for-invalidation is settled), and a
-  mutant `for var bN` over elements that aren't ImplicitlyCopyable.
+  list they iterate (once list-for-invalidation is settled), a
+  mutant `for var bN` over elements that aren't ImplicitlyCopyable, and,
+  for lists of lists, elements of elements as places (`l[k][j]` of a
+  `List[List[List[E]]]`), `l[k]` as a `mut` argument, and a mutant passing
+  two elements of one list, `f(l[0], l[1])` (one origin).
 - **More patterns:** `ref` names in a
   `while case` on a variable (its body assigns the place) and nested case
   patterns on places, a place assigned while names bound into it are in
