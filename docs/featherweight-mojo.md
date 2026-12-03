@@ -4367,7 +4367,8 @@ In FM, half the programs (all for the list kinds) declare one or two
 list types (LIST, `Program.lists`) over Int (half the time), Res or a
 concrete Copyable struct, unless DECL_FUZZ_NO_LISTS=1. They're types of
 functions' parameters and results and of locals (a quarter of the `var`
-statements, half for the list kinds), not of fields:
+statements, half for the list kinds), not of fields (until "More of
+lists" below):
 - **Values:** `List[E]([e, ...])` or `List[E]()` (E_LIST), copies and
   moves as for a Copyable struct, `len(x)` an Int (E_LEN, also in the
   checksum), and the statement `x.append(e)` on a mutable list place
@@ -5059,6 +5060,203 @@ Deeper names are rare even for the Optional kinds (about one program in
 on a field holding a value: the compiler checks them, the evaluator
 doesn't. Names one level down (`.Some(S(...))` on a field) ran 54 times.
 
+## More of lists: List fields, `ref` names in list patterns, indexing, `if case` and `guard`
+
+Probes on 1.3.0.dev2026113005:
+- **List fields:** a struct with a `List[E]` field is Copyable (not
+  ImplicitlyCopyable); `copy()` copies the list, `==` (Equatable)
+  compares it, and `s.f1.append(e)`, `len(s.f1)` and a `mut` argument
+  `s.f1` work. A struct pattern takes a list pattern for the field,
+  `S(f0=1, f1=[a, *_])`, and `match s.f1:` matches it in place.
+- **`ref` names:** on a list place (a variable or a field),
+  `[ref a, ref b, *m]` writes through; a `ref` name into a temporary
+  list is read-only ("expression must be mutable in assignment").
+  Reading the list while they're in scope (`l[0]`, `len(l)`) and
+  writing its other fields are fine; `a = l[1].copy()` compiles (the
+  Optional form, `b = o.value().copy()`, is some-ref-copy).
+- **Indexing:** `l[k]` reads and writes an element, `l[k].f0 = e` its
+  field, `ref r = s.f1[0]` binds it; an append while such a reference
+  is live is "use of invalidated interior reference". An index out of
+  bounds aborts at run time ("index 5 is out of bounds"); a negative
+  literal is a compile error ("call expansion failed"). Iterating a
+  list (`for x in l:`, which FM doesn't draw) gives references: a write
+  `l[0] = ...` in the body shows through x.
+- **`if case` and `guard`:** `if case [a, *_] = l:` works like `match`.
+
+**Found** (not filed, `mojo-bugs/unfiled/guard-list-name`): in a
+`guard`, a list pattern that binds a name by reference (`[a, *_]`,
+`[*_, a]`, `ref a`, nested `S(f1=[a, *_])`) is "use of invalidated
+interior reference 'l["element"]'" ("origin was defined here, after the
+reference was formed"), whether or not the name is used, on a variable
+or a temporary. `var a` and patterns binding nothing compile, and names
+a `guard` binds into fields or an Optional's payload are fine.
+And (`mojo-bugs/unfiled/guard-list-star-crash`) a `guard` list pattern
+with `*m` crashes the parser. Both found probing before generating
+them; the first smoke round also hit both through the generator's own
+`guard`s (a list pattern in a struct pattern, `.Some([*b14])`).
+
+In FM:
+- **List fields:** a quarter of the structs that aren't
+  ImplicitlyCopyable (half for the list kinds) get a field of a new
+  `List` type over an earlier type (Int half the time, Res or a
+  concrete Copyable struct), unless DECL_FUZZ_NO_LIST_FIELDS=1 (or
+  DECL_FUZZ_NO_LISTS=1); later structs can draw it like any field
+  type. The checksum adds such a field's `len`. `list_places` (as
+  `opt_places`) gives the variables and fields `len`, `match`, `if
+  case` and `if k < len(l):` take; appends and `mut` arguments reach
+  fields through `mut_places` already. `list_frozen` covers a frozen
+  variable with a List field too.
+- **List patterns in place:** a list `match`'s subject is a list place
+  (a field half the time there's one) or a temporary; a struct pattern on
+  a variable (opt_bind_subj) or a temporary takes a list pattern for a
+  List field (`list_field_pattern`; on a variable its names freeze it,
+  `opt_bound`). On a place whose variable isn't frozen already
+  (`ref_payload_ok`), a third of the element patterns (half for the
+  list kinds) are `ref bN`, `V_MUT` when the place is mutable, with
+  `alias_of` the variable; the evaluator records the element's index
+  when it matches (`list_ref_alias`, after the star from the end) and
+  writes `bN`'s assignments back into the list. list_inval mutants use
+  `ref` names too. Statistics `list_field` (in-place matches of a
+  field) and `list_ref`.
+- **Known lengths and indexing:** `Ctx.lens` holds the list places the
+  context knows have at least n elements: in a case whose list pattern
+  has n elements besides the star (the subject's variable is frozen
+  then even when the pattern binds nothing), in an `if case`'s then
+  branch for its list clauses (`Program.clause_lens`), and in the then
+  branch of the new `if k < len(l):` (k 0 to 2; S_IFLEN is only a
+  choice: an S_IF with `k < len(l)`, freezing l's variable there). R_INDEX
+  reads `l[k]` (`.copy()` when owned and only Copyable) or `l[k].fN`
+  (ImplicitlyCopyable fields), adding the variable to `Ctx.interior`.
+  S_ISET (also a choice) assigns `l[k] = e` or `l[k].fN = e`, by name, an
+  S_ASSIGN with an E_INDEX target: only where the variable was mutable
+  when frozen, is from inside the innermost `try` or `comptime if`, and
+  has no pattern's names in scope (FM takes them for snapshots; Mojo's
+  would see the write); half the `if k < len(l):` branches begin with
+  one. The evaluator's `read_place` and `write_place` take E_INDEX as a
+  path step and raise on an index out of bounds. DECL_FUZZ_NO_INDEX=1
+  turns them off. Statistics `index` and `index_set`.
+- **`if case` and `guard`:** a quarter of the `case` clauses (half for
+  the list kinds) are on a list: a place (frozen, as for unions; not in
+  a `guard`, whose bindings outlive it) or a temporary. In a `guard`,
+  list patterns bind no names by reference: elements are `_`, Int
+  literal patterns or `var` names, stars `*_` (the bugs above; unless
+  DECL_FUZZ_NO_GUARD_LIST_WORKAROUND=1).
+- **DECL_FUZZ_LISTS=1** draws every program with the list kinds'
+  weights. In 2,000 stage 2 programs with it (seed 14214) 968 have a
+  List field, and at run time 54 field lists were matched in place (6
+  programs), 50 `ref` names bound into lists (6), 1,554 elements read
+  by index (38) and 154 assigned (14); without it, in 2,000 (seed
+  14213), only 13 programs index a list at run time and one binds a
+  `ref` name.
+
+**Found by validation and the soak.**
+- A list pattern can now be a tuple element. In a temporary tuple, a
+  `var` name in it is "use of uninitialized value '(tuple element)'"
+  (`case (_, [var b, *_]) = (1, l.copy())`, in `if case`, `match`
+  and `guard`; also on 1.3.0.dev2026111316). This is #7767's family:
+  a `var` moving part of a temporary while another pattern tests it.
+  A plain name, or a tuple variable as the subject, compiles. The fix
+  in the generator is that `tuple_var_workaround`'s `allow_var` now
+  reaches the list's element patterns.
+- In a soak of the committed generator (stage 2, mutants and near
+  misses, 1,500 programs each, seeds from 15001), four generator
+  bugs, each one program reported several times:
+  - `Ctx.interior` only looked one way. A payload read through a name
+    (`b2.value()`) followed by a holder of the variable the name points
+    into (`at(w4.h)`, w4 holding `b3`) is "use of invalidated interior
+    reference '__call_result_tmp__.f3["value"]'". `interior_hit` now
+    checks both directions, and a temporary's `as` name is the
+    `alias_of` of the pattern's other names
+    (`{f3 = b2} as b3 = S0(...)`).
+  - Inside a case of `comptime match n:`, Mojo knows n. A `comptime
+    match n:` nested in it can then have cases dead to Mojo, such as
+    `case _:` after `case 1 | 0:` inside `case 1:`, or `case 1:` inside
+    the outer `case _:`. There, as in #7770's other dead branches,
+    `where conforms_to(T, Tr2)` doesn't refine T ("'Tr0' value has no
+    attribute 'K2'"). This doesn't happen with a different offset
+    (`n + 1` inside `n`). The cases of a nested match on the same
+    subject now hide the facts (`Program.cmatch_subjs`; lifted by
+    DECL_FUZZ_NO_DEAD_WHERE_WORKAROUND=1).
+  - The loop_move mutant moved a `for var bN in o:` loop's own
+    variable. That variable is new on every iteration, so Mojo accepts
+    the move (6 ACCEPTED). `loop_movable` now takes only variables
+    declared before the loop.
+  - A `match` case that an earlier unguarded case covers is dead to
+    Mojo (`case {f1 = .k3(_)}:` then `case S0(f1=.k3(_)):`). Mojo
+    warns "unreachable code after match case that always completes"
+    when the later case has code to flag: an extra test (`.k3(_)` then
+    `.k3(5)`) or a body that isn't `pass`. If the later case was the
+    only place the `try` body raised X0, `except X0 __as e:` is
+    unreachable, and reading a variable there is #7812's "use of
+    uninitialized value '(expression temporary)'". Mojo's check is
+    narrower than coverage: `case S0(f1=.k3(b)):` then `case S0(f0=1,
+    f1=.k3(_)):` isn't flagged. The generator draws a case that an
+    earlier unguarded one covers (`pat_covers`, which is conservative)
+    like a constant `if`'s dead branch, without raise points
+    (DECL_FUZZ_NO_COVERED_CASE_WORKAROUND=1 lifts it).
+- Round 21 (seeds 14218-14222) and the soak's later runs, on the fixed
+  build, found more. Three generator bugs:
+  - loop_move also moved a `while case` loop's subject. The body
+    reassigns it at its end, after `loop_movable` has looked (9 + 11
+    ACCEPTED). The subject (`Ctx.wvar`) is now skipped too.
+  - The hold_set mutant reassigned a holder of one name bound by a list
+    pattern to a holder of another (`h2 = hold(b0.f0)` to
+    `hold(b1.f0)`). The two share the list's origin, so the types are
+    equal and Mojo accepts it (7 ACCEPTED). `Program.elem_names`
+    records the names list patterns bind, and the mutant doesn't use
+    one of them for another.
+  - Assigning a whole `ref` name into an Optional's payload with a
+    call that reads the payload, `b0 = x.m3(p1.f2.value(), ...)` with
+    `case .Some(ref b0)` on `p1.f2`, is "aliasing values passed
+    immutably to 'p0' argument and constructed as a result in 'm3'
+    call". Mojo builds the result in b0's place, and its note says to
+    introduce a temporary. This is intended: some-ref-copy is its
+    `.copy()` instance. Now the value of such an assignment doesn't read
+    the variable or its other names (`exclude_aliases`).
+
+  **Found** (not filed, `mojo-bugs/unfiled/raises-conv-overload`): two
+  overloads that differ in one parameter's convention (`p1: Res` and
+  `var p1: Res`) are "ambiguous call" for a value argument when the
+  `var` one raises and the two differ in anything else, such as
+  `raises X1` with different return types, or only one raising. Without
+  `raises`, or with both raising and returning the same type, the value
+  picks the `var` one. This happens on 1.3.0.dev2026111905 too. The
+  convention-only overloads (`conv_tie`) already raised as the original
+  does; now a raising one also returns the original's type
+  (DECL_FUZZ_NO_RAISES_OVERLOAD_WORKAROUND=1 lifts it).
+- Round 22 (seeds 14233-14239) and the soak's near_2 found three more
+  generator bugs, each one program:
+  - `fresh_literals`, the workaround for #7828 (two cases of an Int
+    `match` with the same literal), looked under one `as` name only.
+    `case 9223372036854775807:` then `case 9223372036854775807 as b2
+    as b3:` got through. With an `as` name on either case, a value that
+    no case matches hits a trap: the program crashes, and at compile
+    time `comptime` evaluation fails ("failed to fold operation
+    hlcf.unreachable"), also on 1.3.0.dev2026111905. That is #7828's
+    failure with a positive literal, which #7828 says works: the `as`
+    makes the difference (not filed,
+    `mojo-bugs/unfiled/dup-case-as`). `fresh_literals` now looks under
+    every `as`.
+  - `ref_writes` (`bN = e` at the start of a case body, through a
+    `ref` name) missed the aliasing fix above: `b0 = g0(p0, pk0())`
+    with `case {f4 = [ref b0, *_]}` on p0. `gen_reinit` now excludes the
+    variable and its other names too.
+  - A case with a constant guard (`case .None if (7 -
+    4611686018427387904) < 1:`) is unguarded to Mojo, so a later
+    `.None` case is dead, and its raises with it (#7812 in a handler
+    only they reached). `pat_covers`'s earlier cases now include those
+    with a constant guard.
+
+**Validation.** Round 22 (seeds 14233-14239): 300 loop_move and 300
+hold_set mutants, 1,200 stage 2 programs and 400 other mutants all OK;
+397 of 400 near misses and 998 of 1,000 list programs OK (the three
+bugs above). Round 23 (seeds 14241-14245), with those fixed: 400 near
+misses, 1,000 list programs, 300 ref_payload near misses on lists, 600
+stage 2 programs and 400 mutants, all OK. The soak ran 12 runs of 1,500
+(stage 2, mutants and near misses, 18,000 programs, seeds from 15001)
+alongside, on the builds of the day; everything it found is fixed
+above, and its last three runs passed.
+
 ## Beyond the paths
 
 Mojo features FM leaves out for now:
@@ -5087,10 +5285,11 @@ Mojo features FM leaves out for now:
   aliases of conditional types, conditional results bound to locals and
   refined (#7830 is fixed in 1.3.0.dev2026113005), `mut` packs forwarded with other
   arguments, and packs of `mut` parameters' values used through a trait.
-- **More of lists:** `ref` names in list patterns, element patterns
-  that need the element's type (once the bug above is fixed), indexing,
-  lists as fields, `Span` beyond `*name`, lists of lists, and `if case`
-  and `guard` on lists.
+- **More of lists:** element patterns that need the element's type
+  (once #7844 is fixed), `for x in l` (references: writes through the
+  list show through x) and `for ref`, `ref r = l[k]`, indexes that
+  aren't literals, `Span` beyond `*name`, lists of lists, list `ref`
+  names in a `guard` (once guard-list-name is settled).
 - **More patterns:** `ref` names in a
   `while case` on a variable (its body assigns the place) and nested case
   patterns on places, a place assigned while names bound into it are in

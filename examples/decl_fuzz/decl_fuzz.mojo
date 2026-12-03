@@ -563,6 +563,10 @@ comptime E_OEQ = 29
 """`(1 if x == y else 0)` (a = 0) or `!=` (a = 1) of two Optional values
 x and y (kids) of an Equatable payload (Int or an enum); a + 2 for x of any Optional type and y None (an
 E_OPT: `x == None`, `None == x`, `x is None`, and the negations)."""
+comptime E_INDEX = 30
+"""`l[k]` (a = k, a literal; kid: the list place l), an element of a
+list place the context knows has more than k elements (Ctx.lens); a place
+itself (an S_ASSIGN's target, perhaps under an E_FIELD)."""
 comptime OP_ISA = 99
 """An E_TERN's op for a condition `v.isa[A]()` (kids: the E_ISA twice,
 then the branches)."""
@@ -656,6 +660,12 @@ the condition's spelling, IFSOME_TEXTS), body the branch where o holds a
 value, orelse the other (written first for a negated spelling, a >=
 IFSOME_POS)."""
 comptime IFSOME_POS = 4
+comptime S_IFLEN = 25
+"""Only a choice in `gen_stmt`: an S_IF, `if k < len(l):`, whose then
+branch knows l has more than k elements (Ctx.lens)."""
+comptime S_ISET = 26
+"""Only a choice in `gen_stmt`: an S_ASSIGN to an element, or an
+element's field, of a list known long enough, `l[k] = e`."""
 comptime IFSOME_TEXTS: List[String] = [
     "{}",
     "{} is not None",
@@ -742,6 +752,7 @@ comptime R_OPT = 16
 comptime R_ORELSE = 17
 comptime R_OGET = 18
 comptime R_OEQ = 19
+comptime R_INDEX = 20
 
 # what an `if` does to one variable, for the path-dependent mutants and
 # near misses: its branches move it (it was live), or reinitialize it (it
@@ -943,7 +954,18 @@ comptime STAT_OPT_DEEPER = 87
 comptime STAT_UNION_OPT = 88
 """Optional payloads of the program's own unions matched by a case
 pattern (`.k1(.Some(bN), _)`)."""
-comptime N_STATS = 89
+comptime STAT_LIST_FIELD = 89
+"""Lists matched against list patterns in place in a field (`match
+s.f1:`, `S(f1=[...])` on a variable)."""
+comptime STAT_LIST_REF = 90
+"""`ref` names bound into a list place by a list pattern (`[ref bN,
+*_]`)."""
+comptime STAT_INDEX = 91
+"""Elements of lists read by index (`l[k]`)."""
+comptime STAT_INDEX_SET = 92
+"""Elements of lists (or their fields) assigned by index (`l[k] = e`,
+`l[k].f0 = e`)."""
+comptime N_STATS = 93
 comptime STAT_NAMES: List[String] = [
     "own",
     "required",
@@ -1034,6 +1056,10 @@ comptime STAT_NAMES: List[String] = [
     "opt_deep_bind",
     "opt_deeper",
     "union_opt",
+    "list_field",
+    "list_ref",
+    "index",
+    "index_set",
 ]
 
 # Stage 3: ill-typed mutants (DECL_FUZZ_MUTANTS=1). Each program gets one
@@ -2170,6 +2196,13 @@ struct Ctx(Copyable):
     """The Optional places the context knows hold a value (in an `if
     o:` body, or a `.Some` case of a `match` on o that froze it): read-only
     there, so that it stays true."""
+    var lens: List[Int]
+    """The list places q (v * 64 + f + 1) the context knows have at least
+    n elements (in an `if k < len(l):` body, n = k + 1, or a case of a
+    `match` on l whose pattern has n elements besides its star), (q * 8 +
+    n) * 2 + w: v is frozen there, so that it stays true, and w is whether
+    its elements can be assigned all the same (v was mutable, and no
+    pattern's names into it, snapshots to FM, are in scope)."""
 
     def __init__(
         out self,
@@ -2227,6 +2260,7 @@ struct Ctx(Copyable):
         self.freeze_base = 0
         self.isa = []
         self.some = []
+        self.lens = []
         self.was_mut = []
         self.exit_catch = 0
         self.fin_type = -9
@@ -2503,6 +2537,22 @@ struct Program(Movable):
     var opt_deeper_binds: List[Int]
     """The names bound in an Optional field of such a payload
     (`.Some(T(f0=.Some(bN)))`, for the statistics)."""
+    var elem_names: List[String]
+    """The names list patterns bound (elements, `*bN`): two of one list
+    share its origin, so a holder of one's place has the other's type and
+    the hold_set mutant takes neither for the other's."""
+    var list_field_pats: List[Int]
+    """The list patterns of a variable's List fields in its struct
+    patterns (`S(f1=[bN, *_])`, for the statistics)."""
+    var lists_env: Bool
+    """DECL_FUZZ_LISTS=1: every program is drawn as for the list kinds
+    (list_kind), so that more of their list code runs."""
+    var guard_lists: Bool
+    """Whether the patterns being drawn are a `guard`'s, whose list
+    patterns bind no names by reference (see `list_pattern`)."""
+    var clause_lens: List[Int]
+    """The list lengths the `case` clauses of the `if` being drawn tell
+    (as Ctx.lens), for its then branch."""
     var kw_order: Dict[Int, List[Int]]
     """For a call of a function written with keywords or leaving out
     parameters with defaults, the parameter of each argument, as written
@@ -2513,9 +2563,19 @@ struct Program(Movable):
     var vnot: List[Int]
     """...and the propositions it knows are false, in the `else` of a
     `comptime if` on one."""
+    var cmatch_subjs: List[String]
+    """The subjects (`n + 1`) of the `comptime match` statements on a
+    value parameter whose cases are being drawn. In one, Mojo knows the
+    subject, so in a `comptime match` on the same subject inside it, a
+    case can be dead to Mojo: there `where conforms_to(T, Tr2)` doesn't
+    refine T ("'Tr0' value has no attribute 'K2'", #7770 as in
+    hide_facts). Such a nested match's cases hide the facts and count as
+    dead elses (in_dead_else), unless
+    DECL_FUZZ_NO_DEAD_WHERE_WORKAROUND=1."""
     var in_dead_else: Int
     """How many `else`s of a `comptime if` on a proposition the body
-    knows (dead) are being drawn: a `comptime match T:` on a type there is
+    knows (dead), or cases of a nested `comptime match` (cmatch_subjs),
+    are being drawn: a `comptime match T:` on a type there is
     "'Tr0' value has no attribute '_enum_case_names'"
     (mojo-bugs/unfiled/tmatch-dead-else), so none is drawn there, unless
     DECL_FUZZ_NO_DEAD_TMATCH_WORKAROUND=1."""
@@ -2657,6 +2717,7 @@ struct Program(Movable):
         self.facts = []
         self.where_hidden = 0
         self.in_dead_else = 0
+        self.cmatch_subjs = []
         self.vfacts = []
         self.vfacts_assert = []
         self.tfacts = []
@@ -2679,6 +2740,11 @@ struct Program(Movable):
         self.opt_field_binds = []
         self.opt_deep_binds = []
         self.opt_deeper_binds = []
+        self.list_field_pats = []
+        self.elem_names = []
+        self.guard_lists = False
+        self.lists_env = getenv("DECL_FUZZ_LISTS") != ""
+        self.clause_lens = []
         self.ext_conforms_ok = (
             getenv("DECL_FUZZ_NO_EXT_CONFORMS_WORKAROUND") != ""
         )
@@ -2928,29 +2994,86 @@ struct Program(Movable):
         """A LIST's (or SPAN's) element type."""
         return self.lists[self.tid[ty] - LIST_BASE]
 
-    def list_kind(self) -> Bool:
-        """Whether the kind drawn is about lists (they get more)."""
+    def list_fields_ok(self) -> Bool:
+        """Whether structs can have `List` fields: unless
+        DECL_FUZZ_NO_LIST_FIELDS=1 or DECL_FUZZ_NO_LISTS=1."""
         return (
-            self.mutant == MU_LIST_STAR
+            getenv("DECL_FUZZ_NO_LIST_FIELDS") == ""
+            and getenv("DECL_FUZZ_NO_LISTS") == ""
+        )
+
+    def guard_list_workaround(self) -> Bool:
+        """Whether the list patterns being drawn are a `guard`'s, which bind
+        no names by reference (see `list_pattern`)."""
+        return (
+            self.guard_lists
+            and getenv("DECL_FUZZ_NO_GUARD_LIST_WORKAROUND") == ""
+        )
+
+    def index_ok(self) -> Bool:
+        """Whether the context learns lists' lengths (Ctx.lens), for `l[k]`:
+        unless DECL_FUZZ_NO_INDEX=1."""
+        return getenv("DECL_FUZZ_NO_INDEX") == ""
+
+    def list_kind(self) -> Bool:
+        """Whether the kind drawn is about lists (they get more), or
+        DECL_FUZZ_LISTS=1 asks for more anyway."""
+        return (
+            self.lists_env
+            or self.mutant == MU_LIST_STAR
             or self.mutant == MU_LIST_INVAL
             or self.near == NR_LIST_COPY
         )
 
-    def list_frozen(self, ctx: Ctx, v: Int) -> Bool:
-        """Whether v is a list a pattern's names refer into now (frozen,
-        see `freeze`): taking a pointer to it, or reading it through a
-        holder (a mutable origin), would make their next use "use of
-        invalidated interior reference"."""
-        return self.tkind[ctx.types[v]] == LIST and has(ctx.isa_ro, v)
+    def list_frozen(mut self, ctx: Ctx, v: Int) -> Bool:
+        """Whether v is a list, or has a list field, that a pattern's names
+        may refer into now (frozen, see `freeze`), or whose length the
+        context knows (Ctx.lens): taking a pointer to it, or reading it
+        through a holder (a mutable origin), would make their next use "use
+        of invalidated interior reference"."""
+        if not has(ctx.isa_ro, v):
+            return False
+        var t = ctx.types[v]
+        if self.tkind[t] == LIST:
+            return True
+        for ft in self.fields_of(t):
+            if self.tkind[ft] == LIST:
+                return True
+        return False
 
-    def list_vars(self, ctx: Ctx) -> List[Int]:
-        """Live variables `len` can read: lists, and list patterns'
-        `*name` views."""
-        var out = List[Int]()
+    def list_vars(mut self, ctx: Ctx) -> List[Int]:
+        """The places `len` can read (v * 64 + f + 1): list places
+        (list_places), and list patterns' `*name` views."""
+        var out = self.list_places(ctx)
         for v in range(len(ctx.names)):
-            var k = self.tkind[ctx.types[v]]
-            if (k == LIST or k == SPAN) and ctx.live[v] and not ctx.excl[v]:
-                out.append(v)
+            if (
+                self.tkind[ctx.types[v]] == SPAN
+                and ctx.live[v]
+                and not ctx.excl[v]
+            ):
+                out.append(v * 64)
+        return out^
+
+    def list_places(mut self, ctx: Ctx, lty: Int = -1) -> List[Int]:
+        """The live list places (of type lty, if it's given): variables, v
+        * 64, and their fields, v * 64 + f + 1 (unless
+        DECL_FUZZ_NO_LIST_FIELDS=1); not a variable bound out of a temporary
+        tuple's fields (see Ctx.from_tuple), nor one hidden in a dead
+        branch."""
+        var out = List[Int]()
+        var fields = self.list_fields_ok()
+        for v in range(len(ctx.names)):
+            if not ctx.live[v] or ctx.excl[v] or self.dead_hidden(ctx, v):
+                continue
+            var t = ctx.types[v]
+            if self.tkind[t] == LIST and (lty < 0 or t == lty):
+                out.append(v * 64)
+            if not fields or self.tuple_bound(ctx, v):
+                continue
+            var fs = self.fields_of(t)
+            for f in range(len(fs)):
+                if self.tkind[fs[f]] == LIST and (lty < 0 or fs[f] == lty):
+                    out.append(v * 64 + f + 1)
         return out^
 
     def sum_name(self, i: Int) -> String:
@@ -5581,6 +5704,30 @@ struct Program(Movable):
                         pt = nested_opts[pick(data, len(nested_opts))]
                     var oi = self.opt_index(pt)
                     fields.append(self.intern(OPT, OPT_BASE + oi, -1))
+            # a field of a new `List` type over an earlier type (Int, Res or
+            # a concrete Copyable struct), for a quarter of the structs that
+            # aren't ImplicitlyCopyable (half for the list kinds), unless
+            # DECL_FUZZ_NO_LIST_FIELDS=1 (or DECL_FUZZ_NO_LISTS=1); later
+            # structs can draw it as any other field type
+            if (
+                cap <= CAP_C
+                and self.list_fields_ok()
+                and data.draw(integers(0, 3)) < (2 if self.list_kind() else 1)
+            ):
+                var elems = List[Int]()
+                for t in self.type_pool([], s):
+                    var k = self.tkind[t]
+                    if (
+                        (k == INT or k == RES or k == STRUCT)
+                        and self.cap_of(t, []) >= CAP_C
+                        and not self.symbolic(t)
+                    ):
+                        elems.append(t)
+                var et = self.int_ty if data.draw(booleans()) else elems[
+                    pick(data, len(elems))
+                ]
+                var li = self.list_index(et)
+                fields.append(self.intern(LIST, LIST_BASE + li, -1))
             var traits = List[Int]()
             for t in range(n_traits):
                 # (1/4 for the where kinds, leaving traits for a
@@ -6554,6 +6701,15 @@ struct Program(Movable):
             var m = len(params)
             var name = self.fns[f].name
             var ret = self.draw_sig_type(data, pool, -1)
+            # (a raising one with f's types and another return type makes
+            # a value's call ambiguous, mojo-bugs/unfiled/raises-conv-overload:
+            # f's, unless DECL_FUZZ_NO_RAISES_OVERLOAD_WORKAROUND=1)
+            if (
+                conv_only
+                and raise_ty != -1
+                and getenv("DECL_FUZZ_NO_RAISES_OVERLOAD_WORKAROUND") == ""
+            ):
+                ret = self.fns[f].ret
             self.fns.append(
                 FnDecl(
                     name^,
@@ -6881,7 +7037,7 @@ struct Program(Movable):
         ref x = self.exprs[e]
         if x.kind == E_VAR:
             return True
-        if x.kind == E_FIELD:
+        if x.kind == E_FIELD or x.kind == E_INDEX:
             return self.is_place(x.kids[0])
         if x.kind == E_TERN:
             return self.is_place(x.kids[2]) and self.is_place(x.kids[3])
@@ -6947,7 +7103,7 @@ struct Program(Movable):
         ref x = self.exprs[e]
         if x.kind == E_VAR:
             return x.a == v
-        if x.kind == E_FIELD:
+        if x.kind == E_FIELD or x.kind == E_INDEX:
             return self.borrows_var(x.kids[0], v)
         if x.kind == E_TERN:
             return self.borrows_var(x.kids[2], v) or self.borrows_var(
@@ -8449,9 +8605,10 @@ struct Program(Movable):
 
     def int_paths(mut self, ty: Int, depth: Int) -> List[List[Int]]:
         """Field paths from a value of type ty to its Ints, and its Optional
-        fields (whose presence the checksum counts)."""
+        fields (whose presence the checksum counts) and List fields (whose
+        lengths it adds)."""
         var kind = self.tkind[ty]
-        if kind == INT or kind == OPT:
+        if kind == INT or kind == OPT or kind == LIST:
             return [List[Int]()]
         var out = List[List[Int]]()
         if depth == 0 or (kind != STRUCT and kind != RES):
@@ -8537,6 +8694,9 @@ struct Program(Movable):
                 if self.tkind[cur] == OPT:
                     var text = String("(1 if ", self.exprs[e].text, " else 0)")
                     e = self.add(E_ISSOME, 0, self.int_ty, [e], [], text^)
+                elif self.tkind[cur] == LIST:
+                    var text = String("len(", self.exprs[e].text, ")")
+                    e = self.add(E_LEN, 0, self.int_ty, [e], [], text^)
                 if sum < 0:
                     sum = e
                 else:
@@ -10062,10 +10222,17 @@ struct Program(Movable):
     ) -> List[Int]:
         """The outer variables a loop_move mutant can move after the
         statements `body` of a loop body: not ones these assign (that
-        would reinitialize them on every iteration)."""
+        would reinitialize them on every iteration), nor the loop's own
+        variable (a `for var bN in o:` name is new on every iteration),
+        nor a `while case` loop's subject, which its body assigns at its
+        end (Ctx.wvar)."""
         var out = List[Int]()
         for v in self.owned_vars(ctx, n_outer):
-            if not self.assigns(body, v):
+            if (
+                v < ctx.loop_base
+                and v != ctx.wvar
+                and not self.assigns(body, v)
+            ):
                 out.append(v)
         return out^
 
@@ -10233,16 +10400,25 @@ struct Program(Movable):
         ctx.new_statement()
         if self.wants(MU_HOLD_SET) and not self.in_const_if(ctx):
             var ty = self.place_ty(ctx, v, f)
+            # (not between two names list patterns bound: see elem_names)
+            var elem = ctx.names[v] in self.elem_names
             var other_h = List[String]()
             for j in range(len(hs)):
                 if (
                     hp[j] != hp[i]
                     and self.place_ty(ctx, hp[j] // 64, hp[j] % 64 - 1) == ty
+                    and not (
+                        elem and ctx.names[hp[j] // 64] in self.elem_names
+                    )
                 ):
                     other_h.append(hs[j].copy())
             var other_p = List[Int]()
             for q in self.ref_places(ctx):
-                if q != hp[i] and self.place_ty(ctx, q // 64, q % 64 - 1) == ty:
+                if (
+                    q != hp[i]
+                    and self.place_ty(ctx, q // 64, q % 64 - 1) == ty
+                    and not (elem and ctx.names[q // 64] in self.elem_names)
+                ):
                     other_p.append(q)
             if (len(other_h) > 0 or len(other_p) > 0) and self.chance(
                 data, MU_HOLD_SET
@@ -10369,9 +10545,7 @@ struct Program(Movable):
         # reference into an Optional payload of v, or of the variable v is
         # a pattern's name into (Ctx.alias_of: a holder of v has its
         # origin), is live (Ctx.interior)
-        var interior = has(ctx.interior, v) or (
-            ctx.alias_of[v] >= 0 and has(ctx.interior, ctx.alias_of[v])
-        )
+        var interior = self.interior_hit(ctx, v)
         if self.has_mut_acc(vty, f) and not ctx.from_tuple[v] and not interior:
             var mut_text = String(ctx.names[v], ".f", f, "_mut()")
             if ctx.kinds[v] != V_READ:
@@ -10572,6 +10746,13 @@ struct Program(Movable):
         mut self, mut data: ConjectureData, mut ctx: Ctx, v: Int
     ) raises -> Int:
         ctx.new_statement()
+        # (a `ref` name into a payload or element of a variable w, as in
+        # ref_writes: the value doesn't read w or its other names, see
+        # S_ASSIGN in try_stmt)
+        if ctx.alias_of[v] >= 0 and ctx.kinds[v] == V_MUT:
+            var keep = ctx.excl[v]
+            self.exclude_aliases(ctx, v)
+            ctx.excl[v] = keep
         var e = self.gen_typed(data, ctx, ctx.types[v], BODY_SIZE - 2, P_OWNED)
         var target = self.place_expr(ctx, v, -1)
         ctx.live[v] = True
@@ -10807,6 +10988,17 @@ struct Program(Movable):
                 kinds += [S_IFSOME, S_IFSOME]
         if len(set_vars) > 0:
             kinds.append(S_VSET)
+        # `if k < len(l):` on list places, and element writes where the
+        # context knows a length (unless DECL_FUZZ_NO_INDEX=1)
+        var len_places = List[Int]()
+        if self.index_ok():
+            len_places = self.list_places(ctx)
+        if len(len_places) > 0 and ctx.depth < MAX_DEPTH and ctx.no_exit == 0:
+            kinds.append(S_IFLEN)
+            if self.list_kind():
+                kinds += [S_IFLEN, S_IFLEN]
+        if len(self.known_lens(ctx, True)) > 0:
+            kinds += [S_ISET, S_ISET]
         if ctx.depth < MAX_DEPTH:
             kinds += [S_IF, S_FOR]
             if self.wants_path():
@@ -10843,6 +11035,10 @@ struct Program(Movable):
 
         if kind == S_TRY:
             return self.try_statement(data, ctx)
+        if kind == S_IFLEN:
+            return self.iflen_statement(data, ctx, len_places)
+        if kind == S_ISET:
+            return self.index_set_stmt(data, ctx)
         if kind == S_CIF:
             return self.cif_statement(data, ctx)
         if kind == S_CMATCH:
@@ -10983,6 +11179,15 @@ struct Program(Movable):
             if f >= 0:
                 # the value may read `v` but not move or mut-borrow it
                 ctx.touched[v] = True
+            # (a whole `ref` name into a payload of a variable w: the value
+            # doesn't read w or its other names, or a call's result built
+            # in the name's place while an argument reads it is "aliasing
+            # values passed immutably to 'p0' argument and constructed as a
+            # result"; mojo-bugs/unfiled/some-ref-copy is its `.copy()`)
+            if f < 0 and ctx.alias_of[v] >= 0 and ctx.kinds[v] == V_MUT:
+                var keep = ctx.excl[v]
+                self.exclude_aliases(ctx, v)
+                ctx.excl[v] = keep
             # (a third of the time, for a type with `@implicit`
             # constructors, a value converted)
             var e = -1
@@ -12336,6 +12541,8 @@ struct Program(Movable):
         var known = self.has_known(ctx, ty)
         if known:
             rules += [R_OGET, R_OGET]
+        if len(self.index_reads(ctx, ty)) > 0:
+            rules += [R_INDEX, R_INDEX]
         if size > 0:
             for o in ctx.pool:
                 if self.tkind[o] == OPT and self.opt_payload(o) == ty:
@@ -12753,6 +12960,15 @@ struct Program(Movable):
             vname = "Self.n"
         var subject = self.add(E_VALN, 0, self.int_ty, [], [vty], vname.copy())
         var d = data.draw(integers(-1, 1))
+        var name = vname^
+        if d != 0:
+            name += String(" + ", d) if d > 0 else String(" - ", -d)
+        # (nested in a case of one on the same subject, a case may be dead
+        # to Mojo: see cmatch_subjs)
+        var nested = (
+            name in self.cmatch_subjs
+            and getenv("DECL_FUZZ_NO_DEAD_WHERE_WORKAROUND") == ""
+        )
         var near = List[Int]()
         for x in self.structs[vs].values.copy():
             for y in [x + d - 1, x + d, x + d + 1]:
@@ -12785,7 +13001,20 @@ struct Program(Movable):
                 if len(lits) == 0:
                     continue
             ctx.new_statement()
-            var body = self.gen_block(data, ctx, 2, False)
+            var facts = self.hide_facts(nested)
+            self.in_dead_else += Int(nested)
+            self.cmatch_subjs.append(name.copy())
+            var body: List[Int]
+            try:
+                body = self.gen_block(data, ctx, 2, False)
+            except err:
+                _ = self.cmatch_subjs.pop()
+                self.in_dead_else -= Int(nested)
+                self.restore_facts(facts^)
+                raise err^
+            _ = self.cmatch_subjs.pop()
+            self.in_dead_else -= Int(nested)
+            self.restore_facts(facts^)
             ctx.truncate(n)
             var l1 = lits[0] if len(lits) > 0 else 0
             var l2 = lits[1] if len(lits) > 1 else 0
@@ -12801,9 +13030,6 @@ struct Program(Movable):
         ctx.freeze_base = freeze
         if len(cases) == 0:
             raise Error("STUCK")
-        var name = vname^
-        if d != 0:
-            name += String(" + ", d) if d > 0 else String(" - ", -d)
         return self.add_stmt(
             Stmt(S_CMATCH, -1, subject, -1, d, cases^, [], name^)
         )
@@ -13152,6 +13378,182 @@ struct Program(Movable):
         return self.add_stmt(
             Stmt(S_IFSOME, q, ve, -1, spelling, then^, orelse^, String())
         )
+
+    def iflen_statement(
+        mut self, mut data: ConjectureData, mut ctx: Ctx, places: List[Int]
+    ) raises -> Int:
+        """`if k < len(l):` (k 0 to 2) on a list place (list_places: a
+        variable or a field of one), whose then branch knows l has more
+        than k elements (Ctx.lens: `l[k]`, R_INDEX and S_ISET). l's variable
+        is frozen there, as in `ifsome_statement`, so that it stays true,
+        but its elements can be assigned when it was mutable; half the time
+        the branch begins with such an assignment."""
+        var q = places[pick(data, len(places))]
+        var v = q // 64
+        var f = q % 64 - 1
+        var k = data.draw(integers(0, 2))
+        ctx.new_statement()
+        ctx.touched[v] = True
+        var le = self.spell(data, ctx, v, f)
+        var x = self.add(E_LIT, k, self.int_ty, [], [], String(k))
+        var y = self.add(
+            E_LEN,
+            0,
+            self.int_ty,
+            [le],
+            [],
+            String("len(", self.exprs[le].text, ")"),
+        )
+        var wr = (
+            ctx.kinds[v] != V_READ
+            and not ctx.from_tuple[v]
+            and not has(ctx.isa_ro, v)
+        )
+        ctx.depth += 1
+        var mark = len(ctx.names)
+        var n_frozen = len(ctx.frozen)
+        var n_isa = len(ctx.isa_ro)
+        var ro = ctx.ref_ro.copy()
+        self.freeze(ctx, v)
+        ctx.lens.append((q * 8 + k + 1) * 2 + Int(wr))
+        var then = List[Int]()
+        if wr and data.draw(booleans()):
+            var st = self.index_set_stmt(data, ctx)
+            if st >= 0:
+                then.append(st)
+        then += self.gen_block(data, ctx, 2, False)
+        _ = ctx.lens.pop()
+        ctx.truncate(mark)
+        self.thaw(ctx, n_frozen, n_isa, ro)
+        var orelse = self.gen_block(data, ctx, 2, False)
+        ctx.depth -= 1
+        return self.add_stmt(Stmt(S_IF, -1, x, y, 0, then^, orelse^, String()))
+
+    def list_place_ty(mut self, ctx: Ctx, q: Int) -> Int:
+        """The type of list place q (see list_places)."""
+        return self.place_ty(ctx, q // 64, q % 64 - 1)
+
+    def known_lens(mut self, ctx: Ctx, write: Bool = False) -> List[Int]:
+        """The list places the context knows the length of (Ctx.lens), q * 8
+        + n (at least n elements), usable here: the variable live, not
+        excluded in this statement nor hidden in a dead branch. With write,
+        only those whose elements can be assigned: its flag, the variable
+        from inside the innermost `try` or `comptime if` (which make the
+        others read-only), and no pattern's name into it in scope (FM takes
+        names for snapshots: Mojo's would see the write)."""
+        var out = List[Int]()
+        for x in ctx.lens:
+            var q = x // 2
+            var v = q // 8 // 64
+            if (
+                v >= len(ctx.names)
+                or not ctx.live[v]
+                or ctx.excl[v]
+                or self.dead_hidden(ctx, v)
+            ):
+                continue
+            if write:
+                if x % 2 == 0 or v < ctx.freeze_base:
+                    continue
+                var named = False
+                for u in range(len(ctx.names)):
+                    if ctx.alias_of[u] == v and ctx.live[u]:
+                        named = True
+                if named:
+                    continue
+            out.append(q)
+        return out^
+
+    def index_reads(mut self, ctx: Ctx, ty: Int) -> List[Int]:
+        """The reads of type ty `index_read` can make, (q * 8 + n) * 64 + g:
+        an element of a list place q known to have n elements (g = 0), or
+        its field g - 1, of an ImplicitlyCopyable type."""
+        var out = List[Int]()
+        for x in self.known_lens(ctx):
+            var et = self.list_elem(self.list_place_ty(ctx, x // 8))
+            if et == ty:
+                out.append(x * 64)
+            elif self.cap_of(ty, ctx.bounds) == CAP_IC:
+                var fs = self.fields_of(et)
+                for g in range(len(fs)):
+                    if fs[g] == ty:
+                        out.append(x * 64 + g + 1)
+        return out^
+
+    def index_read(
+        mut self, mut data: ConjectureData, mut ctx: Ctx, ty: Int, pos: Int
+    ) raises -> Int:
+        """`l[k]` or `l[k].fN` of type ty (`l[k].copy()` when owned and
+        only Copyable), l a list place known to have more than k elements
+        (index_reads). The reference lives to the end of the statement
+        (Ctx.interior)."""
+        var rs = self.index_reads(ctx, ty)
+        var r = rs[pick(data, len(rs))]
+        var x = r // 64
+        var g = r % 64 - 1
+        var q = x // 8
+        var v = q // 64
+        var f = q % 64 - 1
+        var et = self.list_elem(self.list_place_ty(ctx, q))
+        var k = pick(data, x % 8)
+        ctx.touched[v] = True
+        var le = self.spell(data, ctx, v, f)
+        if not has(ctx.interior, v):
+            ctx.interior.append(v)
+        var e = self.add(
+            E_INDEX, k, et, [le], [], String(self.exprs[le].text, "[", k, "]")
+        )
+        if g >= 0:
+            return self.add(
+                E_FIELD,
+                g,
+                ty,
+                [e],
+                [],
+                String(self.exprs[e].text, ".", self.field_name(et, g)),
+            )
+        if pos == P_OWNED and self.cap_of(ty, ctx.bounds) < CAP_IC:
+            return self.add(
+                E_COPY, 0, ty, [e], [], String(self.exprs[e].text, ".copy()")
+            )
+        return e
+
+    def index_set_stmt(
+        mut self, mut data: ConjectureData, mut ctx: Ctx
+    ) raises -> Int:
+        """`l[k] = e` or `l[k].fN = e`, l a list place known to have more
+        than k elements whose elements can be assigned (known_lens, write),
+        written by name; -1 if there's none."""
+        var xs = self.known_lens(ctx, True)
+        if len(xs) == 0:
+            return -1
+        var x = xs[pick(data, len(xs))]
+        var q = x // 8
+        var v = q // 64
+        var f = q % 64 - 1
+        var k = pick(data, x % 8)
+        ctx.new_statement()
+        ctx.touched[v] = True
+        var et = self.list_elem(self.list_place_ty(ctx, q))
+        var le = self.place_expr(ctx, v, f)
+        var target = self.add(
+            E_INDEX, k, et, [le], [], String(self.exprs[le].text, "[", k, "]")
+        )
+        var ty = et
+        var fs = self.fields_of(et)
+        if len(fs) > 0 and data.draw(booleans()):
+            var g = pick(data, len(fs))
+            ty = fs[g]
+            target = self.add(
+                E_FIELD,
+                g,
+                ty,
+                [target],
+                [],
+                String(self.exprs[target].text, ".", self.field_name(et, g)),
+            )
+        var e = self.gen_typed(data, ctx, ty, BODY_SIZE - 1, P_OWNED, True)
+        return self.add_stmt(Stmt(S_ASSIGN, target, e, -1, 0, [], [], String()))
 
     def has_ref_name(self, ctx: Ctx, v: Int) -> Bool:
         """Whether a live `ref` name a case pattern bound into v's place
@@ -13769,6 +14171,18 @@ struct Program(Movable):
             kinds += [PK_SOME, PK_SOME]
             if self.opt_kind():
                 kinds += [PK_SOME, PK_SOME, PK_SOME, PK_SOME]
+        # (a list pattern for a List field: of a temporary, or of the
+        # variable opt_bind_subj, which its names freeze, see list_field_pattern)
+        if (
+            refutable
+            and nested < 1
+            and self.tkind[ty] == LIST
+            and self.list_fields_ok()
+            and (not place or (field >= 0 and self.opt_bind_subj >= 0))
+        ):
+            kinds += [PK_LIST, PK_LIST]
+            if self.list_kind():
+                kinds += [PK_LIST, PK_LIST]
         if (
             ty == self.int_ty
             and refutable
@@ -13793,6 +14207,10 @@ struct Program(Movable):
             k = PK_SOME  # (3/4 of a variable's Optional fields, to bind)
         if k == PK_SOME:
             return self.opt_sub_pattern(data, ctx, ty, place, binds, field)
+        if k == PK_LIST:
+            return self.list_field_pattern(
+                data, ctx, ty, place, binds, field, allow_var
+            )
         if k == PK_CASE:
             var si = self.tid[ty]
             var all = List[Int]()
@@ -13851,6 +14269,42 @@ struct Program(Movable):
         var push = k == PK_VAR or not place
         var p = self.add_pat(PatNode(k, ty, -1, field, push, name^, [], []))
         binds.append(p)
+        return p
+
+    def list_field_pattern(
+        mut self,
+        mut data: ConjectureData,
+        mut ctx: Ctx,
+        ty: Int,
+        place: Bool,
+        mut binds: List[Int],
+        field: Int,
+        allow_var: Bool = True,
+    ) raises -> Int:
+        """A list pattern for a List field (`S(f1=[bN, *_])`). On a
+        temporary, its names refer into it, read-only, and its elements
+        get `var` names only with allow_var (in a temporary tuple, a
+        `var` name in a list pattern is #7767's "use of uninitialized
+        value '(tuple element)'": tuple_var_workaround). In place, field
+        `field` of the variable opt_bind_subj: its names are snapshots to
+        FM, the variable frozen while they're in scope (opt_bound), and its
+        `ref bN` names (`v.f1` their place) write through when the variable
+        is mutable."""
+        if not place:
+            return self.list_pattern(
+                data, ctx, ty, binds, allow_var=allow_var
+            )
+        var sv = self.opt_bind_subj
+        var n = len(binds)
+        var pe = -1
+        if self.ref_payload_ok(ctx, sv):
+            pe = self.place_expr(ctx, sv, field)
+        var p = self.list_pattern(
+            data, ctx, ty, binds, pe, ctx.kinds[sv] != V_READ
+        )
+        self.list_field_pats.append(p)
+        if len(binds) > n:
+            self.opt_bound = True
         return p
 
     def opt_sub_pattern(
@@ -14178,6 +14632,71 @@ struct Program(Movable):
                 return p
         return self.struct_pattern(data, ctx, ty, place, 0, binds)
 
+    def pat_covers(self, a: Int, b: Int) -> Bool:
+        """Whether pattern a matches every value pattern b matches (False
+        when unsure: `== e`, list patterns)."""
+        if self.irrefutable(a):
+            return True
+        ref x = self.pats[a]
+        ref y = self.pats[b]
+        if y.kind == PK_AS:
+            return self.pat_covers(a, y.kids[0])
+        if x.kind == PK_AS:
+            return self.pat_covers(x.kids[0], b)
+        if x.kind == PK_LIT:
+            return y.kind == PK_LIT and y.a == x.a
+        if x.kind == PK_OR:
+            if y.kind == PK_LIT:
+                return y.a == x.a or y.a == x.b
+            if y.kind == PK_OR:
+                return (y.a == x.a or y.a == x.b) and (
+                    y.b == x.a or y.b == x.b
+                )
+            return False
+        if x.kind == PK_NONE:
+            return y.kind == PK_NONE
+        if x.kind == PK_SOME:
+            return y.kind == PK_SOME and self.pat_covers(x.kids[0], y.kids[0])
+        if x.kind == PK_STRUCT and y.kind == PK_STRUCT:
+            for i in range(len(x.fields)):
+                if self.irrefutable(x.kids[i]):
+                    continue
+                var found = False
+                for j in range(len(y.fields)):
+                    if y.fields[j] == x.fields[i]:
+                        if not self.pat_covers(x.kids[i], y.kids[j]):
+                            return False
+                        found = True
+                if not found:
+                    return False
+            return True
+        if x.kind == PK_TUPLE and y.kind == PK_TUPLE:
+            if len(x.kids) != len(y.kids):
+                return False
+            for i in range(len(x.kids)):
+                if not self.pat_covers(x.kids[i], y.kids[i]):
+                    return False
+            return True
+        if x.kind == PK_CASE and y.kind == PK_CASE:
+            var xs = x.fields.copy() if len(x.fields) > 0 else [x.a]
+            var ys = y.fields.copy() if len(y.fields) > 0 else [y.a]
+            for c in ys:
+                if not has(xs, c):
+                    return False
+            var all = True
+            for k in x.kids:
+                if not self.irrefutable(k):
+                    all = False
+            if all:
+                return True
+            if len(ys) != 1 or len(x.kids) != len(y.kids):
+                return False
+            for i in range(len(x.kids)):
+                if not self.pat_covers(x.kids[i], y.kids[i]):
+                    return False
+            return True
+        return False
+
     def irrefutable(self, p: Int) -> Bool:
         """Whether pattern p matches every value."""
         ref node = self.pats[p]
@@ -14246,7 +14765,11 @@ struct Program(Movable):
         a `ref` one into a mutable place is `mut`. An `as` name of a
         temporary is a mutable reference to it to Mojo (the pattern's
         other names see writes through it), read-only to FM: in isa_ro, so
-        that no mut_read mutant takes it."""
+        that no mut_read mutant takes it; the pattern's other names
+        (not `var` ones) are names into it (Ctx.alias_of), unless they
+        have alias."""
+        var first = len(ctx.names)
+        var as_var = -1
         for p in binds:
             ref node = self.pats[p]
             if node.push:
@@ -14259,6 +14782,7 @@ struct Program(Movable):
                     ctx.alias_of[len(ctx.names) - 1] = alias
                 if node.kind == PK_AS:
                     ctx.isa_ro.append(len(ctx.names) - 1)
+                    as_var = len(ctx.names) - 1
             else:
                 ctx.ref_names.append(node.name.copy())
                 ctx.ref_var.append(subj)
@@ -14266,6 +14790,29 @@ struct Program(Movable):
                 ctx.ref_depth.append(depth)
                 # (an `as` binding of a variable writes through)
                 ctx.ref_ro.append(node.kind != PK_REF and node.kind != PK_AS)
+        if as_var >= 0 and alias < 0:
+            var i = first
+            for p in binds:
+                ref node = self.pats[p]
+                if not node.push:
+                    continue
+                if node.kind != PK_VAR and i != as_var:
+                    ctx.alias_of[i] = as_var
+                i += 1
+
+    def interior_hit(self, ctx: Ctx, v: Int) -> Bool:
+        """Whether a reference into an Optional payload of v, or of a
+        variable sharing v's origin, is live (Ctx.interior): v itself, the
+        variable v is a pattern's name into, a name into v, or another
+        name into the same variable (Ctx.alias_of)."""
+        var a = ctx.alias_of[v]
+        for u in ctx.interior:
+            if u == v or u == a:
+                return True
+            var b = ctx.alias_of[u]
+            if b >= 0 and (b == v or b == a):
+                return True
+        return False
 
     def sum_places(mut self, ctx: Ctx) -> List[Int]:
         """Places of the program's own sum types that a case pattern can
@@ -14549,6 +15096,29 @@ struct Program(Movable):
         depth): the subject a variable, a temporary struct, or a tuple of
         temporaries; moves only in the first clause (the others may not
         run)."""
+        self.guard_lists = in_guard
+        try:
+            var c = self.case_clause_in(data, ctx, depth, first, in_guard)
+            self.guard_lists = False
+            return c
+        except err:
+            self.guard_lists = False
+            raise err^
+
+    def case_clause_in(
+        mut self,
+        mut data: ConjectureData,
+        mut ctx: Ctx,
+        depth: Int,
+        first: Bool,
+        in_guard: Bool,
+    ) raises -> Int:
+        """`case_clause`'s body. A quarter of the clauses (half for the list
+        kinds) are on a list: a list place (not in a `guard`, whose
+        bindings stay in scope after it, while the place would have to
+        stay frozen), frozen when the pattern binds names or tells the
+        list's length (Program.clause_lens, for an `if`'s then branch), or
+        a temporary."""
         var tuple_var = not (
             in_guard
             and not first
@@ -14576,6 +15146,17 @@ struct Program(Movable):
             si = self.tid[self.sum_place_ty(ctx, sp)]
         if si >= 0:
             form = 4
+        var lty = -1
+        if si < 0:
+            var lts = List[Int]()
+            for t in ctx.pool:
+                if self.tkind[t] == LIST:
+                    lts.append(t)
+            if len(lts) > 0 and data.draw(integers(0, 3)) < (
+                2 if self.list_kind() else 1
+            ):
+                lty = lts[pick(data, len(lts))]
+                form = 5
         var binds = List[Int]()
         var cl: Clause
         var subj = -1
@@ -14611,6 +15192,55 @@ struct Program(Movable):
             if len(binds) > 0:
                 self.freeze(ctx, v)
             alias = v
+        elif form == 5:
+            var lps = List[Int]()
+            if not in_guard:
+                lps = self.list_places(ctx, lty)
+            if len(lps) > 0 and data.draw(integers(0, 2)) > 0:
+                var q = lps[pick(data, len(lps))]
+                var v = q // 64
+                var f = q % 64 - 1
+                ctx.touched[v] = True
+                var pe = self.place_expr(ctx, v, f)
+                var wr = (
+                    ctx.kinds[v] != V_READ
+                    and not has(ctx.isa_ro, v)
+                    and not ctx.from_tuple[v]
+                )
+                var p = self.list_pattern(
+                    data,
+                    ctx,
+                    lty,
+                    binds,
+                    pe if self.ref_payload_ok(ctx, v) else -1,
+                    ctx.kinds[v] != V_READ,
+                )
+                if f < 0:
+                    cl = Clause(CL_CASE, 0, p, -1, v, [], ctx.names[v].copy())
+                else:
+                    cl = Clause(CL_CASE, 0, p, -1, -1, [pe], "")
+                var nfix = len(self.pats[p].kids)
+                if len(binds) > 0 or nfix > 0:
+                    self.freeze(ctx, v)
+                    if nfix > 0 and self.index_ok():
+                        self.clause_lens.append(
+                            (q * 8 + nfix) * 2 + Int(wr and len(binds) == 0)
+                        )
+                alias = v
+            else:
+                var e = self.rvalue_subject(data, ctx, lty)
+                if (
+                    in_guard
+                    and (
+                        (not first and self.temp_field(e))
+                        or self.temp_accessor(e)
+                    )
+                    and getenv("DECL_FUZZ_NO_GUARD_FIELD_WORKAROUND") == ""
+                ):
+                    var text = String(self.exprs[e].text, ".copy()")
+                    e = self.add(E_COPY, 0, lty, [e], [], text^)
+                var p = self.list_pattern(data, ctx, lty, binds)
+                cl = Clause(CL_CASE, 0, p, -1, -1, [e], "")
         elif form == 4:
             # a case of the program's own `__union` or `__enum` type
             var e = self.sum_subject(data, ctx, si)
@@ -14919,13 +15549,18 @@ struct Program(Movable):
         var n_frozen = len(ctx.frozen)
         var n_isa = len(ctx.isa_ro)
         var ro = ctx.ref_ro.copy()
+        self.clause_lens = []
         var set = self.clause_set(data, ctx, ctx.depth + 1)
         ctx.depth += 1
         var bound = ctx.copy()
         var folded = Int(self.const_clauses(set))
         ctx.const_if += folded
+        var n_lens = len(ctx.lens)
+        ctx.lens += self.clause_lens.copy()
+        self.clause_lens = []
         var then = self.ref_writes(data, ctx, n)
         then += self.gen_block(data, ctx, 2)
+        ctx.lens.resize(n_lens, 0)
         ctx.const_if -= folded
         ctx.drop_refs(ctx.depth, n)
         ctx.truncate(n)
@@ -14943,7 +15578,7 @@ struct Program(Movable):
         return self.add_stmt(Stmt(S_IFC, -1, -1, -1, set, then^, orelse^, ""))
 
     def fresh_literals(
-        mut self, mut data: ConjectureData, p: Int, mut used: List[Int]
+        mut self, mut data: ConjectureData, var p: Int, mut used: List[Int]
     ) raises:
         """An Int `match` with a negative literal in two cases (`case -1:`
         twice) is taken for exhaustive: the code after it is compiled as
@@ -14952,6 +15587,9 @@ struct Program(Movable):
         unless DECL_FUZZ_NO_DUP_CASE_WORKAROUND=1."""
         if getenv("DECL_FUZZ_NO_DUP_CASE_WORKAROUND") != "":
             return
+        # (under any number of `as` names: `case 7 as b2 as b3:`)
+        while self.pats[p].kind == PK_AS:
+            p = self.pats[p].kids[0]
         var kind = self.pats[p].kind
         if kind != PK_LIT and kind != PK_OR:
             return
@@ -15008,17 +15646,27 @@ struct Program(Movable):
         mut ctx: Ctx,
         lty: Int,
         mut binds: List[Int],
+        place_e: Int = -1,
+        place_mut: Bool = False,
+        allow_var: Bool = True,
     ) raises -> Int:
         """`[p0, ..., pk]` with zero to three element patterns and, two
         thirds of the time, a star somewhere: `*_` or `*bN` (a SPAN, the
         elements between the others). The elements' patterns are
-        flat (`_`, names, `var` names, literals, `|`, `== e`): in a list
+        flat (`_`, names, `var` names, `ref` names on a list place,
+        place_e, writing through when it's mutable, place_mut, literals,
+        `|`, `== e`; in a `guard`, `_`, literals, `|`, `== e` and `var`
+        names, and only `*_`: names bound by reference are "use of
+        invalidated interior reference" there, and `*bN` crashes the
+        compiler, mojo-bugs/unfiled/guard-list-name and guard-list-star-crash,
+        unless DECL_FUZZ_NO_GUARD_LIST_WORKAROUND=1): in a list
         pattern, one that needs the element type (a struct, initializer
         list, enum case or list pattern) doesn't get it ("cannot match
         value of type <<NULL TYPE>>", a crash for an initializer list,
-        modular/modular#7844), unless DECL_FUZZ_NO_LIST_ELEM_WORKAROUND=1. list_star: another
-        `*_`."""
+        modular/modular#7844), unless DECL_FUZZ_NO_LIST_ELEM_WORKAROUND=1. No
+        `var` names without allow_var. list_star: another `*_`."""
         var et = self.list_elem(lty)
+        var n_binds = len(binds)
         var n = data.draw(integers(0, 3))
         var star = -1
         var sb = 0
@@ -15030,6 +15678,8 @@ struct Program(Movable):
             sb = Int(
                 named or (self.mutant != MU_LIST_STAR and data.draw(booleans()))
             )
+            if self.guard_list_workaround():
+                sb = 0
         # (no init_pat mutant in an element: its type is lost there)
         var mutant = self.mutant
         if mutant == MU_INIT_PAT:
@@ -15055,7 +15705,11 @@ struct Program(Movable):
                     )
                     binds.append(rest)
                 if i < n:
-                    kids.append(self.list_elem_pattern(data, ctx, et, binds))
+                    kids.append(
+                        self.list_elem_pattern(
+                            data, ctx, et, binds, place_e, place_mut, allow_var
+                        )
+                    )
         except err:
             self.mutant = mutant
             raise err^
@@ -15072,6 +15726,8 @@ struct Program(Movable):
         var fields = List[Int]()
         if rest >= 0:
             fields.append(rest)
+        for i in range(n_binds, len(binds)):
+            self.elem_names.append(self.pats[binds[i]].name.copy())
         return self.add_pat(
             PatNode(PK_LIST, lty, star, b, False, "", fields^, kids^)
         )
@@ -15082,8 +15738,47 @@ struct Program(Movable):
         mut ctx: Ctx,
         et: Int,
         mut binds: List[Int],
+        place_e: Int = -1,
+        place_mut: Bool = False,
+        allow_var: Bool = True,
     ) raises -> Int:
-        """An element's pattern in a list pattern (see list_pattern)."""
+        """An element's pattern in a list pattern (see list_pattern): on a
+        list place (place_e), a third of the time (half for the list
+        kinds) `ref bN`, unless DECL_FUZZ_NO_LIST_REF=1; `var` names only
+        with allow_var."""
+        var ic = allow_var and self.cap_of(et, ctx.bounds) == CAP_IC
+        if self.guard_list_workaround():
+            var r = data.draw(integers(0, 2))
+            if et == self.int_ty and r == 0:
+                var lit = self.sub_pattern(
+                    data, ctx, et, -1, False, 1, True, binds, False, False
+                )
+                if len(binds) == 0 or binds[len(binds) - 1] != lit:
+                    return lit
+                _ = binds.pop()  # (a name: not here)
+            if ic and r == 1:
+                var name = String("b", ctx.counter)
+                ctx.counter += 1
+                var k = self.add_pat(
+                    PatNode(PK_VAR, et, -1, -1, True, name^, [], [])
+                )
+                binds.append(k)
+                return k
+            return self.add_pat(PatNode(PK_WILD, et, -1, -1, False, "", [], []))
+        if (
+            place_e >= 0
+            and getenv("DECL_FUZZ_NO_LIST_REF") == ""
+            and data.draw(integers(0, 5)) < (3 if self.list_kind() else 2)
+        ):
+            var rname = String("b", ctx.counter)
+            ctx.counter += 1
+            var k = self.add_pat(
+                PatNode(
+                    PK_REF, et, place_e, Int(place_mut), True, rname^, [], []
+                )
+            )
+            binds.append(k)
+            return k
         if (
             getenv("DECL_FUZZ_NO_LIST_ELEM_WORKAROUND") != ""
             and self.pattern_ok(et)
@@ -15099,7 +15794,7 @@ struct Program(Movable):
             1,
             True,
             binds,
-            self.cap_of(et, ctx.bounds) == CAP_IC,
+            ic,
             False,
         )
 
@@ -15139,7 +15834,8 @@ struct Program(Movable):
         `var vN = subj.copy()`, `vN.append(e)`, then the use."""
         var refs = List[Int]()
         for i in range(len(binds)):
-            if self.pats[binds[i]].kind == PK_BIND:
+            var bk = self.pats[binds[i]].kind
+            if bk == PK_BIND or bk == PK_REF:
                 refs.append(n + i)
         var out = List[Int]()
         if len(refs) == 0 or self.in_const_if(ctx):
@@ -15269,6 +15965,10 @@ struct Program(Movable):
         var name = String()
         var pe = -1  # (a union place's expression, for `ref` names)
         var alias = -1
+        # (a list place, its variable, and its expression for `ref` names)
+        var lq = -1
+        var lv = -1
+        var lpe = -1
         # (an Optional's: whether `.Some(<irrefutable>)` and `.None` were
         # cases)
         var some_all = False
@@ -15319,21 +16019,35 @@ struct Program(Movable):
             ty = structs[pick(data, len(structs))]
             e = self.rvalue_subject(data, ctx, ty)
         elif form == 5:
+            # (a list place, a variable or a field of one: frozen while
+            # the pattern's names are in scope, or while its case knows the
+            # list's length, Ctx.lens; its `ref` names write through, see
+            # ref_payload_ok)
             ty = lty
-            var lvs = List[Int]()
-            for v in range(len(ctx.names)):
-                if ctx.types[v] == lty and ctx.live[v] and not ctx.excl[v]:
-                    lvs.append(v)
-            if len(lvs) > 0 and (
+            var lps = self.list_places(ctx, lty)
+            if len(lps) > 0 and (
                 self.list_kind() or data.draw(integers(0, 2)) > 0
             ):
-                subj = lvs[pick(data, len(lvs))]
-                ctx.touched[subj] = True
-                name = ctx.names[subj].copy()
-                alias = subj
-                subj_mut = ctx.kinds[subj] != V_READ and not has(
-                    ctx.isa_ro, subj
-                )
+                lq = lps[pick(data, len(lps))]
+                # (a field, half the time there's one)
+                var fqs = List[Int]()
+                for q in lps:
+                    if q % 64 > 0:
+                        fqs.append(q)
+                if len(fqs) > 0 and data.draw(booleans()):
+                    lq = fqs[pick(data, len(fqs))]
+                lv = lq // 64
+                var lf = lq % 64 - 1
+                ctx.touched[lv] = True
+                alias = lv
+                subj_mut = ctx.kinds[lv] != V_READ and not has(ctx.isa_ro, lv)
+                if self.ref_payload_ok(ctx, lv):
+                    lpe = self.place_expr(ctx, lv, lf)
+                if lf < 0:
+                    subj = lv
+                    name = ctx.names[subj].copy()
+                else:
+                    e = self.place_expr(ctx, lv, lf)
             else:
                 e = self.rvalue_subject(data, ctx, lty)
         elif form == 4:
@@ -15360,6 +16074,7 @@ struct Program(Movable):
         var n = len(ctx.names)
         var n_cases = data.draw(integers(1, 3))
         var covered = False  # (no unreachable cases: see dead_else)
+        var prior = List[Int]()  # (the unguarded cases' patterns so far)
         var used = List[Int]()  # (the literals of an Int's cases)
         for i in range(n_cases + 1):
             var last = i == n_cases
@@ -15375,6 +16090,7 @@ struct Program(Movable):
             var ro = ctx.ref_ro.copy()
             var p: Int
             var some_known = False
+            var lens_known = -1
             if last:
                 p = self.add_pat(
                     PatNode(PK_WILD, ty, -1, -1, False, "", [], [])
@@ -15403,9 +16119,21 @@ struct Program(Movable):
                 if sp >= 0 and len(binds) > 0:
                     self.freeze(ctx, sp // 64)
             elif form == 5:
-                p = self.list_pattern(data, ctx, lty, binds)
-                if subj >= 0 and len(binds) > 0:
-                    self.freeze(ctx, subj)
+                p = self.list_pattern(
+                    data,
+                    ctx,
+                    lty,
+                    binds,
+                    lpe,
+                    lpe >= 0 and ctx.kinds[lv] != V_READ,
+                )
+                var nfix = len(self.pats[p].kids)
+                if lv >= 0 and (len(binds) > 0 or nfix > 0):
+                    self.freeze(ctx, lv)
+                    if nfix > 0 and self.index_ok():
+                        lens_known = (lq * 8 + nfix) * 2 + Int(
+                            subj_mut and len(binds) == 0
+                        )
             elif form == 3:
                 # (`.None` once, and only it after `.Some(<irrefutable>)`:
                 # no unreachable cases; nor a literal twice, #7828)
@@ -15469,9 +16197,25 @@ struct Program(Movable):
                             _ = cands.pop(j)
                             break
                 covered = covered or len(cands) == 0
+            # (a case an earlier unguarded one covers is dead to Mojo,
+            # "unreachable code after match case that always completes":
+            # its body is drawn like a constant `if`'s dead branch, without
+            # raise points, or a handler only they reach would be
+            # unreachable, #7812; unless DECL_FUZZ_NO_COVERED_CASE_WORKAROUND=1)
+            var dead = False
+            if getenv("DECL_FUZZ_NO_COVERED_CASE_WORKAROUND") == "":
+                for q in prior:
+                    if self.pat_covers(q, p):
+                        dead = True
+            var unguarded = len(set) == 1
             self.csets.append(set^)
             var cs = len(self.csets) - 1
-            var cfold = Int(self.const_clauses(cs))  # (a constant guard)
+            # (a constant guard counts as none: Mojo folds `if (7 - 9) < 1`;
+            # a constant false one makes the later cases dead needlessly)
+            if unguarded or self.const_clauses(cs):
+                prior.append(p)
+            # (a constant guard, or covered)
+            var cfold = Int(self.const_clauses(cs) or dead)
             ctx.const_if += cfold
             var body = self.ref_writes(data, ctx, n)
             if form == 5 and subj >= 0 and not last:
@@ -15480,7 +16224,11 @@ struct Program(Movable):
                 )
             if some_known:
                 ctx.some.append(opt_var)
+            if lens_known >= 0:
+                ctx.lens.append(lens_known)
             body += self.gen_block(data, ctx, 2)
+            if lens_known >= 0:
+                _ = ctx.lens.pop()
             if some_known:
                 _ = ctx.some.pop()
             ctx.const_if -= cfold
@@ -16222,11 +16970,15 @@ struct Program(Movable):
             var e = self.add(E_OEQ, Int(ne), ty, [x, y], [], text^)
             return self.mark(e) if bad else e
 
-        if rule == R_LEN:  # `len(x)`, x a list or a `*name` view
-            var vs = self.list_vars(ctx)
-            var v = vs[pick(data, len(vs))]
+        if rule == R_INDEX:  # `l[k]`, `l[k].fN`, l known long enough
+            return self.index_read(data, ctx, ty, pos)
+
+        if rule == R_LEN:  # `len(x)`, x a list place or a `*name` view
+            var qs = self.list_vars(ctx)
+            var q = qs[pick(data, len(qs))]
+            var v = q // 64
             ctx.touched[v] = True
-            var x = self.spell(data, ctx, v, -1)
+            var x = self.spell(data, ctx, v, q % 64 - 1)
             var text = String("len(", self.exprs[x].text, ")")
             return self.add(E_LEN, 0, self.int_ty, [x], [], text^)
 
@@ -17437,7 +18189,22 @@ struct Program(Movable):
                 )
             return v
         var base = self.read_place(self.exprs[e].kids[0], frame)
+        self.check_index(e, base)
         return self.vkids[base][self.exprs[e].a]
+
+    def check_index(self, e: Int, base: Int) raises:
+        """For an E_INDEX e of list value base: raises if it's out of
+        bounds (Mojo aborts: the generator should know better)."""
+        if self.exprs[e].kind != E_INDEX:
+            return
+        if self.vtag[base] != -7 or self.exprs[e].a >= len(self.vkids[base]):
+            raise Error(
+                String(
+                    "evaluator: an index out of bounds (",
+                    self.exprs[e].text,
+                    ")",
+                )
+            )
 
     def write_place(mut self, e: Int, v: Int, mut frame: List[Int]) raises:
         if self.exprs[e].kind == E_VAR:
@@ -17460,6 +18227,9 @@ struct Program(Movable):
             return
         var kid = self.exprs[e].kids[0]
         var base = self.read_place(kid, frame)
+        self.check_index(e, base)
+        if self.exprs[e].kind == E_INDEX or self.exprs[kid].kind == E_INDEX:
+            self.stats[STAT_INDEX_SET] += 1
         var kids = self.vkids[base].copy()
         kids[self.exprs[e].a] = v
         var updated = self.new_value(self.vtag[base], self.vint[base], kids^)
@@ -17556,6 +18326,11 @@ struct Program(Movable):
             self.count_refs(e)
             var v = self.eval(kids[0], frame, targs)
             return self.vkids[v][a]
+        if kind == E_INDEX:
+            var l = self.eval(kids[0], frame, targs)
+            self.check_index(e, l)
+            self.stats[STAT_INDEX] += 1
+            return self.vkids[l][a]
         if kind == E_OPT:
             if a == 0:
                 return self.new_value(-4, 0, [])
@@ -18057,18 +18832,22 @@ struct Program(Movable):
             if self.vtag[val] != -7:
                 raise Error("evaluator: a list pattern on a non-list")
             self.stats[STAT_LIST] += 1
+            if has(self.list_field_pats, p):
+                self.stats[STAT_LIST_FIELD] += 1
             var elems = self.vkids[val].copy()
             var n = len(node.kids)
             if node.a < 0:
                 if len(elems) != n:
                     return False
                 for i in range(n):
+                    self.list_ref_alias(node.kids[i], i, len(frame))
                     if not self.match_pat(node.kids[i], elems[i], frame, targs):
                         return False
                 return True
             if len(elems) < n:
                 return False
             for i in range(node.a):
+                self.list_ref_alias(node.kids[i], i, len(frame))
                 if not self.match_pat(node.kids[i], elems[i], frame, targs):
                     return False
             var tail = len(elems) - (n - node.a)
@@ -18079,6 +18858,7 @@ struct Program(Movable):
                 frame.append(self.new_value(-8, 0, mid^))
             for i in range(node.a, n):
                 var j = tail + (i - node.a)
+                self.list_ref_alias(node.kids[i], j, len(frame))
                 if not self.match_pat(node.kids[i], elems[j], frame, targs):
                     return False
             return True
@@ -18135,6 +18915,16 @@ struct Program(Movable):
             ):
                 return False
         return True
+
+    def list_ref_alias(mut self, k: Int, j: Int, slot: Int):
+        """For element pattern k of a list pattern on a list place, a `ref
+        bN` (its place in PatNode.a), matched against element j: bN's slot
+        (the next) refers to that element, which no write moves while it's
+        in scope (the list is frozen)."""
+        ref kid = self.pats[k]
+        if kid.kind == PK_REF and kid.push and kid.a >= 0:
+            self.stats[STAT_LIST_REF] += 1
+            self.aliases += [slot, kid.a, j]
 
     def run_clauses(
         mut self,
@@ -18408,6 +19198,12 @@ struct Program(Movable):
                 self.stmts[s].target >= 0 or self.exprs[e].kind == E_FIELD
             ):
                 self.stats[STAT_SUM_PLACE] += 1
+            if (
+                self.vtag[val] == -7
+                and self.stmts[s].target < 0
+                and self.exprs[e].kind == E_FIELD
+            ):
+                self.stats[STAT_LIST_FIELD] += 1
             for c in self.stmts[s].body.copy():
                 var n = len(frame)
                 var na = len(self.aliases)
