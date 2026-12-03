@@ -5438,6 +5438,80 @@ two fields of a payload-less union. Each of those is needed. The
 reduced program from round 31; the other one wasn't kept. No
 workaround yet (2 programs in 2,000).
 
+## Indexes that aren't literals
+
+Probes on 1.3.0.dev2026113005: `List.__getitem__` has an overload for
+an IntLiteral, which a literal index takes (with a `comptime assert`
+against a negative one), one for an Int and one for `Some[Indexer]`;
+every other index goes through the Int one, which checks bounds at run
+time (and aborts). All of these compile and run as expected, with no
+aliasing error: `l[x & 1]` and `l[len(l) - 1]` read and written,
+`s.f1[s.f0 & 1] = e` (the index reads another field of the variable
+written), `l[l[0] & 1] = e`, `l[r & 1] = e` and `l[r] = e` with r a
+`ref` binding of an element of l, `l[b] = e` and `l[b & 1] = e` in `for
+b in l:` (b a reference into l: an Int index is passed by value), and
+`for i in range(len(l)): l[i] = l[i] + 1`. In `l[x & 1] = inc(x)`, the
+index is evaluated before the value.
+
+In FM, the index of an element read or written (`index_read`,
+`index_set_stmt`; not of a `ref rN = l[k]` binding, which stays a
+literal) is, half the time unless DECL_FUZZ_NO_INDEX_EXPR=1, an Int
+expression known to be in bounds (`index_expr`), where the context knows
+l has at least n elements (`known_lens`):
+- `len(l) - j`, 0 < j <= n: l is frozen while its length is known.
+- `p & m`, 0 <= m < n, p an Int place (a variable, a field of one, or an
+  element of an Int list known to have it, `l2[k]` or `l2[k].fN`): 0 to
+  m whatever p's sign (two's complement, as Mojo's `&`).
+- `iN` in a `for iN in range(len(l)):` loop: a quarter of the counted
+  `for` loops (half for the list kinds) are over a list place's length,
+  with l frozen in the body, which knows l has an element (`Ctx.lens`,
+  writable when l is) and its index variable (`Ctx.range_ix`,
+  `range_place`, dropped with the loop's scope). There, an index of l is
+  `iN` at least half the time (a literal a quarter).
+
+The E_INDEX gets the expression as a second child (its `a` -1). Only
+places, literals, `len`, `-` and `&`: the evaluator reads it with
+`index_value` (`read_place`, so also in `write_place`, which has no
+type arguments) after the value assigned, where Mojo reads it before;
+so `index_set_stmt` keeps the variables it reads (and names into them,
+or into what they're names into) out of the value (but not the list's
+own variable, which the value can't change: it's frozen). The loop's
+count is the E_LEN in the S_FOR's e (-1 for a literal count, s.a), read
+at the start. Statistics `index_expr` (element reads and writes at such
+an index) and `range_len` (iterations of `range(len(l))` loops); filter
+`build/only_ix.sh`. In 300 programs with DECL_FUZZ_LISTS=1 (seed 14351,
+generation only), 92 reads and writes at such an index in 7 programs,
+54 iterations of a `range(len(l))` loop in 6.
+
+No mutant: a negative literal index (the IntLiteral overload's `comptime
+assert`) is the one compile-time error near here, and it's the trigger
+of negative-index-crash.
+
+**Validation.** Round 33 (seeds 14351-14356): 1,500 programs with
+such an index or loop (filter `build/only_ix.sh`; at run time 1,020
+reads and writes at such an index in 46 programs, 10 iterations of a
+`range(len(l))` loop in 5), 400 programs with an element binding, 600
+stage 2 programs, 400 mutants, 400 near misses and 600 list programs,
+all OK but for 6 BUILD_FAIL reports of one program, of the compile-time
+twin, with nothing of this step: the bug below.
+Round 34 (seeds 14361-14364), with the workaround below: 1,500 programs
+with such an index or loop (694 reads and writes at such an index in 43
+programs, 12 loop iterations in 2), 400 stage 2 programs, 400 mutants
+and 400 near misses, all OK.
+
+**Found** (not filed, `mojo-bugs/unfiled/tuple-var-early-destroy`): a
+`var` name bound out of a temporary tuple by a case pattern is destroyed
+after its last direct use, before a reference into it is read: in `if
+case (var b1, var b2) = (List[R]([R(a)]), 0): return b1[0].v`, the
+read is of the freed buffer (0, or garbage for a `List[Int]`, at -O0 and
+-O3; "accessing memory that was freed" at compile time). Accessors,
+`ref` bindings, `value()` and loops do the same, but only a list's
+freed heap buffer shows. Not a regression (also on 1.3.0.dev2026111316);
+it looks like #7767's family (the pieces share the tuple's origin). The
+workaround: `list_places` leaves out such variables (they already left
+out their fields), so nothing indexes, iterates or matches them
+(DECL_FUZZ_NO_TUPLE_LIST_WORKAROUND=1 lifts it).
+
 ## Beyond the paths
 
 Mojo features FM leaves out for now:
@@ -5467,8 +5541,7 @@ Mojo features FM leaves out for now:
   refined (#7830 is fixed in 1.3.0.dev2026113005), `mut` packs forwarded with other
   arguments, and packs of `mut` parameters' values used through a trait.
 - **More of lists:** element patterns that need the element's type
-  (once #7844 is fixed), indexes that aren't literals,
-  `Span` beyond `*name`, lists of lists, list `ref` names in a `guard`
+  (once #7844 is fixed), `Span` beyond `*name`, lists of lists, list `ref` names in a `guard`
   (once guard-list-name is settled), loop bodies that append to the
   list they iterate (once list-for-invalidation is settled), and a
   mutant `for var bN` over elements that aren't ImplicitlyCopyable.

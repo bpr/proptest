@@ -977,7 +977,12 @@ comptime STAT_ELEM_REF = 95
 """`ref rN = l[k]` bindings run."""
 comptime STAT_ELEM_REF_USE = 96
 """Reads and writes of a list's element through such a binding."""
-comptime N_STATS = 97
+comptime STAT_INDEX_EXPR = 97
+"""Reads and writes of a list's element at an index that isn't a literal
+(index_expr)."""
+comptime STAT_RANGE_LEN = 98
+"""Iterations of a `for iN in range(len(l)):` loop."""
+comptime N_STATS = 99
 comptime STAT_NAMES: List[String] = [
     "own",
     "required",
@@ -1076,6 +1081,8 @@ comptime STAT_NAMES: List[String] = [
     "list_for_ref",
     "elem_ref",
     "elem_ref_use",
+    "index_expr",
+    "range_len",
 ]
 
 # Stage 3: ill-typed mutants (DECL_FUZZ_MUTANTS=1). Each program gets one
@@ -2158,6 +2165,11 @@ struct Ctx(Copyable):
     """...the element, q * 8 + k (q the list place, as in list_places)..."""
     var eref_depth: List[Int]
     """...and the block depth of its declaration."""
+    var range_ix: List[Int]
+    """The variables of the `for iN in range(len(l)):` loops in scope,
+    indexes of l (index_expr)..."""
+    var range_place: List[Int]
+    """...and l's place (as in list_places)."""
     var isa_ro: List[Int]
     """The variables an `isa` test makes read-only in its branches (FM's
     rule, not Mojo's: an owned one can be moved there), and those a case
@@ -2279,6 +2291,8 @@ struct Ctx(Copyable):
         self.eref_names = []
         self.eref_place = []
         self.eref_depth = []
+        self.range_ix = []
+        self.range_place = []
         self.isa_ro = []
         self.frozen = []
         self.alias_of = []
@@ -2339,6 +2353,12 @@ struct Ctx(Copyable):
                 _ = self.eref_depth.pop(i)
             else:
                 i += 1
+        while (
+            len(self.range_ix) > 0
+            and self.range_ix[len(self.range_ix) - 1] >= n
+        ):
+            _ = self.range_ix.pop()
+            _ = self.range_place.pop()
 
     def truncate(mut self, n: Int):
         self.drop_refs(Int.max, n)
@@ -3205,12 +3225,21 @@ struct Program(Movable):
         """The live list places (of type lty, if it's given): variables, v
         * 64, and their fields, v * 64 + f + 1 (unless
         DECL_FUZZ_NO_LIST_FIELDS=1); not a variable bound out of a temporary
-        tuple's fields (see Ctx.from_tuple), nor one hidden in a dead
+        tuple (see Ctx.from_tuple), nor its fields, nor one hidden in a dead
         branch."""
         var out = List[Int]()
         var fields = self.list_fields_ok()
+        var tuple_lists = getenv("DECL_FUZZ_NO_TUPLE_LIST_WORKAROUND") == ""
         for v in range(len(ctx.names)):
             if not ctx.live[v] or ctx.excl[v] or self.dead_hidden(ctx, v):
+                continue
+            if tuple_lists and ctx.from_tuple[v]:
+                # (a `var` name out of a temporary tuple is destroyed after
+                # its last direct use, before a reference into it is read:
+                # `l[0]` (`if 0 < len(l):`), a loop's or a list pattern's
+                # names read the freed buffer,
+                # mojo-bugs/unfiled/tuple-var-early-destroy; unless
+                # DECL_FUZZ_NO_TUPLE_LIST_WORKAROUND=1)
                 continue
             var t = ctx.types[v]
             if self.tkind[t] == LIST and (lty < 0 or t == lty):
@@ -11576,6 +11605,34 @@ struct Program(Movable):
                     pre = st
             ctx.new_statement()
             lfor = self.list_iterable(data, ctx, lq, lpt, lmode, fq)
+        # a quarter of the others (half for the list kinds) `for iN in
+        # range(len(l)):`, l a list place, frozen in the body (which knows
+        # it has an element, Ctx.lens), where iN indexes l (index_expr);
+        # unless DECL_FUZZ_NO_INDEX_EXPR=1
+        var rq = -1
+        var rlen = -1
+        if (
+            not is_while
+            and ofor < 0
+            and lfor < 0
+            and self.index_ok()
+            and getenv("DECL_FUZZ_NO_INDEX_EXPR") == ""
+            and data.draw(integers(0, 3)) < (2 if self.list_kind() else 1)
+        ):
+            var rps = self.list_places(ctx)
+            if len(rps) > 0:
+                ctx.new_statement()
+                rq = rps[pick(data, len(rps))]
+                ctx.touched[rq // 64] = True
+                var le = self.place_expr(ctx, rq // 64, rq % 64 - 1)
+                rlen = self.add(
+                    E_LEN,
+                    0,
+                    self.int_ty,
+                    [le],
+                    [],
+                    String("len(", self.exprs[le].text, ")"),
+                )
         # (a `for ref` name writes through when the place is mutable to
         # both FM and Mojo, as a pattern's `ref` name, ref_payload_ok)
         var lv = lq // 64 if lq >= 0 else -1
@@ -11642,6 +11699,17 @@ struct Program(Movable):
             self.freeze(ctx, lv)
             if self.index_ok():
                 ctx.lens.append((lq * 8 + 1) * 2 + Int(lens_wr))
+        if rq >= 0:
+            var rv = rq // 64
+            lens_wr = (
+                ctx.kinds[rv] != V_READ
+                and not ctx.from_tuple[rv]
+                and not has(ctx.isa_ro, rv)
+            )
+            self.freeze(ctx, rv)
+            ctx.lens.append((rq * 8 + 1) * 2 + Int(lens_wr))
+            ctx.range_ix.append(n)
+            ctx.range_place.append(rq)
         if wcase:
             cs = self.wcase_clause(data, ctx, n, count, mv, wv, wr, wpre)
         if wpre >= 0:
@@ -11690,7 +11758,7 @@ struct Program(Movable):
         if len(lpre) > 0:
             lpre += body^
             body = lpre^
-        if lv >= 0 and self.index_ok():
+        if (lv >= 0 and self.index_ok()) or rq >= 0:
             _ = ctx.lens.pop()
         ctx.wvar = outer_wvar
         ctx.wreset = outer_wreset
@@ -11731,6 +11799,8 @@ struct Program(Movable):
                 name = String("var ", name)
             elif opt_ref:
                 name = String("ref ", name)
+        elif rq >= 0:
+            cs = rlen
         elif lfor >= 0:
             target = 4
             cs = lfor
@@ -13777,6 +13847,146 @@ struct Program(Movable):
                         out.append(x * 64 + g + 1)
         return out^
 
+    def index_expr(
+        mut self, mut data: ConjectureData, mut ctx: Ctx, q: Int, n: Int
+    ) raises -> Int:
+        """For an index of list place q, known to have at least n elements
+        (known_lens): -1 for a literal (the caller draws one), or, half the
+        time unless DECL_FUZZ_NO_INDEX_EXPR=1, an Int expression known to be
+        in bounds:
+        - `iN`, the variable of a `for iN in range(len(l)):` loop over l
+          (Ctx.range_ix);
+        - `len(l) - j`, 0 < j <= n (l is frozen while its length is known);
+        - `p & m`, 0 <= m < n, p an Int place: a variable, a field of one, or
+          an element of an Int list known to have it (`l2[k]`, its field);
+          it's 0 to m whatever p's sign.
+        Mojo takes it through List's `__getitem__` for an Int, a literal
+        through the one for an IntLiteral. Only places, no calls: the
+        evaluator reads it (index_of) after the value assigned, and
+        index_set_stmt keeps its variables out of that value (index_vars)."""
+        if getenv("DECL_FUZZ_NO_INDEX_EXPR") != "":
+            return -1
+        var v = q // 64
+        var f = q % 64 - 1
+        var forms = List[Int]()  # (0 iN, 1 len, 2 p & m)
+        var ivs = List[Int]()
+        for i in range(len(ctx.range_ix)):
+            var u = ctx.range_ix[i]
+            if (
+                ctx.range_place[i] == q
+                and ctx.live[u]
+                and not ctx.excl[u]
+                and not self.dead_hidden(ctx, u)
+            ):
+                ivs.append(u)
+        # (in a `range(len(l))` loop over l, mostly `l[iN]`)
+        if data.draw(integers(0, 3)) < (1 if len(ivs) > 0 else 2):
+            return -1
+        if len(ivs) > 0:
+            forms += [0, 0, 0, 0, 0, 0]
+        forms.append(1)
+        # (the Int places, w * 64 + g + 1 as in list_places, and Int list
+        # elements, as in index_reads, -(r + 1))
+        var ps = List[Int]()
+        for w in range(len(ctx.names)):
+            if (
+                not ctx.live[w]
+                or ctx.excl[w]
+                or self.dead_hidden(ctx, w)
+                or self.tkind[ctx.types[w]] == ERR
+            ):
+                continue
+            if ctx.types[w] == self.int_ty:
+                ps.append(w * 64)
+            if self.tuple_bound(ctx, w):
+                continue
+            var fs = self.fields_of(ctx.types[w])
+            for g in range(len(fs)):
+                if fs[g] == self.int_ty:
+                    ps.append(w * 64 + g + 1)
+        for r in self.index_reads(ctx, self.int_ty):
+            ps.append(-(r + 1))
+        if len(ps) > 0:
+            forms += [2, 2]
+        var form = forms[pick(data, len(forms))]
+        if form == 0:
+            var u = ivs[pick(data, len(ivs))]
+            ctx.touched[u] = True
+            return self.add(E_VAR, u, self.int_ty, [], [], ctx.names[u])
+        if form == 1:
+            var le = self.place_expr(ctx, v, f)
+            var x = self.add(
+                E_LEN,
+                0,
+                self.int_ty,
+                [le],
+                [],
+                String("len(", self.exprs[le].text, ")"),
+            )
+            var j = 1 + pick(data, n)
+            var y = self.add(E_LIT, j, self.int_ty, [], [], String(j))
+            return self.add(
+                E_BIN,
+                1,
+                self.int_ty,
+                [x, y],
+                [],
+                String(self.exprs[x].text, " - ", j),
+            )
+        var pl = ps[pick(data, len(ps))]
+        var p: Int
+        if pl >= 0:
+            ctx.touched[pl // 64] = True
+            p = self.place_expr(ctx, pl // 64, pl % 64 - 1)
+        else:
+            var r = -pl - 1
+            var x = r // 64
+            var g = r % 64 - 1
+            var q2 = x // 8
+            var v2 = q2 // 64
+            var et = self.list_elem(self.list_place_ty(ctx, q2))
+            var k2 = pick(data, x % 8)
+            ctx.touched[v2] = True
+            if not has(ctx.interior, v2):
+                ctx.interior.append(v2)
+            var le = self.place_expr(ctx, v2, q2 % 64 - 1)
+            p = self.add(
+                E_INDEX,
+                k2,
+                et,
+                [le],
+                [],
+                String(self.exprs[le].text, "[", k2, "]"),
+            )
+            if g >= 0:
+                p = self.add(
+                    E_FIELD,
+                    g,
+                    self.int_ty,
+                    [p],
+                    [],
+                    String(self.exprs[p].text, ".", self.field_name(et, g)),
+                )
+        var m = pick(data, n)
+        var y = self.add(E_LIT, m, self.int_ty, [], [], String(m))
+        return self.add(
+            E_BIN,
+            3,
+            self.int_ty,
+            [p, y],
+            [],
+            String(self.exprs[p].text, " & ", m),
+        )
+
+    def index_vars(self, e: Int, mut out: List[Int]):
+        """The variables index expression e reads (index_expr)."""
+        ref x = self.exprs[e]
+        if x.kind == E_VAR:
+            if not has(out, x.a):
+                out.append(x.a)
+        for k in x.kids:
+            self.index_vars(k, out)
+
     def index_read(
         mut self, mut data: ConjectureData, mut ctx: Ctx, ty: Int, pos: Int
     ) raises -> Int:
@@ -13797,11 +14007,23 @@ struct Program(Movable):
         var le = self.spell(data, ctx, v, f)
         if not has(ctx.interior, v):
             ctx.interior.append(v)
-        var text = String(self.exprs[le].text, "[", k, "]")
-        var b = self.eref_for(ctx, q, k)
-        if b >= 0 and data.draw(booleans()):
-            text = ctx.eref_names[b].copy()
-        var e = self.add(E_INDEX, k, et, [le], [], text^)
+        var ix = self.index_expr(data, ctx, q, x % 8)
+        var e: Int
+        if ix >= 0:
+            e = self.add(
+                E_INDEX,
+                -1,
+                et,
+                [le, ix],
+                [],
+                String(self.exprs[le].text, "[", self.exprs[ix].text, "]"),
+            )
+        else:
+            var text = String(self.exprs[le].text, "[", k, "]")
+            var b = self.eref_for(ctx, q, k)
+            if b >= 0 and data.draw(booleans()):
+                text = ctx.eref_names[b].copy()
+            e = self.add(E_INDEX, k, et, [le], [], text^)
         if g >= 0:
             return self.add(
                 E_FIELD,
@@ -13947,11 +14169,37 @@ struct Program(Movable):
         ctx.touched[v] = True
         var et = self.list_elem(self.list_place_ty(ctx, q))
         var le = self.place_expr(ctx, v, f)
-        var text = String(self.exprs[le].text, "[", k, "]")
-        var b = self.eref_for(ctx, q, k)
-        if b >= 0 and (force >= 0 or data.draw(booleans())):
-            text = ctx.eref_names[b].copy()  # (`rN = e`, `rN.f0 = e`)
-        var target = self.add(E_INDEX, k, et, [le], [], text^)
+        var ix = -1 if force >= 0 else self.index_expr(data, ctx, q, x % 8)
+        var target: Int
+        if ix >= 0:
+            target = self.add(
+                E_INDEX,
+                -1,
+                et,
+                [le, ix],
+                [],
+                String(self.exprs[le].text, "[", self.exprs[ix].text, "]"),
+            )
+            # (the value doesn't change what the index reads: FM evaluates
+            # it after the value, Mojo before)
+            # (nor through a name into it or what it's a name into)
+            var ws = List[Int]()
+            self.index_vars(ix, ws)
+            for w in ws:
+                if w != v:
+                    ctx.excl[w] = True
+                var a = ctx.alias_of[w]
+                for u in range(len(ctx.names)):
+                    if ctx.alias_of[u] == w or (
+                        a >= 0 and a != v and (u == a or ctx.alias_of[u] == a)
+                    ):
+                        ctx.excl[u] = True
+        else:
+            var text = String(self.exprs[le].text, "[", k, "]")
+            var b = self.eref_for(ctx, q, k)
+            if b >= 0 and (force >= 0 or data.draw(booleans())):
+                text = ctx.eref_names[b].copy()  # (`rN = e`, `rN.f0 = e`)
+            target = self.add(E_INDEX, k, et, [le], [], text^)
         var ty = et
         var fs = self.fields_of(et)
         if len(fs) > 0 and data.draw(booleans()):
@@ -18610,15 +18858,51 @@ struct Program(Movable):
                 )
             return v
         var base = self.read_place(self.exprs[e].kids[0], frame)
-        self.check_index(e, base)
-        return self.vkids[base][self.exprs[e].a]
+        var i = self.index_of(e, frame)
+        self.check_index(e, base, i)
+        return self.vkids[base][i]
 
-    def check_index(self, e: Int, base: Int) raises:
-        """For an E_INDEX e of list value base: raises if it's out of
+    def index_of(self, e: Int, frame: List[Int]) raises -> Int:
+        """The index of E_INDEX e: its literal, or the value of its index
+        expression (index_expr), now; a field's number for an E_FIELD."""
+        if self.exprs[e].kind != E_INDEX or len(self.exprs[e].kids) < 2:
+            return self.exprs[e].a
+        return self.index_value(self.exprs[e].kids[1], frame)
+
+    def index_value(self, x: Int, frame: List[Int]) raises -> Int:
+        """The value of index expression x: places, literals, `len`, `-`
+        and `&` (index_expr)."""
+        var kind = self.exprs[x].kind
+        if kind == E_LIT:
+            return self.exprs[x].a
+        if kind == E_LEN:
+            var l = self.read_place(self.exprs[x].kids[0], frame)
+            if self.vtag[l] != -7:
+                raise Error("evaluator: len of a non-list")
+            return len(self.vkids[l])
+        if kind == E_BIN:
+            var a = self.index_value(self.exprs[x].kids[0], frame)
+            var b = self.index_value(self.exprs[x].kids[1], frame)
+            if self.exprs[x].a == 1:
+                return a - b
+            if self.exprs[x].a == 3:
+                return a & b
+            raise Error("evaluator: an index's operator")
+        if kind == E_VAR or kind == E_FIELD or kind == E_INDEX:
+            var v = self.read_place(x, frame)
+            if self.vtag[v] != -1:
+                raise Error("evaluator: an index not an Int")
+            return self.vint[v]
+        raise Error(
+            String("evaluator: an index expression (", self.exprs[x].text, ")")
+        )
+
+    def check_index(self, e: Int, base: Int, i: Int) raises:
+        """For an E_INDEX e of list value base, at i: raises if it's out of
         bounds (Mojo aborts: the generator should know better)."""
         if self.exprs[e].kind != E_INDEX:
             return
-        if self.vtag[base] != -7 or self.exprs[e].a >= len(self.vkids[base]):
+        if self.vtag[base] != -7 or i < 0 or i >= len(self.vkids[base]):
             raise Error(
                 String(
                     "evaluator: an index out of bounds (",
@@ -18669,14 +18953,17 @@ struct Program(Movable):
             return
         var kid = self.exprs[e].kids[0]
         var base = self.read_place(kid, frame)
-        self.check_index(e, base)
+        var i = self.index_of(e, frame)
+        self.check_index(e, base, i)
         if self.exprs[e].kind == E_INDEX or self.exprs[kid].kind == E_INDEX:
             self.stats[STAT_INDEX_SET] += 1
             var ie = e if self.exprs[e].kind == E_INDEX else kid
             if not self.exprs[ie].text.endswith("]"):  # (through `ref rN`)
                 self.stats[STAT_ELEM_REF_USE] += 1
+            if len(self.exprs[ie].kids) > 1:
+                self.stats[STAT_INDEX_EXPR] += 1
         var kids = self.vkids[base].copy()
-        kids[self.exprs[e].a] = v
+        kids[i] = v
         var updated = self.new_value(self.vtag[base], self.vint[base], kids^)
         self.write_place(kid, updated, frame)
 
@@ -18773,11 +19060,14 @@ struct Program(Movable):
             return self.vkids[v][a]
         if kind == E_INDEX:
             var l = self.eval(kids[0], frame, targs)
-            self.check_index(e, l)
+            var i = self.index_of(e, frame)
+            self.check_index(e, l, i)
             self.stats[STAT_INDEX] += 1
             if not self.exprs[e].text.endswith("]"):  # (through `ref rN`)
                 self.stats[STAT_ELEM_REF_USE] += 1
-            return self.vkids[l][a]
+            if len(kids) > 1:
+                self.stats[STAT_INDEX_EXPR] += 1
+            return self.vkids[l][i]
         if kind == E_OPT:
             if a == 0:
                 return self.new_value(-4, 0, [])
@@ -19814,8 +20104,13 @@ struct Program(Movable):
             var body = self.stmts[s].body.copy()
             # (a `while` loop's counter is incremented first)
             var first = 1 if self.stmts[s].target == 1 else 0
-            for i in range(self.stmts[s].a):
+            var count = self.stmts[s].a
+            if e >= 0:  # (`range(len(l))`)
+                count = self.vint[self.eval(e, frame, targs)]
+            for i in range(count):
                 self.stats[STAT_LOOP] += 1
+                if e >= 0:
+                    self.stats[STAT_RANGE_LEN] += 1
                 frame.append(self.new_int(i + first))
                 var sig = self.exec_block(body, frame, targs)
                 _ = frame.pop()
@@ -20323,7 +20618,8 @@ struct Program(Movable):
             for st in s.body:
                 text += self.stmt_text(st, inner)
             return text^
-        var text = String(indent, "for ", s.name, " in range(", s.a, "):\n")
+        var count = String(s.a) if s.e < 0 else self.exprs[s.e].text.copy()
+        var text = String(indent, "for ", s.name, " in range(", count, "):\n")
         text += self.block_text(s.body, inner)
         return text^
 
