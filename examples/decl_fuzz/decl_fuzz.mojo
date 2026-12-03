@@ -666,6 +666,9 @@ branch knows l has more than k elements (Ctx.lens)."""
 comptime S_ISET = 26
 """Only a choice in `gen_stmt`: an S_ASSIGN to an element, or an
 element's field, of a list known long enough, `l[k] = e`."""
+comptime S_EREF = 27
+"""Only a choice in `gen_stmt`: an S_REF (a = 7) binding an element of a
+list known long enough, `ref rN = l[k]` (eref_stmt)."""
 comptime IFSOME_TEXTS: List[String] = [
     "{}",
     "{} is not None",
@@ -970,7 +973,11 @@ comptime STAT_LIST_FOR = 93
 into it), `for ref` or not."""
 comptime STAT_LIST_FOR_REF = 94
 """Writes through a `for ref bN in l:` loop's name into the list."""
-comptime N_STATS = 95
+comptime STAT_ELEM_REF = 95
+"""`ref rN = l[k]` bindings run."""
+comptime STAT_ELEM_REF_USE = 96
+"""Reads and writes of a list's element through such a binding."""
+comptime N_STATS = 97
 comptime STAT_NAMES: List[String] = [
     "own",
     "required",
@@ -1067,6 +1074,8 @@ comptime STAT_NAMES: List[String] = [
     "index_set",
     "list_for",
     "list_for_ref",
+    "elem_ref",
+    "elem_ref_use",
 ]
 
 # Stage 3: ill-typed mutants (DECL_FUZZ_MUTANTS=1). Each program gets one
@@ -1315,6 +1324,10 @@ ImplicitlyCopyable: "value of type 'S' cannot be implicitly copied"."""
 comptime MU_OPT_TAKE = 69
 """`(o.take() if o else d)` on a read parameter: "invalid use of mutating
 method on rvalue of type 'Optional[S]'"."""
+comptime MU_EREF_INVAL = 71
+"""After `ref rN = l[k]` on a mutable list, `l.append(e)`, then a use
+of rN: "use of invalidated interior reference 'l["element"]'" (both
+lines marked)."""
 comptime MU_OPT_EQ = 70
 """`==` or `!=` between Optionals of a struct, which isn't Equatable: "no
 matching method in call to '__eq__'"."""
@@ -1391,6 +1404,7 @@ comptime MU_NAMES: List[String] = [
     "opt_copy",
     "opt_take",
     "opt_eq",
+    "eref_inval",
 ]
 comptime MU_ODDS = 6
 """Each chance to apply the mutation is taken 1 time in MU_ODDS."""
@@ -2137,6 +2151,13 @@ struct Ctx(Copyable):
     end of that block)..."""
     var ref_ro: List[Bool]
     """...and whether it's read-only (a pattern's binding)."""
+    var eref_names: List[String]
+    """The `ref rN = l[k]` bindings in scope (eref_stmt): each one's
+    name..."""
+    var eref_place: List[Int]
+    """...the element, q * 8 + k (q the list place, as in list_places)..."""
+    var eref_depth: List[Int]
+    """...and the block depth of its declaration."""
     var isa_ro: List[Int]
     """The variables an `isa` test makes read-only in its branches (FM's
     rule, not Mojo's: an owned one can be moved there), and those a case
@@ -2255,6 +2276,9 @@ struct Ctx(Copyable):
         self.ref_field = []
         self.ref_depth = []
         self.ref_ro = []
+        self.eref_names = []
+        self.eref_place = []
+        self.eref_depth = []
         self.isa_ro = []
         self.frozen = []
         self.alias_of = []
@@ -2302,6 +2326,17 @@ struct Ctx(Copyable):
                 _ = self.ref_field.pop(i)
                 _ = self.ref_depth.pop(i)
                 _ = self.ref_ro.pop(i)
+            else:
+                i += 1
+        i = 0
+        while i < len(self.eref_names):
+            if (
+                self.eref_depth[i] >= depth
+                or self.eref_place[i] // 8 // 64 >= n
+            ):
+                _ = self.eref_names.pop(i)
+                _ = self.eref_place.pop(i)
+                _ = self.eref_depth.pop(i)
             else:
                 i += 1
 
@@ -2997,6 +3032,10 @@ struct Program(Movable):
                     and not ctx.names[u] in self.for_names
                 ):
                     named = True
+            # (nor one an element binding refers into, `ref rN = l[k]`,
+            # invalidated the same way)
+            for b in range(len(ctx.eref_names)):
+                named = named or ctx.eref_place[b] // 8 // 64 == w
             if not named:
                 places.append(p)
         if force_q >= 0:
@@ -3124,6 +3163,7 @@ struct Program(Movable):
             self.lists_env
             or self.mutant == MU_LIST_STAR
             or self.mutant == MU_LIST_INVAL
+            or self.mutant == MU_EREF_INVAL
             or self.near == NR_LIST_COPY
         )
 
@@ -11107,6 +11147,13 @@ struct Program(Movable):
                 kinds += [S_IFLEN, S_IFLEN, S_FOR, S_FOR]
         if len(self.known_lens(ctx, True)) > 0:
             kinds += [S_ISET, S_ISET]
+        if (
+            len(self.known_lens(ctx)) > 0
+            and getenv("DECL_FUZZ_NO_ELEM_REF") == ""
+        ):
+            kinds.append(S_EREF)
+            if self.list_kind():
+                kinds.append(S_EREF)
         if ctx.depth < MAX_DEPTH:
             kinds += [S_IF, S_FOR]
             if self.wants_path():
@@ -11147,6 +11194,8 @@ struct Program(Movable):
             return self.iflen_statement(data, ctx, len_places)
         if kind == S_ISET:
             return self.index_set_stmt(data, ctx)
+        if kind == S_EREF:
+            return self.eref_stmt(data, ctx)
         if kind == S_CIF:
             return self.cif_statement(data, ctx)
         if kind == S_CMATCH:
@@ -13748,9 +13797,11 @@ struct Program(Movable):
         var le = self.spell(data, ctx, v, f)
         if not has(ctx.interior, v):
             ctx.interior.append(v)
-        var e = self.add(
-            E_INDEX, k, et, [le], [], String(self.exprs[le].text, "[", k, "]")
-        )
+        var text = String(self.exprs[le].text, "[", k, "]")
+        var b = self.eref_for(ctx, q, k)
+        if b >= 0 and data.draw(booleans()):
+            text = ctx.eref_names[b].copy()
+        var e = self.add(E_INDEX, k, et, [le], [], text^)
         if g >= 0:
             return self.add(
                 E_FIELD,
@@ -13766,15 +13817,31 @@ struct Program(Movable):
             )
         return e
 
-    def index_set_stmt(
+    def eref_for(self, ctx: Ctx, q: Int, k: Int) -> Int:
+        """The latest `ref rN = l[k]` binding in scope (Ctx.eref_names) of
+        element k of list place q, or -1."""
+        var b = len(ctx.eref_names) - 1
+        while b >= 0:
+            if ctx.eref_place[b] == q * 8 + k:
+                return b
+            b -= 1
+        return -1
+
+    def eref_stmt(
         mut self, mut data: ConjectureData, mut ctx: Ctx
     ) raises -> Int:
-        """`l[k] = e` or `l[k].fN = e`, l a list place known to have more
-        than k elements whose elements can be assigned (known_lens, write),
-        written by name; -1 if there's none."""
-        var xs = self.known_lens(ctx, True)
-        if len(xs) == 0:
-            return -1
+        """`ref rN = l[k]`, l a list place known to have more than k
+        elements (known_lens), to the end of the block: another spelling of
+        the element, which index_read and index_set_stmt use half the
+        time. Writes to l's elements show through it, and it writes the
+        element when l is mutable (index_set_stmt, as known_lens allows).
+        Mojo invalidates it when l is appended to, reassigned, moved or
+        passed `mut` (l is frozen while its length is known) or iterated,
+        `for x in l` (list_iterable leaves l out); unless
+        DECL_FUZZ_NO_ELEM_REF=1."""
+        var xs = self.known_lens(ctx)
+        if len(xs) == 0 or getenv("DECL_FUZZ_NO_ELEM_REF") != "":
+            raise Error("STUCK")
         var x = xs[pick(data, len(xs))]
         var q = x // 8
         var v = q // 64
@@ -13784,9 +13851,107 @@ struct Program(Movable):
         ctx.touched[v] = True
         var et = self.list_elem(self.list_place_ty(ctx, q))
         var le = self.place_expr(ctx, v, f)
-        var target = self.add(
+        var e = self.add(
             E_INDEX, k, et, [le], [], String(self.exprs[le].text, "[", k, "]")
         )
+        var name = String("r", ctx.counter)
+        ctx.counter += 1
+        ctx.eref_names.append(name.copy())
+        ctx.eref_place.append(q * 8 + k)
+        ctx.eref_depth.append(ctx.depth)
+        var st = self.add_stmt(Stmt(S_REF, -1, e, -1, 7, [], [], name^))
+        var writable = False
+        for y in self.known_lens(ctx, True):
+            writable = writable or (y // 8 == q and y % 8 > k)
+        if (
+            writable
+            and not self.in_const_if(ctx)
+            and self.wants(MU_EREF_INVAL)
+            and self.chance(data, MU_EREF_INVAL)
+        ):
+            # (the mutant: an append, then a use of the binding)
+            self.mutated = True
+            ctx.new_statement()
+            ctx.excl[v] = True
+            var x = self.gen_typed(data, ctx, et, 1, P_OWNED)
+            var target = self.place_expr(ctx, v, f)
+            var text = String(
+                self.exprs[target].text, ".append(", self.exprs[x].text, ")"
+            )
+            var ap = self.mark(
+                self.add(E_APPEND, 0, self.int_ty, [target, x], [], text^)
+            )
+            var ast = self.add_stmt(Stmt(S_EXPR, -1, ap, -1, 1, [], [], ""))
+            ctx.new_statement()
+            var r = self.mark(
+                self.add(
+                    E_INDEX,
+                    k,
+                    et,
+                    [le],
+                    [],
+                    ctx.eref_names[len(ctx.eref_names) - 1],
+                )
+            )
+            var ust = self.add_stmt(Stmt(S_USE, -1, r, -1, 0, [], [], ""))
+            return self.add_stmt(
+                Stmt(S_USE, -1, -1, -1, 0, [st, ast, ust], [], String())
+            )
+        if data.draw(booleans()):
+            return st
+        # (half the time a use next: other uses are rare, as index reads
+        # and writes are. A write through it when the element can be
+        # written (known_lens, write), else `var vN = rN` (or `.copy()`))
+        var use: Int
+        if writable:
+            use = self.index_set_stmt(data, ctx, q * 8 + k)
+        else:
+            ctx.new_statement()
+            var r = self.add(
+                E_INDEX, k, et, [le], [], ctx.eref_names[len(ctx.eref_names) - 1]
+            )
+            if self.cap_of(et, ctx.bounds) < CAP_IC:
+                r = self.add(
+                    E_COPY, 0, et, [r], [], String(self.exprs[r].text, ".copy()")
+                )
+            var vname = String("v", ctx.counter)
+            ctx.counter += 1
+            ctx.push(vname.copy(), et, V_OWNED)
+            use = self.add_stmt(Stmt(S_VAR, -1, r, -1, 0, [], [], vname^))
+        return self.add_stmt(
+            Stmt(S_USE, -1, -1, -1, 0, [st, use], [], String())
+        )
+
+    def index_set_stmt(
+        mut self,
+        mut data: ConjectureData,
+        mut ctx: Ctx,
+        force: Int = -1,
+    ) raises -> Int:
+        """`l[k] = e` or `l[k].fN = e`, l a list place known to have more
+        than k elements whose elements can be assigned (known_lens, write),
+        written by name; -1 if there's none. With force (q * 8 + k), that
+        element, through its `ref rN = l[k]` binding."""
+        var xs = self.known_lens(ctx, True)
+        if len(xs) == 0:
+            return -1
+        var x = xs[pick(data, len(xs))]
+        var q = x // 8
+        var k = pick(data, x % 8)
+        if force >= 0:
+            q = force // 8
+            k = force % 8
+        var v = q // 64
+        var f = q % 64 - 1
+        ctx.new_statement()
+        ctx.touched[v] = True
+        var et = self.list_elem(self.list_place_ty(ctx, q))
+        var le = self.place_expr(ctx, v, f)
+        var text = String(self.exprs[le].text, "[", k, "]")
+        var b = self.eref_for(ctx, q, k)
+        if b >= 0 and (force >= 0 or data.draw(booleans())):
+            text = ctx.eref_names[b].copy()  # (`rN = e`, `rN.f0 = e`)
+        var target = self.add(E_INDEX, k, et, [le], [], text^)
         var ty = et
         var fs = self.fields_of(et)
         if len(fs) > 0 and data.draw(booleans()):
@@ -18507,6 +18672,9 @@ struct Program(Movable):
         self.check_index(e, base)
         if self.exprs[e].kind == E_INDEX or self.exprs[kid].kind == E_INDEX:
             self.stats[STAT_INDEX_SET] += 1
+            var ie = e if self.exprs[e].kind == E_INDEX else kid
+            if not self.exprs[ie].text.endswith("]"):  # (through `ref rN`)
+                self.stats[STAT_ELEM_REF_USE] += 1
         var kids = self.vkids[base].copy()
         kids[self.exprs[e].a] = v
         var updated = self.new_value(self.vtag[base], self.vint[base], kids^)
@@ -18607,6 +18775,8 @@ struct Program(Movable):
             var l = self.eval(kids[0], frame, targs)
             self.check_index(e, l)
             self.stats[STAT_INDEX] += 1
+            if not self.exprs[e].text.endswith("]"):  # (through `ref rN`)
+                self.stats[STAT_ELEM_REF_USE] += 1
             return self.vkids[l][a]
         if kind == E_OPT:
             if a == 0:
@@ -19360,7 +19530,12 @@ struct Program(Movable):
             self.ret_value = self.eval(e, frame, targs)
             return SIG_RETURN
         elif kind == S_REF:  # (another spelling of a place)
-            self.stats[STAT_REF if self.stmts[s].a == 0 else STAT_HOLDER] += 1
+            if self.stmts[s].a == 7:
+                self.stats[STAT_ELEM_REF] += 1
+            else:
+                self.stats[
+                    STAT_REF if self.stmts[s].a == 0 else STAT_HOLDER
+                ] += 1
             if self.stmts[s].a >= 3:
                 self.stats[STAT_HOLD_FN] += 1
         elif kind == S_HSET:  # (the place stays)

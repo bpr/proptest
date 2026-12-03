@@ -5369,6 +5369,75 @@ place in 101 programs, 255 writes through a `for ref` name in 18, 454
 element writes in 77), 400 read-variable mutants, 400 near misses and
 400 mutants of all kinds, 600 stage 2 programs and 600 list programs.
 
+## Element bindings: `ref rN = l[k]`
+
+Probes on 1.3.0.dev2026113005 (`List.__getitem__` returns `ref[self]`):
+- `ref r = l[0]` binds the element. Writes to the list's elements show
+  through it (`l[0] = R(9, 9)`, `l[1].v = 8`), and it writes the element
+  when l is mutable (`r = e`, `r.v = e`, `r += 1` for an Int).
+- No aliasing error for `r = l[1].copy()`, `r = g(l[1])`, `r = g(r)`,
+  `l[1] = r.copy()`, `r.v = g(l[0]).v` (unlike `l[0] = x.copy()` with x
+  a loop's name, above). Two bindings of one element, `ref t = r`,
+  reading `len(l)` and other elements, copying the list, and matching it
+  (`match l:`, `if case [ref a, *_] = l:` writing through a) are fine.
+- Like a pattern's names, it's invalidated by an append or a
+  reassignment of l, and by iterating l (`for x in l:` takes l `mut`):
+  its next use is "use of invalidated interior reference
+  'l["element"]'". After a move of l, it's "use of uninitialized value
+  'l'".
+
+**Found** (not a fuzzer finding; not filed,
+`mojo-bugs/unfiled/negative-index-crash`): a slip in the generator's own
+source, `ctx.eref_names[-1]`, made `mojo build` of decl_fuzz segfault
+instead of reporting the error a small program gets ("function
+instantiation failed"). Not reduced.
+
+In FM, `ref rN = l[k]` (S_EREF, an S_REF with a = 7; `eref_stmt`,
+unless DECL_FUZZ_NO_ELEM_REF=1) is a choice where the context knows a
+list place's length (`known_lens`, so k is in bounds; twice the weight
+for the list kinds). Like the other `ref` bindings it's another
+spelling of a place, here the element: `Ctx.eref_names`,
+`eref_place` (q * 8 + k) and `eref_depth` hold the bindings in scope
+(dropped with the others, `drop_refs`). Index reads (`index_read`) and
+element writes (`index_set_stmt`) of that element are spelled `rN` (or
+`rN.fN`) half the time; the expression is still an E_INDEX, so the
+evaluator needs nothing new. The list is frozen while its length is
+known, so nothing appends to it, reassigns it or moves it, and
+`list_iterable` leaves out a list with an element binding. Since index
+reads and writes are rare, half the bindings are followed by a use: a
+write through it when the element can be written (`known_lens`,
+write), else `var vN = rN` (`.copy()` for an element that isn't
+ImplicitlyCopyable). Statistics `elem_ref` (bindings run) and
+`elem_ref_use` (reads and writes through one; the evaluator tells them
+by the E_INDEX's text). In 1,000 programs with DECL_FUZZ_LISTS=1 (seed
+14315), 47 run a binding (139 times) and 24 read or write through one
+(132 times).
+
+| Kind | What | Mojo's error, or why it's valid |
+|---|---|---|
+| eref_inval | right after `ref rN = l[k]` on a list that can be written, `l.append(e)`, then `_use(rN)` (both marked) | use of invalidated interior reference 'l["element"]' |
+
+**Validation.** Smoke rounds 29 and 30 (seeds 14302-14314, 2,400
+programs, all OK; the first showed bindings were rarely used, hence the
+use after half of them). Round 31 (seeds 14321-14326): 2,000 programs
+with a binding (filter `build/only_eref.sh`; at run time 756 bindings
+in 51 programs, 1,077 reads and writes through one in 38), 600 with list
+loops, 600 stage 2 programs, 400 mutants, 400 near misses and 600 list
+programs, all OK but for 5 UNBALANCED reports of 2 programs, at -O3
+only, with nothing of this step.
+Round 32 (seeds 14341-14343): 137 eref_inval mutants (the other drawn
+programs had no chance for it and were discarded), 600 programs with a
+binding and 400 mutants of all kinds, all OK.
+
+**Found** (not filed, `mojo-bugs/unfiled/o3-union-tuple-leak`): at -O3
+(and the default level), not at -O0, a `Res` is never destroyed in
+`var (b0, b1) = ((U1.k1(Optional[S0](S0(7, Res(7)))) if a > 0 else
+U1.k1(Optional[S0](None))), S1(S0(a, Res(1))))` in a `try`, where S1's
+raising constructor makes a temporary `S0(p0.f0, Res(5))` and S1 has
+two fields of a payload-less union. Each of those is needed. The
+reduced program from round 31; the other one wasn't kept. No
+workaround yet (2 programs in 2,000).
+
 ## Beyond the paths
 
 Mojo features FM leaves out for now:
@@ -5398,7 +5467,7 @@ Mojo features FM leaves out for now:
   refined (#7830 is fixed in 1.3.0.dev2026113005), `mut` packs forwarded with other
   arguments, and packs of `mut` parameters' values used through a trait.
 - **More of lists:** element patterns that need the element's type
-  (once #7844 is fixed), `ref r = l[k]`, indexes that aren't literals,
+  (once #7844 is fixed), indexes that aren't literals,
   `Span` beyond `*name`, lists of lists, list `ref` names in a `guard`
   (once guard-list-name is settled), loop bodies that append to the
   list they iterate (once list-for-invalidation is settled), and a
