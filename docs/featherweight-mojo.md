@@ -5610,6 +5610,88 @@ In FM, unless DECL_FUZZ_NO_NESTED_LISTS=1:
 
 No new Mojo bug.
 
+## Span parameters
+
+Probes on 1.3.0.dev2026113005:
+- **What works:** a parameter `p: Span[E, _]` (its origin inferred)
+  takes, by implicit conversion, a list (`f(l)`, `f(s.f1)`, `f(l[0])` for
+  a list of lists), `Span(l)`, a temporary list (`f(List[Int]([4]))`), a
+  slice `l[1:]` or `l[0:2]` (a Span of l's elements, origin
+  `l["element"]`), a list pattern's `*mid` view, or another Span. In the
+  body there are `len(p)`, `p[k]`, `for x in p:` and `for ref x in p:`,
+  slices `p[1:]`, `match p:` with list patterns, and `ref r = p[0]`.
+- **Mutable spans:** `p: Span[mut=True, E, _]` writes through, `p[0] = e`,
+  and takes a mutable list (`g(l)`), a mutable Span or slice, or `*mid`
+  of a mutable list. A read-only list or a temporary is "value passed to
+  'p' cannot be converted from 'List[Int]' to 'Span[Int, p.origin]', it
+  depends on an unresolved parameter". `q[0] = e` through a read-only
+  span is "expression must be mutable in assignment".
+- **Origins:** a mutable span of l passed beside l is "aliasing values
+  passed immutably to 'a' argument and passed mutably to 's' argument ...
+  memory accessed through reference embedded in value of type
+  'Span[Int, origin_of(l)]'". Passing l to a mutable span invalidates the
+  names a list pattern bound into l. A `var s = Span(l)` local acts like
+  a holder with a mutable origin: reading it invalidates `ref r = l[0]`,
+  even within one call's arguments (`print(l[1], len(s))`). Reassigning
+  it to another list's span is "cannot implicitly convert". In a body,
+  reading p doesn't invalidate the references taken from p.
+
+In FM, unless DECL_FUZZ_NO_SPANS=1 (or DECL_FUZZ_NO_LISTS=1):
+- **Parameters:** a quarter of the functions (half for the list kinds) take
+  a last parameter `pN: Span[E, _]`, E a list type's element type, a
+  third of them `Span[mut=True, E, _]`. The type is SPAN (as for `*name`
+  views), with MSPAN added to the tid for a mutable one (`span_of`,
+  `span_mut`). Such functions get no overloads, and the parameter no
+  default.
+- **Arguments:** a read-only span's argument (`span_arg`, the only rule for
+  SPAN) is one of:
+  - a list place over E, by name, or `Span(l)`;
+  - a span variable;
+  - a slice, `x[lo:hi]` or `x[lo:]`, within a length the context knows
+    (else `x[0:]` or `x[0:0]`; E_SLICE);
+  - a value of a list type over E.
+
+  A mutable span's parameter is CONV_MUT to its callers only (no `mut`
+  in the text). So the call goes at a statement's root, and `take_place`
+  takes the argument from `span_places`: a mutable list place over E (or
+  a mutable Span parameter) that no pattern's name (`names_into`) or
+  element binding refers into. The evaluator copies it in and writes it
+  back, as for `mut` arguments; a whole list's length is the span's.
+- **Bodies:** span variables (parameters and `*name` views) are list places
+  (`list_places`). They get `len`, `if k < len(p):`, `p[k]` (also at an
+  index that isn't a literal), `ref rN = p[k]`, `for` loops (`for ref`
+  writing through a mutable one), `for iN in range(len(p))`, `match` and
+  `if case` with list patterns (`ref` names into a mutable one), slices as
+  arguments, and, over lists of lists, element places `p[k]`. A mutable
+  span parameter's elements can be assigned (`lplace_wr`, `span_param`;
+  a view's can't). A span is never appended to.
+- **The checksum:** writes through a span change no length. So the
+  checksum now also adds a `List[Int]` variable's sum, `_lsum(vN)` (a
+  prelude function; E_LSUM). Element writes of earlier steps show there
+  too.
+- **Views:** `*name` views are lists to the evaluator now (tag -7), so
+  indexing, loops and patterns over them work.
+- **Mutants:**
+  - mut_read: a read-only list for a mutable span. read_places gives
+    lists over E for a mutable span type.
+  - type: no list over E, which converts.
+  - span_ro (new): `p[j] = e` through a read-only span parameter, at the
+    start of an `if k < len(p):` branch ("expression must be mutable in
+    assignment").
+- **Statistics and filter:** statistics `span_arg` (arguments for a Span
+  parameter), `span_write` (element writes through a span) and `slice`.
+  Filter `build/only_span.sh`.
+
+SPAN_VALIDATION_PLACEHOLDER
+
+**Found** (not filed, `mojo-bugs/unfiled/span-append-dangling`): `var s =
+Span(l)` takes l's origin, not its buffer's, so `l.append(e)` doesn't
+invalidate s. Its next read is of the freed buffer: `400` for a sum of
+four elements whose right total is 10. This is also on
+1.3.0.dev2026111905 and 1.3.0.dev2026111316, and the stdlib's Span
+constructor has a TODO about it. list-for-invalidation is its sibling.
+FM binds no Span locals (`*name` views come with their list frozen).
+
 ## Beyond the paths
 
 Mojo features FM leaves out for now:
@@ -5639,7 +5721,8 @@ Mojo features FM leaves out for now:
   refined (#7830 is fixed in 1.3.0.dev2026113005), `mut` packs forwarded with other
   arguments, and packs of `mut` parameters' values used through a trait.
 - **More of lists:** element patterns that need the element's type
-  (once #7844 is fixed), `Span` beyond `*name`, list `ref` names in a `guard`
+  (once #7844 is fixed), Span locals (`var s = Span(l)`, once
+  span-append-dangling is settled) and mutable slices as arguments, list `ref` names in a `guard`
   (once guard-list-name is settled), loop bodies that append to the
   list they iterate (once list-for-invalidation is settled), a
   mutant `for var bN` over elements that aren't ImplicitlyCopyable, and,
