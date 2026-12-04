@@ -5855,6 +5855,16 @@ a span_inval or slice_live are rare (about 1 in 70 drawn), so a run of
   arguments in 80); 400 mutants of every kind. All OK. Its 400 stage 2
   programs didn't run: Claude Code stopped the run when the machine ran
   low on memory (another program used 12 GB).
+- Round 45 (14553-14564), after the commit: round 44's 400 stage 2
+  programs, 1,500 stage 2 programs with lists, 1,000 mutants of every
+  kind, 1,000 near misses of every kind and 2,000 Span programs. All OK
+  but one near miss (3 BUILD_TIMEOUT reports of one ref_reinit program).
+  The compiler hangs on a field written in a loop before a call that may
+  raise, then written again after the loop (`for ...: s.x = 1;
+  may_raise()` then `s.x = 2`). Here it was a holder's field
+  (`w0.h = w0.h`) in an uncalled generic function. Recorded as
+  `mojo-bugs/unfiled/loop-raise-field-hang` (on all three nightlies; no
+  workaround yet).
 
 ## Beyond the paths
 
