@@ -5765,6 +5765,97 @@ loop over a list or an Optional (filter `build/only_lfor.sh`; 384
 iterations of list loops in 53 programs) and 400 stage 2 programs, all
 OK.
 
+## More of spans: mutable slices, Span locals, span_inval
+
+Probes on 1.3.0.dev2026113005 (`g(p: Span[mut=True, Int, _])`, `h(p:
+Span[Int, _])`, `imm(p: ImmSpan[Int, _])`):
+- **Mutable slices:** `g(l[1:])`, `g(l[0:2])`, `g(s.f1[1:])` and
+  `g(Span(l))` write through to l. `k(l, l[1:])` with `k(a: List[Int],
+  p: Span[mut=True, Int, _])` is an aliasing error.
+- **Names into l:** with `ref r = l[0]` or a list pattern's name (also
+  one bound without `ref`) live, `g(l)`, `h(l)` and `g(Span(l))` are
+  "use of invalidated interior reference 'l["element"]'" at the name's
+  next use. So is `imm(Span(l))`: `Span(l)` of a mutable l is a mutable
+  borrow even for an `ImmSpan` (FM's `span_arg` allowed that; it doesn't
+  now). A slice doesn't invalidate them: `g(l[1:])`, `h(l[1:])` and
+  `g(st.f1[0:])` leave `r` valid, and it sees the write.
+- **Span locals:** `var s = Span(l)` and `var s = l[1:]` are views. Writes
+  through s show in l, writes to l show in s, and `var u = s` aliases
+  them. A read-only l's Span is immutable ("expression must be mutable
+  in assignment"). With s live, `ref r = s[0]`, then `len(s)`, then `r`
+  compiles, and so do `print(l[0])`, `l[1] = 4` and `g(s)`. But `g(s)`
+  invalidates a slice local `s2 = l[1:]`, and `var s = Span(l)` and then
+  `len(s)` in a case whose names point into l invalidate the names.
+
+In FM (unless DECL_FUZZ_NO_SPANS=1):
+- **Mutable slices** (unless DECL_FUZZ_NO_MUT_SLICES=1): half of a
+  mutable Span parameter's arguments (take_place) are a slice of the
+  place, `x[lo:hi]` or `x[lo:]` within a length the context knows (else
+  `x[0:]` or `x[0:0]`), and a quarter of those `Span(x)`. The evaluator
+  evaluates the slice and writes its elements back into x from lo on
+  (write_place of E_SLICE). Statistic `mut_slice`.
+- **Span locals** (S_SPANL, span_local_stmt; unless
+  DECL_FUZZ_NO_SPAN_LOCALS=1): `var vN = Span(l)` or `var vN =
+  l[lo:hi]` (or a slice of a span variable) for a list place l that no
+  other name or element binding points into. vN is a span variable to
+  the end of its block (list_places: `len`, `l[k]`, loops, patterns,
+  arguments). It's read-only to FM (in isa_ro, so that no mut_read or
+  span_ro mutant takes it), and a name into l's root variable
+  (Ctx.alias_of). The root is frozen while vN is in scope, and thawed
+  at the end of its block (span_thaw; Ctx.sl_var), so that nothing
+  appends to l (span-append-dangling) or writes it (FM's vN is a
+  snapshot). While another name or element binding points into the
+  root, vN isn't used (span_local_blocked). Statistic `span_local`.
+- **Mutant span_inval:** after `ref rN = l[k]` on a mutable list (or at
+  the start of a case whose list pattern bound names into a mutable l),
+  a call passing l, or `Span(l)`, for a mutable or inferred Span
+  parameter (span_force_call: Program.span_force makes take_place or
+  span_arg take it), then a use of the name. Both lines are marked.
+- **Near miss slice_live:** the same with a slice of l, `l[lo:hi]`,
+  after `ref rN = l[k]`. It compiles and runs, and rN sees the writes.
+- For both, every non-generic function gets a Span parameter, none an
+  `ImmSpan`, `if k < len(l):` bodies begin with `ref rN = l[k]`, and
+  every chance is taken: otherwise few programs have one.
+- **Found on the way:** a `Span[E, _]` argument drawn as a value of a list
+  type could be a place (`self.f2[0] < g2(..., p1=self.f2)`, an element
+  reference invalidated by the borrow). It's drawn owned now (`.copy()`
+  or a move).
+- **Mutable slices and assignments:** no slice of a place in the root
+  variable an assignment's value goes to is borrowed mutably there
+  (`slice_ok`, Program.assign_root): `x = g(x[0:])` is "aliasing values
+  passed mutably to 'p' argument and constructed as a result in 'g'
+  call", though `x = g(x)` and `x = g(Span(x))` compile. Recorded as
+  `mojo-bugs/unfiled/slice-result-alias` (on all three nightlies;
+  DECL_FUZZ_NO_SLICE_ASSIGN_WORKAROUND=1 lifts the workaround).
+- **The forced call's other arguments** don't use l
+  (span_force_call excludes its root variable): `g2(..., p1=v4,
+  p2=v4[0:])` is an aliasing error.
+- **Writes to a tuple pattern's `var` names** go by name only (`spell`):
+  `if case (var a, var b) = (p.copy(), p.f.copy()):` then `a.f_ref() =
+  List[Int]()` is a double free (the variable is destroyed after the
+  accessor call). It's in tuple-var-early-destroy's family, and recorded
+  there (`write.mojo`).
+- Filter `build/only_span2.sh`.
+
+**Validation.** All with DECL_FUZZ_LISTS=1 but for stage 2. Programs with
+a span_inval or slice_live are rare (about 1 in 70 drawn), so a run of
+300 stops after 30 to 90 of them.
+- Round 42 (seeds 14481-14486): 1,500 Span programs (filter
+  `only_span2.sh`), 300 other list mutants (mut_read, span_ro, type,
+  alias, eref_inval, list_inval), 400 near misses and 400 stage 2
+  programs, all OK. Round 42b (14491-14503) found the slice and
+  assignment rule above (3 WRONG_LINE reports of one span_inval mutant).
+- Round 43 (14493, 14501-14513, 14521): 249 span_inval mutants, all
+  rejected on the marked lines; 1,499 of 1,500 Span programs OK, and 6
+  BUILD_FAIL reports of one slice_live near miss: the forced call and
+  the tuple pattern's write above.
+- Round 44 (14513-14552): 161 span_inval mutants and 244 slice_live near
+  misses; 2,000 Span programs (1,023 Span locals bound in 171 programs,
+  737 slices in 136, 19 mutable slices written back in 8, 844 Span
+  arguments in 80); 400 mutants of every kind. All OK. Its 400 stage 2
+  programs didn't run: Claude Code stopped the run when the machine ran
+  low on memory (another program used 12 GB).
+
 ## Beyond the paths
 
 Mojo features FM leaves out for now:
@@ -5794,11 +5885,11 @@ Mojo features FM leaves out for now:
   refined (#7830 is fixed in 1.3.0.dev2026113005), `mut` packs forwarded with other
   arguments, and packs of `mut` parameters' values used through a trait.
 - **More of lists:** element patterns that need the element's type
-  (once #7844 is fixed), Span locals (`var s = Span(l)`, once
-  span-append-dangling is settled) and mutable slices as arguments, list `ref` names in a `guard`
+  (once #7844 is fixed), Span locals whose list changes length while
+  they're in scope, or that are written through (once
+  span-append-dangling is settled), list `ref` names in a `guard`
   (once guard-list-name is settled), loop bodies that append to the
-  list they iterate (once list-for-invalidation is settled), a
-  mutant passing a mutable span while a name into its list is live, and,
+  list they iterate (once list-for-invalidation is settled), and,
   for lists of lists, elements of elements as places (`l[k][j]` of a
   `List[List[List[E]]]`), `l[k]` as a `mut` argument, and a mutant passing
   two elements of one list, `f(l[0], l[1])` (one origin).

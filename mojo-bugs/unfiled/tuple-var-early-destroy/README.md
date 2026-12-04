@@ -39,7 +39,16 @@ reference's (`print(b1[0].v); print(len(b1))`) keeps it alive. It looks
 like #7767's family: the pieces share the tuple's origin, so a
 reference into one doesn't extend that piece's lifetime.
 
+**A write is a double free** (`write.mojo`, found in round 43, seed
+14521, 2026-12-03): `if case (var a, var b) = (p.copy(), p.f.copy()):`
+then `a.f_ref() = List[Int]()`. a is destroyed after the accessor call,
+freeing a.f's list, and the assignment destroys that list again. The
+program segfaults later, in an unrelated allocation (all three nightlies
+below); its compile-time twin is "accessing memory that was freed". With
+`a.f = List[Int]()` (by name), or the second element an Int, it runs.
+
 **Command:** `mojo run mojo-bugs/unfiled/tuple-var-early-destroy/repro.mojo`
+(and `mojo build -o /tmp/write mojo-bugs/unfiled/tuple-var-early-destroy/write.mojo && /tmp/write`)
 
 **Versions:** reproduces on 1.3.0.dev2026113005, 1.3.0.dev2026111905
 and 1.3.0.dev2026111316 (not a regression).
@@ -52,6 +61,6 @@ program), reduced with a line reducer and by hand.
 **Workaround:** decl_fuzz's `list_places` leaves out variables bound out
 of a temporary tuple (`Ctx.from_tuple`), so nothing indexes, iterates
 or matches them (DECL_FUZZ_NO_TUPLE_LIST_WORKAROUND=1 lifts it). Structs
-and Optionals out of tuples keep their accessors: their early
+and Optionals out of tuples keep their accessors for reads: their early
 destruction isn't visible in their values (a Res's count is still
-balanced).
+balanced). Writes to them are by name only (`spell`, write).

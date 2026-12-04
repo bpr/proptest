@@ -689,6 +689,9 @@ element's field, of a list known long enough, `l[k] = e`."""
 comptime S_EREF = 27
 """Only a choice in `gen_stmt`: an S_REF (a = 7) binding an element of a
 list known long enough, `ref rN = l[k]` (eref_stmt)."""
+comptime S_SPANL = 28
+"""Only a choice in `gen_stmt`: an S_VAR binding a Span local, `var vN =
+Span(l)` or `var vN = l[a:b]` (span_local_stmt)."""
 comptime IFSOME_TEXTS: List[String] = [
     "{}",
     "{} is not None",
@@ -1015,7 +1018,11 @@ comptime STAT_SPAN_WRITE = 103
 """Writes of an element through a mutable Span parameter."""
 comptime STAT_SLICE = 104
 """Slices taken, `x[a:b]`."""
-comptime N_STATS = 105
+comptime STAT_MUT_SLICE = 105
+"""Slices passed for a mutable Span parameter (written back)."""
+comptime STAT_SPAN_LOCAL = 106
+"""Span locals bound, `var vN = Span(l)` or `var vN = l[a:b]`."""
+comptime N_STATS = 107
 comptime STAT_NAMES: List[String] = [
     "own",
     "required",
@@ -1122,6 +1129,8 @@ comptime STAT_NAMES: List[String] = [
     "span_arg",
     "span_write",
     "slice",
+    "mut_slice",
+    "span_local",
 ]
 
 # Stage 3: ill-typed mutants (DECL_FUZZ_MUTANTS=1). Each program gets one
@@ -1384,7 +1393,12 @@ comptime MU_FOR_VAR = 73
 """`for var bN in l:` over a list place whose elements aren't
 ImplicitlyCopyable: "value of type '_ListIter[S, origin_of(l)].Element'
 cannot be implicitly copied" (at the list)."""
-comptime N_MU = 74
+comptime MU_SPAN_INVAL = 74
+"""While a name into a mutable list l is live (`ref rN = l[k]`, or a list
+pattern's name), a call passing l for a mutable or inferred Span
+parameter, then a use of the name: "use of invalidated interior
+reference 'l["element"]'" (both lines marked)."""
+comptime N_MU = 75
 comptime MU_NAMES: List[String] = [
     "type",
     "use_moved",
@@ -1460,6 +1474,7 @@ comptime MU_NAMES: List[String] = [
     "eref_inval",
     "span_ro",
     "for_var",
+    "span_inval",
 ]
 comptime MU_ODDS = 6
 """Each chance to apply the mutation is taken 1 time in MU_ODDS."""
@@ -1610,7 +1625,12 @@ comptime NR_FOR_VAR = 41
 """`for var bN in v:` over a list value (a copy, a move or a temporary)
 whose elements aren't ImplicitlyCopyable: List's owning iterator gives
 each element owned (unlike for_var over a place)."""
-comptime N_NR = 42
+comptime NR_SLICE_LIVE = 42
+"""While `ref rN = l[k]` is live, a call passing a slice of l, `l[a:b]`,
+for a mutable or inferred Span parameter, then a use of rN: a slice's
+origin is l's elements', and borrowing them invalidates nothing (unlike
+span_inval)."""
+comptime N_NR = 43
 comptime NR_NAMES: List[String] = [
     "disjoint",
     "read_alias",
@@ -1654,6 +1674,7 @@ comptime NR_NAMES: List[String] = [
     "opt_implicit",
     "opt_none",
     "for_var_value",
+    "slice_live",
 ]
 comptime MARK_NEAR = "@@N@@"
 """In generated text, marks the line of the near miss."""
@@ -2258,6 +2279,15 @@ struct Ctx(Copyable):
     indexes of l (index_expr)..."""
     var range_place: List[Int]
     """...and l's place (as in list_places)."""
+    var sl_var: List[Int]
+    """The Span locals in scope (span_local_stmt), `var vN = Span(l)` or
+    `var vN = l[a:b]`: each one's variable..."""
+    var sl_frozen: List[Int]
+    """...how many entries `frozen` had before its root variable was frozen
+    for it..."""
+    var sl_isa: List[Int]
+    """...and how many isa_ro had (span_thaw restores both at the end of
+    its block)."""
     var isa_ro: List[Int]
     """The variables an `isa` test makes read-only in its branches (FM's
     rule, not Mojo's: an owned one can be moved there), and those a case
@@ -2383,6 +2413,9 @@ struct Ctx(Copyable):
         self.eref_depth = []
         self.range_ix = []
         self.range_place = []
+        self.sl_var = []
+        self.sl_frozen = []
+        self.sl_isa = []
         self.isa_ro = []
         self.frozen = []
         self.alias_of = []
@@ -2806,6 +2839,20 @@ struct Program(Movable):
     var span_call: Int
     """For the next call statement (S_EXPR), the function with a Span
     parameter it calls (span_calls), or -1."""
+    var span_force: Int
+    """For that call, the list place (as in list_places) its Span
+    parameter takes, though a name into it is live, or -1
+    (span_force_call)..."""
+    var span_force_slice: Bool
+    """...whether as a slice..."""
+    var span_force_n: Int
+    """...the length the context knows it has (known_len)..."""
+    var span_forced: Int
+    """...and the argument made for it, or -1."""
+    var assign_root: Int
+    """While an assignment's value is drawn, the root variable (alias_root)
+    of its target, else -1: no slice of a place in it is borrowed mutably
+    there (slice_ok)."""
     var holder: Bool
     """Whether the program declares `struct H[mut: Bool, //, T: AnyType,
     o: Origin[mut=mut]]` holding `var p: Pointer[Self.T, Self.o]`, and
@@ -2880,6 +2927,11 @@ struct Program(Movable):
         self.bad_union = -1
         self.holder = False
         self.span_call = -1
+        self.span_force = -1
+        self.span_force_slice = False
+        self.span_force_n = 0
+        self.span_forced = -1
+        self.assign_root = -1
         self.facts = []
         self.where_hidden = 0
         self.in_dead_else = 0
@@ -3384,8 +3436,10 @@ struct Program(Movable):
             or self.mutant == MU_EREF_INVAL
             or self.mutant == MU_SPAN_RO
             or self.mutant == MU_FOR_VAR
+            or self.mutant == MU_SPAN_INVAL
             or self.near == NR_LIST_COPY
             or self.near == NR_FOR_VAR
+            or self.near == NR_SLICE_LIVE
         )
 
     def list_frozen(mut self, ctx: Ctx, v: Int) -> Bool:
@@ -3409,6 +3463,91 @@ struct Program(Movable):
                 return True
         return False
 
+    def span_locals_ok(self) -> Bool:
+        """Whether bodies bind Span locals (span_local_stmt): unless
+        DECL_FUZZ_NO_SPAN_LOCALS=1 (or DECL_FUZZ_NO_SPANS=1)."""
+        return self.spans_ok() and getenv("DECL_FUZZ_NO_SPAN_LOCALS") == ""
+
+    def span_local_blocked(self, ctx: Ctx, v: Int) -> Bool:
+        """Whether v is a Span local (Ctx.sl_var) that can't be used now:
+        another name into its root variable is live (a pattern's or a
+        loop's name, another Span local), or an element binding `ref rN =
+        l[k]` into it. A use of a Span of a mutable list, a mutable borrow
+        of it, can invalidate them: `print(len(s))` after `var s =
+        Span(l)` in a case whose names point into l is "use of invalidated
+        interior reference" at the next use of a name."""
+        if not has(ctx.sl_var, v):
+            return False
+        return self.any_name_into(ctx, v) or self.eref_into(ctx, v)
+
+    def span_local_stmt(
+        mut self, mut data: ConjectureData, mut ctx: Ctx
+    ) raises -> Int:
+        """`var vN = Span(l)` or `var vN = l[a:b]` (or a slice of a span
+        variable), within the length the context knows; a span variable
+        (list_places) to the end of the block, read-only to FM (in isa_ro:
+        Mojo's is mutable when l is), a name into l's root variable
+        (Ctx.alias_of). The root is frozen while vN is in scope (`freeze`,
+        thawed by span_thaw): nothing appends to l (a Span of l survives
+        an append and reads the freed buffer,
+        mojo-bugs/unfiled/span-append-dangling) nor writes it (FM's vN is a
+        snapshot). Only when no other name or element binding points into
+        the root: the new Span, a mutable borrow, invalidates them; while
+        one does, vN isn't used (span_local_blocked)."""
+        var cands = List[Int]()
+        for q in self.list_places(ctx):
+            if (
+                qk(q) < 0
+                and not self.any_name_into(ctx, qv(q))
+                and not self.eref_into(ctx, qv(q))
+            ):
+                cands.append(q)
+        if len(cands) == 0:
+            raise Error("STUCK")
+        var q = cands[pick(data, len(cands))]
+        var v = qv(q)
+        var r = self.alias_root(ctx, v)
+        ctx.new_statement()
+        var n = self.known_len(ctx, q)
+        ctx.touched[v] = True
+        var lt = self.list_place_ty(ctx, q)
+        var sty = self.span_of(lt, False)
+        var le = self.lplace_expr(ctx, q)
+        var e: Int
+        if self.tkind[lt] == LIST and data.draw(booleans()):
+            var text = String("Span(", self.exprs[le].text, ")")
+            e = self.add(E_SLICE, -2, sty, [le], [], text^)
+        else:
+            e = self.slice_expr(data, le, sty, n)
+        var name = String("v", ctx.counter)
+        ctx.counter += 1
+        ctx.sl_var.append(len(ctx.names))
+        ctx.sl_frozen.append(len(ctx.frozen))
+        ctx.sl_isa.append(len(ctx.isa_ro))
+        ctx.push(name.copy(), sty, V_READ)
+        var s = len(ctx.names) - 1
+        ctx.alias_of[s] = v
+        ctx.isa_ro.append(s)
+        self.freeze(ctx, r)
+        if not has(ctx.isa_ro, r):
+            ctx.isa_ro.append(r)
+        return self.add_stmt(Stmt(S_VAR, -1, e, -1, 0, [], [], name^))
+
+    def span_thaw(mut self, mut ctx: Ctx, n: Int):
+        """At the end of a block whose variables from n on go out of scope,
+        thaws the roots of its Span locals (span_local_stmt): their kinds
+        back (`frozen`) and isa_ro back."""
+        while len(ctx.sl_var) > 0 and ctx.sl_var[len(ctx.sl_var) - 1] >= n:
+            _ = ctx.sl_var.pop()
+            var nf = ctx.sl_frozen.pop()
+            var ni = ctx.sl_isa.pop()
+            while len(ctx.frozen) > nf:
+                var x = ctx.frozen.pop()
+                if x // 8 < len(ctx.kinds):
+                    ctx.kinds[x // 8] = x % 8
+            if len(ctx.isa_ro) > ni:
+                ctx.isa_ro.resize(ni, 0)
+
     def list_vars(mut self, ctx: Ctx) -> List[Int]:
         """The places `len` can read (v * 64 + f + 1, or an element, see
         ELEM_Q): list places (list_places), and list patterns' `*name`
@@ -3419,6 +3558,7 @@ struct Program(Movable):
                 self.tkind[ctx.types[v]] == SPAN
                 and ctx.live[v]
                 and not ctx.excl[v]
+                and not self.span_local_blocked(ctx, v)
                 and not has(out, v * 64)
             ):
                 out.append(v * 64)
@@ -3450,6 +3590,8 @@ struct Program(Movable):
             # (span variables: `*name` views and Span parameters, over the
             # element type of lty, if it's given)
             if self.tkind[t] == SPAN:
+                if self.span_local_blocked(ctx, v):
+                    continue
                 if lty < 0 or self.list_elem(t) == self.list_elem(lty):
                     out.append(v * 64)
                 continue
@@ -6714,11 +6856,20 @@ struct Program(Movable):
             # (a generic function an eighth as often: a call statement can
             # pick a non-generic one, span_calls, whose result type is
             # known)
+            # (for span_inval and slice_live, every non-generic one, not
+            # an `ImmSpan`: their calls need one over a given list's
+            # elements)
+            var force = self.wants(MU_SPAN_INVAL) or self.wants_near(
+                NR_SLICE_LIVE
+            )
             if (
                 self.spans_ok()
                 and len(self.lists) > 0
                 and data.draw(integers(0, 7))
-                < (2 if self.list_kind() else 1) * (1 if len(bounds) > 0 else 2)
+                < (
+                    8 if force else (2 if self.list_kind() else 1)
+                    * (1 if len(bounds) > 0 else 2)
+                )
             ):
                 var lt = self.intern(
                     LIST, LIST_BASE + pick(data, len(self.lists)), -1
@@ -6730,7 +6881,9 @@ struct Program(Movable):
                 )
                 params.append(
                     self.span_of(
-                        lt, mutable, not mutable and data.draw(booleans())
+                        lt,
+                        mutable,
+                        not mutable and not force and data.draw(booleans()),
                     )
                 )
                 convs.append(CONV_MUT if mutable else CONV_READ)
@@ -9710,6 +9863,7 @@ struct Program(Movable):
             for v in range(n_outer):
                 ctx.live[v] = live_at_start[v]
                 ctx.move_depth[v] = depth_at_start[v]
+            self.span_thaw(ctx, n_outer)
             if ctx.depth > 0:
                 ctx.drop_refs(ctx.depth, n_outer)
             ctx.truncate(n_outer)
@@ -9734,6 +9888,10 @@ struct Program(Movable):
             # (a `while case` body on a variable ends assigning it)
             if loop and ctx.wvar >= 0:
                 out.append(self.wreset_stmt(ctx))
+        # (a function's body too: its result and the checksum read the
+        # Span locals' roots)
+        self.span_thaw(ctx, n_outer)
+        if ctx.depth > 0:
             ctx.drop_refs(ctx.depth, n_outer)
             ctx.truncate(n_outer)
         return out^
@@ -11031,6 +11189,18 @@ struct Program(Movable):
         to the place (or bind it), not through a pattern's binding, which
         is read-only."""
         var e = self.place_expr(ctx, v, f)
+        # (a write to a variable bound out of a temporary tuple, by name
+        # only: through an accessor, `b8.f2_ref() = List[Int]()`, the
+        # variable is destroyed after its last direct use, the accessor
+        # call, and the assignment frees the old list again
+        # (mojo-bugs/unfiled/tuple-var-early-destroy; unless
+        # DECL_FUZZ_NO_TUPLE_LIST_WORKAROUND=1)
+        if (
+            write
+            and ctx.from_tuple[v]
+            and getenv("DECL_FUZZ_NO_TUPLE_LIST_WORKAROUND") == ""
+        ):
+            return e
         # a write (not a binding) through a pattern's name binding of the
         # place: a read-only one for pat_ro, a `ref` one for the near miss
         if write and not bind:
@@ -11539,6 +11709,17 @@ struct Program(Movable):
             kinds.append(S_EREF)
             if self.list_kind():
                 kinds.append(S_EREF)
+            # (span_inval and slice_live start from one)
+            if self.wants(MU_SPAN_INVAL) or self.wants_near(NR_SLICE_LIVE):
+                kinds += [S_EREF, S_EREF, S_EREF, S_EREF, S_EREF, S_EREF]
+        if (
+            self.span_locals_ok()
+            and len(len_places) > 0
+            and not self.in_const_if(ctx)
+        ):
+            kinds.append(S_SPANL)
+            if self.list_kind():
+                kinds.append(S_SPANL)
         if ctx.depth < MAX_DEPTH:
             kinds += [S_IF, S_FOR]
             if self.wants_path():
@@ -11591,6 +11772,8 @@ struct Program(Movable):
             return self.index_set_stmt(data, ctx)
         if kind == S_EREF:
             return self.eref_stmt(data, ctx)
+        if kind == S_SPANL:
+            return self.span_local_stmt(data, ctx)
         if kind == S_CIF:
             return self.cif_statement(data, ctx)
         if kind == S_CMATCH:
@@ -11799,7 +11982,13 @@ struct Program(Movable):
             if e < 0 and self.tkind[ty] == OPT:
                 e = self.opt_implicit(data, ctx, ty, BODY_SIZE - 1)
             if e < 0:
-                e = self.gen_typed(data, ctx, ty, BODY_SIZE - 1, P_OWNED, True)
+                self.assign_root = self.alias_root(ctx, v)
+                try:
+                    e = self.gen_typed(
+                        data, ctx, ty, BODY_SIZE - 1, P_OWNED, True
+                    )
+                finally:
+                    self.assign_root = -1
             # (a moved v, perhaps by e, is assigned by name: through a
             # `ref`, it would be a use of v)
             var target = self.spell(data, ctx, v, f, True) if ctx.live[
@@ -12604,6 +12793,11 @@ struct Program(Movable):
         = l[k]` refers into (invalidated)."""
         var out = List[Int]()
         var et = self.list_elem(ty)
+        if self.span_force >= 0:
+            # (span_force_call's place, whatever is live into it)
+            if self.list_elem(self.list_place_ty(ctx, self.span_force)) == et:
+                out.append(self.span_force)
+                return out^
         for q in self.list_places(ctx):
             if qk(q) >= 0:
                 continue
@@ -12647,6 +12841,30 @@ struct Program(Movable):
                 return False
         return True
 
+    def any_name_into(self, ctx: Ctx, v: Int) -> Bool:
+        """Whether a live name other than v shares v's root variable
+        (alias_root): a pattern's name, a list loop's (unlike names_into),
+        or a Span local."""
+        var r = self.alias_root(ctx, v)
+        for u in range(len(ctx.names)):
+            if (
+                u != v
+                and ctx.live[u]
+                and ctx.alias_of[u] >= 0
+                and self.alias_root(ctx, u) == r
+            ):
+                return True
+        return False
+
+    def eref_into(self, ctx: Ctx, v: Int) -> Bool:
+        """Whether an element binding `ref rN = l[k]` points into v's root
+        variable (alias_root)."""
+        var r = self.alias_root(ctx, v)
+        for b in range(len(ctx.eref_names)):
+            if self.alias_root(ctx, qv(ctx.eref_place[b] // 8)) == r:
+                return True
+        return False
+
     def span_borrow(self, mut ctx: Ctx, v: Int):
         """After a place in v is passed for a `Span[E, _]` parameter: v, its
         root variable and the names into it are unusable in the rest of
@@ -12668,6 +12886,14 @@ struct Program(Movable):
         (known_lens; else lo and hi 0), or a temporary list (a value of a list type over the
         element type)."""
         var et = self.list_elem(ty)
+        # (span_force_call's place, for the span_inval mutant: borrowed
+        # mutably by a `Span[E, _]`)
+        if (
+            self.span_force >= 0
+            and not self.span_imm(ty)
+            and self.list_elem(self.list_place_ty(ctx, self.span_force)) == et
+        ):
+            return self.forced_span_arg(data, ctx, ty)
         # (for `Span[E, _]`, a place is borrowed as mutably as it is to
         # Mojo: as for a `mut` argument, its root variable isn't used yet
         # in the statement, and no pattern's name or element binding
@@ -12688,12 +12914,15 @@ struct Program(Movable):
                 not ctx.excl[qv(q)]
                 and self.list_elem(self.list_place_ty(ctx, q)) == et
                 and (not borrow or self.span_borrow_ok(ctx, qv(q)))
+                and (not borrow or self.slice_ok(ctx, qv(q)))
             ):
                 slices.append(x)
         # (`x[0:]` and `x[0:0]` of any of them: in bounds whatever its
         # length)
         for q in places:
-            if not has(slices, q * 8):
+            if not has(slices, q * 8) and (
+                not borrow or self.slice_ok(ctx, qv(q))
+            ):
                 slices.append(q * 8)
         var lts = List[Int]()
         for i in range(len(self.lists)):
@@ -12712,8 +12941,15 @@ struct Program(Movable):
             raise Error("STUCK")
         var form = forms[pick(data, len(forms))]
         if form == 3:
+            # (owned for a `Span[E, _]`: a read could spell a place, which
+            # it would borrow mutably, `l[0] < g(l)` invalidating the
+            # element's reference)
             return self.gen_typed(
-                data, ctx, lts[pick(data, len(lts))], 1, P_READ
+                data,
+                ctx,
+                lts[pick(data, len(lts))],
+                1,
+                P_OWNED if borrow else P_READ,
             )
         if form == 2:
             var x = slices[pick(data, len(slices))]
@@ -12726,25 +12962,169 @@ struct Program(Movable):
             var le = self.lplace_spell(data, ctx, q)
             if borrow:
                 self.span_borrow(ctx, v)
-            var lo = pick(data, n + 1)
-            var hi = -1
-            if data.draw(booleans()):
-                hi = lo + pick(data, n - lo + 1)
-            var text = String(self.exprs[le].text, "[", lo, ":")
-            if hi >= 0:
-                text += String(hi)
-            text += "]"
-            return self.add(E_SLICE, lo * 64 + hi + 1, ty, [le], [], text^)
+            return self.slice_expr(data, le, ty, n)
         var q = places[pick(data, len(places))]
         var v = qv(q)
         ctx.touched[v] = True
         var le = self.lplace_spell(data, ctx, q)
         if borrow:
             self.span_borrow(ctx, v)
-        if form == 1 and self.tkind[self.list_place_ty(ctx, q)] == LIST:
+        # (`Span(l)` borrows l mutably when it's mutable to Mojo, even for
+        # an `ImmSpan`: not while a name or an element binding points into
+        # it, which it invalidates, as span_borrow_ok)
+        if (
+            form == 1
+            and self.tkind[self.list_place_ty(ctx, q)] == LIST
+            and not self.any_name_into(ctx, v)
+            and not self.eref_into(ctx, v)
+        ):
             var text = String("Span(", self.exprs[le].text, ")")
             return self.add(E_SLICE, -2, ty, [le], [], text^)
         return le
+
+    def forced_span_arg(
+        mut self, mut data: ConjectureData, mut ctx: Ctx, ty: Int
+    ) raises -> Int:
+        """The argument span_force_call asked for, for a Span parameter of
+        type ty: its list place l by name, or `Span(l)`, marked (the
+        span_inval mutant); or, with span_force_slice, a slice of it within
+        the length the context knows, marked as a near miss
+        (slice_live). l is unusable in the rest of the statement."""
+        var q = self.span_force
+        self.span_force = -1
+        var v = qv(q)
+        var n = self.span_force_n
+        if not has(ctx.interior, v):
+            ctx.interior.append(v)
+        ctx.excl[v] = True
+        ctx.touched[v] = True
+        self.exclude_aliases(ctx, v)
+        var le = self.lplace_expr(ctx, q)
+        var e: Int
+        if self.span_force_slice:
+            e = self.mark_near(self.slice_expr(data, le, ty, n))
+        elif data.draw(integers(0, 3)) == 0:
+            var text = String("Span(", self.exprs[le].text, ")")
+            e = self.mark(self.add(E_SLICE, -2, ty, [le], [], text^))
+        else:
+            e = self.mark(le)
+        self.span_forced = e
+        return e
+
+    def span_force_call(
+        mut self, mut data: ConjectureData, mut ctx: Ctx, q: Int, slice: Bool
+    ) raises -> Int:
+        """A call statement, `_ = gN(...)`, of a function with a Span
+        parameter over list place q's element type that takes q though
+        names into it are live (span_force, forced_span_arg): a mutable or
+        inferred one, by name (the span_inval mutant) or with slice a slice
+        (the slice_live near miss). -1 if no function
+        fits; self.span_forced is -1 if the call took another argument (it's
+        valid then)."""
+        var cands = self.span_force_fns(ctx, q)
+        self.span_forced = -1
+        if len(cands) == 0:
+            return -1
+        var sf = cands[pick(data, len(cands))]
+        ctx.new_statement()
+        self.span_force_n = self.known_len(ctx, q)
+        # (the call's other arguments don't use l's root variable: `g(p1=l,
+        # p2=l[0:])` is an aliasing error; forced_span_arg takes l anyway)
+        var v = qv(q)
+        ctx.excl[v] = True
+        self.exclude_aliases(ctx, v)
+        var r = self.alias_root(ctx, v)
+        ctx.excl[r] = True
+        self.span_call = sf
+        self.span_force = q
+        self.span_force_slice = slice
+        ctx.discard = True
+        var e: Int
+        try:
+            e = self.gen(
+                data,
+                ctx,
+                self.fns[sf].ret,
+                BODY_SIZE - 1,
+                P_OWNED,
+                True,
+                True,
+                True,
+            )
+        finally:
+            self.span_call = -1
+            self.span_force = -1
+            self.span_force_slice = False
+        return self.add_stmt(Stmt(S_EXPR, -1, e, -1, 0, [], [], String()))
+
+    def span_force_fns(mut self, ctx: Ctx, q: Int) -> List[Int]:
+        """The functions span_force_call can call for list place q (see
+        there): callable here (span_calls), with a Span parameter over q's
+        element type, mutable or with its mutability inferred (not an
+        `ImmSpan`), and places for their other `mut` arguments."""
+        var et = self.list_elem(self.list_place_ty(ctx, q))
+        var cands = List[Int]()
+        for f in self.span_calls(ctx, False):
+            var needed = List[Int]()
+            var found = False
+            for j in range(len(self.fns[f].params)):
+                var pt = self.fns[f].params[j]
+                var fits = (
+                    not found
+                    and self.tkind[pt] == SPAN
+                    and self.list_elem(pt) == et
+                    and not self.span_imm(pt)
+                )
+                if fits:
+                    found = True
+                elif self.fns[f].convs[j] == CONV_MUT:
+                    needed.append(pt)
+            if found and (len(needed) == 0 or self.places_for(ctx, needed)):
+                cands.append(f)
+        return cands^
+
+    def slice_expr(
+        mut self, mut data: ConjectureData, le: Int, ty: Int, n: Int
+    ) raises -> Int:
+        """A slice of list place le (spelled), of span type ty: `x[lo:hi]`
+        or `x[lo:]`, 0 <= lo <= hi <= n, n a length x is known to have at
+        least (E_SLICE, a = lo * 64 + hi + 1, hi = -1 for none)."""
+        var lo = pick(data, n + 1)
+        var hi = -1
+        if data.draw(booleans()):
+            hi = lo + pick(data, n - lo + 1)
+        var text = String(self.exprs[le].text, "[", lo, ":")
+        if hi >= 0:
+            text += String(hi)
+        text += "]"
+        return self.add(E_SLICE, lo * 64 + hi + 1, ty, [le], [], text^)
+
+    def known_len(mut self, ctx: Ctx, q: Int) -> Int:
+        """The most elements the context knows list place q has (known_lens),
+        else 0."""
+        var n = 0
+        for x in self.known_lens(ctx):
+            if x // 8 == q:
+                n = max(n, x % 8)
+        return n
+
+    def slice_ok(self, ctx: Ctx, v: Int) -> Bool:
+        """Whether a slice of a place in v can be borrowed mutably here: not
+        in the value of an assignment to v's root variable (assign_root).
+        `x = g(x[0:])` is "aliasing values passed mutably to 'p' argument
+        and constructed as a result", though `x = g(x)` and `x =
+        g(Span(x))` compile (mojo-bugs/unfiled/slice-result-alias; unless
+        DECL_FUZZ_NO_SLICE_ASSIGN_WORKAROUND=1)."""
+        return (
+            self.assign_root < 0
+            or self.alias_root(ctx, v) != self.assign_root
+            or getenv("DECL_FUZZ_NO_SLICE_ASSIGN_WORKAROUND") != ""
+        )
+
+    def mut_slices_ok(self) -> Bool:
+        """Whether a mutable Span parameter's argument can be a slice,
+        `g(l[1:])`, or `Span(l)`: unless DECL_FUZZ_NO_MUT_SLICES=1."""
+        return getenv("DECL_FUZZ_NO_MUT_SLICES") == ""
 
     def alias_used(self, ctx: Ctx, v: Int) -> Bool:
         """Whether the variable a name v refers into, or another name
@@ -12790,6 +13170,10 @@ struct Program(Movable):
         ty: Int,
         recv: Bool = False,
     ) raises -> Int:
+        if self.span_force >= 0 and self.tkind[ty] == SPAN:
+            var places = self.span_places(ctx, ty)
+            if len(places) > 0:
+                return self.forced_span_arg(data, ctx, ty)
         # mutants: a read place, one overlapping an earlier `mut` argument,
         # or one of another type (not for a receiver: another type may
         # have the same method)
@@ -12835,6 +13219,19 @@ struct Program(Movable):
             raise Error("STUCK")
         var p = places[pick(data, len(places))]
         var v = p // 64
+        # (for a mutable Span parameter, half the time a slice of the
+        # place, or `Span(l)`, written back: within the length the context
+        # knows, taken before v is excluded)
+        var slice = -1
+        if (
+            self.tkind[ty] == SPAN
+            and self.mut_slices_ok()
+            and self.slice_ok(ctx, v)
+            and data.draw(booleans())
+        ):
+            slice = self.known_len(ctx, p)
+            if not has(ctx.interior, v):
+                ctx.interior.append(v)
         ctx.excl[v] = True
         ctx.touched[v] = True
         self.exclude_aliases(ctx, v)
@@ -12842,6 +13239,14 @@ struct Program(Movable):
         var e = self.spell(data, ctx, v, p % 64 - 1, True)
         if not recv and self.tkind[ty] != SPAN:
             e = self.union_wrap(data, ctx, e, v, p % 64 - 1, True)
+        if slice >= 0:
+            if (
+                data.draw(integers(0, 3)) == 0
+                and self.tkind[self.list_place_ty(ctx, p)] == LIST
+            ):
+                var text = String("Span(", self.exprs[e].text, ")")
+                return self.add(E_SLICE, -2, ty, [e], [], text^)
+            return self.slice_expr(data, e, ty, slice)
         return e
 
     def callable_here(
@@ -14431,8 +14836,16 @@ struct Program(Movable):
                     eps.append(p)
             if len(eps) > 0 and (nest or data.draw(booleans())):
                 then.append(self.iflen_statement(data, ctx, eps))
+        # (span_inval and slice_live start from `ref rN = l[k]`, eref_stmt)
+        if (
+            wr
+            and (self.wants(MU_SPAN_INVAL) or self.wants_near(NR_SLICE_LIVE))
+            and getenv("DECL_FUZZ_NO_ELEM_REF") == ""
+        ):
+            then.append(self.eref_stmt(data, ctx))
         then += self.gen_block(data, ctx, 2, False)
         _ = ctx.lens.pop()
+        ctx.drop_refs(ctx.depth, mark)
         ctx.truncate(mark)
         self.thaw(ctx, n_frozen, n_isa, ro)
         var orelse = self.gen_block(data, ctx, 2, False)
@@ -14963,6 +15376,41 @@ struct Program(Movable):
             return self.add_stmt(
                 Stmt(S_USE, -1, -1, -1, 0, [st, ast, ust], [], String())
             )
+        # (the span_inval mutant: l passed for a mutable or inferred Span
+        # parameter, then a use of rN; the slice_live near miss: a slice of
+        # l for a mutable one, then the use, both run)
+        if (
+            writable
+            and qk(q) < 0
+            and not self.in_const_if(ctx)
+            and self.tkind[self.list_place_ty(ctx, q)] == LIST
+            and (self.wants(MU_SPAN_INVAL) or self.wants_near(NR_SLICE_LIVE))
+            and len(self.span_force_fns(ctx, q)) > 0
+        ):
+            # (every chance taken: they're rare)
+            var mutant = self.wants(MU_SPAN_INVAL)
+            if mutant or self.wants_near(NR_SLICE_LIVE):
+                self.chances += 1
+                var cs = self.span_force_call(data, ctx, q, not mutant)
+                if cs >= 0:
+                    ctx.new_statement()
+                    var r = self.add(
+                        E_INDEX,
+                        k,
+                        et,
+                        [le],
+                        [],
+                        ctx.eref_names[len(ctx.eref_names) - 1],
+                    )
+                    if mutant and self.span_forced >= 0:
+                        self.mutated = True
+                        r = self.mark(r)
+                    var ust = self.add_stmt(
+                        Stmt(S_USE, -1, r, -1, 0, [], [], "")
+                    )
+                    return self.add_stmt(
+                        Stmt(S_USE, -1, -1, -1, 0, [st, cs, ust], [], String())
+                    )
         if data.draw(booleans()):
             return st
         # (half the time a use next: other uses are rare, as index reads
@@ -17438,6 +17886,27 @@ struct Program(Movable):
         var out = List[Int]()
         if len(refs) == 0 or self.in_const_if(ctx):
             return out^
+        # (span_inval: subj passed for a mutable or inferred Span
+        # parameter, then the use)
+        if (
+            subj_mut
+            and self.tkind[ctx.types[subj]] == LIST
+            and self.wants(MU_SPAN_INVAL)
+            and len(self.span_force_fns(ctx, subj * 64)) > 0
+            and self.chance(data, MU_SPAN_INVAL)
+        ):
+            var cs = self.span_force_call(data, ctx, subj * 64, False)
+            if cs >= 0:
+                out.append(cs)
+                if self.span_forced >= 0:
+                    self.mutated = True
+                    ctx.new_statement()
+                    var w = refs[pick(data, len(refs))]
+                    var use = self.mark(self.place_expr(ctx, w, -1))
+                    out.append(
+                        self.add_stmt(Stmt(S_USE, -1, use, -1, 0, [], [], ""))
+                    )
+                return out^
         var mutant = (
             subj_mut
             and self.wants(MU_LIST_INVAL)
@@ -19865,6 +20334,32 @@ struct Program(Movable):
         return False
 
     def write_place(mut self, e: Int, v: Int, mut frame: List[Int]) raises:
+        if self.exprs[e].kind == E_SLICE:
+            # (a slice passed for a mutable Span parameter, `x[a:b]` or
+            # `Span(x)` (a = -2): its elements back into x's, from a on)
+            var lk = self.exprs[e].kids[0]
+            var base = self.read_place(lk, frame)
+            var a = self.exprs[e].a
+            var lo = 0 if a == -2 else a // 64
+            if (
+                self.vtag[base] != -7
+                or self.vtag[v] != -7
+                or lo + len(self.vkids[v]) > len(self.vkids[base])
+            ):
+                raise Error(
+                    String(
+                        "evaluator: a slice written back out of bounds (",
+                        self.exprs[e].text,
+                        ")",
+                    )
+                )
+            var elems = self.vkids[base].copy()
+            for i in range(len(self.vkids[v])):
+                elems[lo + i] = self.vkids[v][i]
+            self.write_place(
+                lk, self.new_value(-7, self.vint[base], elems^), frame
+            )
+            return
         if self.exprs[e].kind == E_VAR:
             var slot = self.exprs[e].a
             frame[slot] = v
@@ -20437,7 +20932,14 @@ struct Program(Movable):
                 self.stats[STAT_SPAN_ARG] += 1
             if convs[j] == CONV_MUT:
                 self.count_refs(args[i])
-                callee[j] = self.read_place(args[i], frame)
+                if self.exprs[args[i]].kind == E_SLICE:
+                    # (a slice for a mutable Span parameter: its elements,
+                    # written back into its list, write_place)
+                    if self.exprs[args[i]].a != -2:
+                        self.stats[STAT_MUT_SLICE] += 1
+                    callee[j] = self.eval(args[i], frame, targs)
+                else:
+                    callee[j] = self.read_place(args[i], frame)
                 has_mut = True
             else:
                 callee[j] = self.eval_arg(args[i], frame, targs, moved)
@@ -20765,6 +21267,8 @@ struct Program(Movable):
         var kind = self.stmts[s].kind
         var e = self.stmts[s].e
         if kind == S_VAR:
+            if e >= 0 and self.exprs[e].kind == E_SLICE:
+                self.stats[STAT_SPAN_LOCAL] += 1  # (a Span local)
             # (`var x: T` starts moved)
             frame.append(self.eval(e, frame, targs) if e >= 0 else -1)
         elif kind == S_ASSIGN:
