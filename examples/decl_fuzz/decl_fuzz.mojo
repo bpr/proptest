@@ -1380,7 +1380,11 @@ matching method in call to '__eq__'"."""
 comptime MU_SPAN_RO = 72
 """`p[k] = e` through a read-only `Span[E, _]` parameter p: "expression
 must be mutable in assignment"."""
-comptime N_MU = 73
+comptime MU_FOR_VAR = 73
+"""`for var bN in l:` over a list place whose elements aren't
+ImplicitlyCopyable: "value of type '_ListIter[S, origin_of(l)].Element'
+cannot be implicitly copied" (at the list)."""
+comptime N_MU = 74
 comptime MU_NAMES: List[String] = [
     "type",
     "use_moved",
@@ -1455,6 +1459,7 @@ comptime MU_NAMES: List[String] = [
     "opt_eq",
     "eref_inval",
     "span_ro",
+    "for_var",
 ]
 comptime MU_ODDS = 6
 """Each chance to apply the mutation is taken 1 time in MU_ODDS."""
@@ -1601,7 +1606,11 @@ comptime NR_OPT_NONE = 40
 """`o == None`, `o != None` (or `None == o`, `None != o`) of an Optional
 of a struct, which isn't Equatable: `__eq__` with None needs nothing of
 the payload (unlike opt_eq)."""
-comptime N_NR = 41
+comptime NR_FOR_VAR = 41
+"""`for var bN in v:` over a list value (a copy, a move or a temporary)
+whose elements aren't ImplicitlyCopyable: List's owning iterator gives
+each element owned (unlike for_var over a place)."""
+comptime N_NR = 42
 comptime NR_NAMES: List[String] = [
     "disjoint",
     "read_alias",
@@ -1644,6 +1653,7 @@ comptime NR_NAMES: List[String] = [
     "list_copy",
     "opt_implicit",
     "opt_none",
+    "for_var_value",
 ]
 comptime MARK_NEAR = "@@N@@"
 """In generated text, marks the line of the near miss."""
@@ -3168,6 +3178,17 @@ struct Program(Movable):
                 mode = 1
             elif r == 2 and self.cap_of(et, ctx.bounds) == CAP_IC:
                 mode = 2
+            # (the for_var mutant: `for var bN` over elements that aren't
+            # ImplicitlyCopyable, in place)
+            if (
+                self.cap_of(et, ctx.bounds) < CAP_IC
+                and not self.in_const_if(ctx)
+                and self.wants(MU_FOR_VAR)
+                and self.chance(data, MU_FOR_VAR)
+            ):
+                self.mutated = True
+                mode = 2
+                e = self.mark(e)
         else:
             var lts = List[Int]()
             for t in ctx.pool:
@@ -3178,6 +3199,16 @@ struct Program(Movable):
             var lt = lts[pick(data, len(lts))]
             et = self.list_elem(lt)
             e = self.gen_typed(data, ctx, lt, BODY_SIZE - 2, P_OWNED)
+            # (`for var bN` over a value: each element owned, for
+            # elements that aren't ImplicitlyCopyable too, which the
+            # for_var_value near miss marks; a third of the time otherwise)
+            if self.cap_of(et, ctx.bounds) < CAP_IC and self.near_chance(
+                data, NR_FOR_VAR
+            ):
+                mode = 2
+                e = self.mark_near(e)
+            elif data.draw(integers(0, 2)) == 0:
+                mode = 2
         return e
 
     def opt_vars(mut self, ctx: Ctx, pt: Int, take: Bool) -> List[Int]:
@@ -3352,7 +3383,9 @@ struct Program(Movable):
             or self.mutant == MU_LIST_INVAL
             or self.mutant == MU_EREF_INVAL
             or self.mutant == MU_SPAN_RO
+            or self.mutant == MU_FOR_VAR
             or self.near == NR_LIST_COPY
+            or self.near == NR_FOR_VAR
         )
 
     def list_frozen(mut self, ctx: Ctx, v: Int) -> Bool:
@@ -12068,10 +12101,10 @@ struct Program(Movable):
             # compiles: no move_read mutant takes it)
             ctx.isa_ro.append(n)
         var lens_wr = False
-        if lfor >= 0 and lv < 0:
+        if lfor >= 0 and lv < 0 and lmode != 2:
             # (over a value, List's owning iterator gives each element:
             # owned to Mojo, `b1^` compiles; read-only to FM, no mutant
-            # takes it for a read variable)
+            # takes it for a read variable; `for var bN` is owned to both)
             ctx.isa_ro.append(n)
         if lv >= 0:
             if lmode == 1 and not lwr:

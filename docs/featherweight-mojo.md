@@ -5736,6 +5736,35 @@ four elements whose right total is 10. This is also on
 constructor has a TODO about it. list-for-invalidation is its sibling.
 FM binds no Span locals (`*name` views come with their list frozen).
 
+## `for var bN` over elements that aren't ImplicitlyCopyable
+
+Probes on 1.3.0.dev2026113005, S a struct that is only Copyable:
+- **Over a place:** `for var x in l:` over a `List[S]` is "value of type
+  '_ListIter[S, origin_of(l)].Element' cannot be implicitly copied, it
+  does not conform to 'ImplicitlyCopyable'", at the list. A field
+  (`st.f1`), a `Span(l)` (`_SpanIter`), a `List[List[Int]]` and a list of
+  Res give the same error.
+- **Over a value:** `for var x in List[S]([...]):` compiles. List's owning
+  iterator gives each element owned. So does `for var x in l^:`.
+
+In FM:
+- **Mutant for_var:** a loop `for bN in l:` over a list place whose
+  elements aren't ImplicitlyCopyable becomes `for var bN in l:`
+  (`list_iterable`, the list marked). Until now `for var` went only with
+  ImplicitlyCopyable elements.
+- **Near miss for_var_value:** the same over a list value (a copy, a move or
+  a temporary).
+- **Valid programs:** a third of the other loops over a value are `for var
+  bN`. Such a name is owned and mutable to FM too (not in `isa_ro`), so
+  the body can assign or move it.
+
+**Validation.** Round 41 (seeds 14461-14464, DECL_FUZZ_LISTS=1 but for
+stage 2): 149 for_var mutants (the others drew no loop to mutate, and
+were dropped) and 72 for_var_value near misses, 600 programs with a
+loop over a list or an Optional (filter `build/only_lfor.sh`; 384
+iterations of list loops in 53 programs) and 400 stage 2 programs, all
+OK.
+
 ## Beyond the paths
 
 Mojo features FM leaves out for now:
@@ -5769,7 +5798,7 @@ Mojo features FM leaves out for now:
   span-append-dangling is settled) and mutable slices as arguments, list `ref` names in a `guard`
   (once guard-list-name is settled), loop bodies that append to the
   list they iterate (once list-for-invalidation is settled), a
-  mutant `for var bN` over elements that aren't ImplicitlyCopyable, and,
+  mutant passing a mutable span while a name into its list is live, and,
   for lists of lists, elements of elements as places (`l[k][j]` of a
   `List[List[List[E]]]`), `l[k]` as a `mut` argument, and a mutant passing
   two elements of one list, `f(l[0], l[1])` (one origin).
