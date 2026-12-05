@@ -179,6 +179,10 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
     var db: Optional[ExampleDatabase]
     var db_key: String
     var exit_reason: String
+    var reused_exact: Bool
+    """Every failure the database gave back replayed exactly, so an
+    earlier run shrank it: don't generate or shrink again (Hypothesis's
+    `reused_previously_shrunk_test_case`)."""
     var shrinks: Int
     var health_check_done: Bool
     var health_overruns: Int
@@ -274,6 +278,7 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
             self.db = None
         self.db_key = settings.database_key
         self.exit_reason = String()
+        self.reused_exact = False
         self.shrinks = 0
         self.health_check_done = False
         self.health_overruns = 0
@@ -608,6 +613,17 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
     def pareto_key(self) -> String:
         return self.db_key + ".pareto"
 
+    def shrunk_key(self) -> String:
+        """The key of the saved failures that a run shrank (and reported),
+        unlike those saved before shrinking or by `fuzz_one_input`."""
+        return self.db_key + ".shrunk"
+
+    def save_shrunk(mut self, choices: List[ChoiceValue]):
+        """Save a shrunk failure, marked as shrunk."""
+        if self.db and self.db_key.byte_length() > 0:
+            self.db.value().save(self.db_key, choices)
+            self.db.value().save(self.shrunk_key(), choices)
+
     def sync_front(mut self):
         """Delete members evicted from the Pareto front from the database."""
         if not self.front:
@@ -641,6 +657,7 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
     def delete_choices(mut self, choices: List[ChoiceValue]):
         if self.db and self.db_key.byte_length() > 0:
             self.db.value().delete(self.db_key, choices)
+            self.db.value().delete(self.shrunk_key(), choices)
 
     # ===------------------------------------------------------------------=== #
     # Phases
@@ -659,6 +676,11 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
             while j > 0 and len(saved[j]) < len(saved[j - 1]):
                 saved.swap_elements(j, j - 1)
                 j -= 1
+        var shrunk = self.db.value().fetch(self.shrunk_key())
+        for choices in shrunk:
+            if choices not in saved:
+                self.db.value().delete(self.shrunk_key(), choices)
+        var all_exact = True
         for choices in saved:
             var result = self.cached_test_function(choices)
             if result[].status != Status.INTERESTING:
@@ -666,9 +688,20 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
             else:
                 # prunable once a simpler example for its bug is known
                 self.saved.append(choices.copy())
+                # only a failure that an earlier run shrank, and that
+                # replays exactly (not using fewer choices, or having one
+                # clamped), is shrunk already
+                if result[].choices() != choices or choices not in shrunk:
+                    all_exact = False
         if len(self.interesting) > 0:
+            self.reused_exact = all_exact
             self.debug(
-                String("Reused ", len(self.interesting), " failing example(s)")
+                String(
+                    "Reused ",
+                    len(self.interesting),
+                    " failing example(s)",
+                    " exactly" if all_exact else "",
+                )
             )
             return
         # Seed targeting with the Pareto front saved by earlier runs.
@@ -1333,7 +1366,11 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
         """Run the reuse, generate and target phases. Shrinking is done by
         the caller (see `proptest.core`), which owns the shrinker."""
         self.reuse_existing_examples()
-        if not (self._use_workers() and self._generate_in_workers()):
+        if self.reused_exact:
+            # Hypothesis's fast path for development: the failures were
+            # shrunk before, and shrinking again is unlikely to help
+            self.exit_reason = "reused shrunk failures from the database"
+        elif not (self._use_workers() and self._generate_in_workers()):
             self._generate_and_target()
         self.check_flaky()
         if len(self.interesting) == 0 and self.valid_count == 0:

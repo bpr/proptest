@@ -216,9 +216,12 @@ def shrink_and_replay[
             var target = runner.interesting[origin]
             var sh = Shrinker[F](runner^, target)
             try:
-                sh.shrink()
-                if settings.verbosity >= Verbosity.debug:
-                    sh.report_pass_statistics()
+                # an exact replay from the database was shrunk by an
+                # earlier run; explain it again, so the report is the same
+                if not sh.runner.reused_exact:
+                    sh.shrink()
+                    if settings.verbosity >= Verbosity.debug:
+                        sh.report_pass_statistics()
                 if settings.phases.explain:
                     sh.max_stall = 1 << 60
                     sh.explain()
@@ -258,7 +261,9 @@ def shrink_and_replay[
         var origin = runner.origins[k]
         var final_result = runner.interesting[origin]
         var choices = final_result[].choices()
-        if runner.db and runner.db_key.byte_length() > 0:
+        if settings.phases.shrink:
+            runner.save_shrunk(choices)
+        elif runner.db and runner.db_key.byte_length() > 0:
             runner.db.value().save(runner.db_key, choices)
         var data = runner.new_data(choices.copy())
         data.is_final = True

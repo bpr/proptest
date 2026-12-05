@@ -9,6 +9,7 @@ from std.os import getenv
 from std.time import sleep
 
 from proptest import *
+from proptest.internal.choice import ChoiceValue
 
 
 def failure_message[
@@ -182,6 +183,61 @@ def test_database_replays_failures() raises:
         Settings(database=db, database_key=key, phases=Phases(generate=False)),
     )
     assert_equal(replayed, 0)
+
+
+def _big(mut data: ConjectureData) raises:
+    if data.draw(integers()) > 12345:
+        fail("big")
+
+
+def test_an_exact_database_replay_is_not_shrunk_again() raises:
+    # as in Hypothesis, a saved failure that replays exactly isn't
+    # generated around or shrunk again; proptest also requires that the run
+    # that saved it shrank it (marked under the key plus ".shrunk")
+    var path = String(".proptest/test-db-", getenv("USER", "x"))
+    var key = String("test_an_exact_database_replay_is_not_shrunk_again")
+    var db = ExampleDatabase(path)
+    _clear(db, key)
+    var settings = Settings(database=path, database_key=key)
+    var minimal: List[ChoiceValue] = [ChoiceValue(integer=Int128(12346))]
+    var first = run_test(_big, settings, key)
+    assert_true(first.shrinks > 0)
+    assert_true(first.failures[0][].choices() == minimal, first.errors[0])
+    var second = run_test(_big, settings, key)
+    assert_equal(second.shrinks, 0)
+    assert_equal(second.exit_reason, "reused shrunk failures from the database")
+    assert_true(second.failures[0][].choices() == minimal, second.errors[0])
+    assert_true(second.calls < 50, String(second.calls))
+
+    # a saved failure that doesn't replay exactly (here it leaves a choice
+    # unused) is shrunk as usual
+    var shrunk_key = key + ".shrunk"
+    var unused: List[ChoiceValue] = [
+        ChoiceValue(integer=Int128(99_999)),
+        ChoiceValue(integer=Int128(7)),
+    ]
+    _clear(db, key)
+    db.save(key, unused)
+    db.save(shrunk_key, unused)
+    var third = run_test(_big, settings, key)
+    assert_true(third.shrinks > 0)
+    assert_true(third.failures[0][].choices() == minimal, third.errors[0])
+
+    # and so is one saved without shrinking, as `fuzz_one_input` saves
+    # them, though it replays exactly
+    var unshrunk: List[ChoiceValue] = [ChoiceValue(integer=Int128(99_999))]
+    _clear(db, key)
+    db.save(key, unshrunk)
+    var fourth = run_test(_big, settings, key)
+    assert_true(fourth.shrinks > 0)
+    assert_true(fourth.failures[0][].choices() == minimal, fourth.errors[0])
+    _clear(db, key)
+
+
+def _clear(mut db: ExampleDatabase, key: String):
+    for k in [key, key + ".shrunk"]:
+        for c in db.fetch(k):
+            db.delete(k, c)
 
 
 def test_seed_makes_runs_repeatable() raises:

@@ -86,11 +86,13 @@ They come first.
   `min_leaves` (`strategies/_internal/recursive.py:173-194`). proptest's
   `Recursive.do_draw` now does the same, and discards each abandoned
   attempt's span (differences 1.7). See also G2.
-- **H4. Don't shrink an exact database replay again.** When every
-  stored failure replays exactly, Hypothesis skips shrinking
-  (`engine.py:1088-1110`, `1650-1655`); proptest always shrinks and
-  explains again (`core.mojo:212-237`). Decide whether to keep the
-  explain phase (Hypothesis loses its comments). Small.
+- **H4. Don't shrink an exact database replay again.** *Done
+  2026-12-04.* When every stored failure replays exactly, Hypothesis
+  skips generating and shrinking (`engine.py:1088-1110`, `1650-1655`).
+  proptest now does the same (`ConjectureRunner.reused_exact`), but only
+  for failures marked as shrunk under `<key>.shrunk`, so one saved by
+  `fuzz_one_input` is still shrunk. It keeps the explain phase, so the
+  report doesn't change between runs (differences 2.7).
 - **H5. Fall back to an enabled rule.** After three tries that draw a
   disabled rule, Hypothesis's filtered `sampled_from` picks among the
   enabled ones (`strategies/_internal/strategies.py:830-880`); proptest

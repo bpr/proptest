@@ -14,6 +14,11 @@ examples first (the *reuse* phase). So a failure doesn't disappear on the
 next run just because the random search went somewhere else. Once a saved
 example passes, it's deleted.
 
+If every saved example still fails, just as before, proptest reports them
+at once, without generating new examples or shrinking again. So rerunning
+a failing test while you work on the fix is fast. The report is the same
+as the first time.
+
 Each test's examples are kept under a key, which `given` and `check` take
 from the test's source location (`file:line:column`). Moving a test to
 another line changes its key, and its saved examples are no longer found.

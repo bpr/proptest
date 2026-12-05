@@ -470,6 +470,21 @@ call), since Mojo has no stable function names for closures; moving a test
 in its file therefore orphans its saved examples, where Hypothesis keys on
 the function's qualified name. Other backends were not needed.
 
+**Reusing a shrunk failure.** As in Hypothesis, when every saved failure
+replays exactly, the run neither generates nor shrinks: the failures were
+shrunk by the run that saved them. Two differences:
+
+- proptest also requires that the failure be marked as shrunk. Each
+  shrunk failure is also saved under the test's key plus `.shrunk`.
+  Hypothesis treats anything under its primary key as shrunk, including a
+  failure that `fuzz_one_input` saved, so the next ordinary run reports
+  it unshrunk. In proptest it's shrunk then, as the fuzzing how-to says.
+- proptest still runs the explain phase on a reused failure, so the
+  report is the same on every run. Hypothesis skips explaining too, so
+  its comments ("or any other generated value") appear only on the run
+  that shrank the failure. Explaining costs at most about 500 test calls
+  per argument, and usually far fewer.
+
 ---
 
 ## 3. Features not ported, or ported with changes
