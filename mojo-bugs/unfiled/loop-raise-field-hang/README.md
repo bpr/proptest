@@ -20,16 +20,26 @@ def f() raises:
 **What it needs:** each of these alone makes it build:
 
 - a plain local (`var x = 0`, `x = 1`, `x = 2`) instead of a field;
+- a `mut` parameter, or `self` in a `mut self` method, instead of a
+  local variable;
+- another field, or the whole variable (`s = S(2)`), assigned after the
+  loop;
 - no loop (the same three statements in straight-line code);
 - no write after the loop;
-- no write in the loop, or a write only after the raising call.
+- no write in the loop, or a write only after the raising call;
+- a `try` that catches the raise, inside the loop or around both the
+  loop and the later write (in a function that doesn't raise);
+- another kind of write in the loop or after it: `s.l.append(e)`,
+  `s.l[0] = e`, `s.x_mut() = e`, or `g(s.x)` with a `mut` parameter;
+- the write in the loop, or the one after it, under an `if`.
 
-A `raise` under an `if` in the loop does the same as the raising call.
-A `while` loop does the same as the `for` loop. So do a struct-valued
-field (`o.inner = Inner(1)`) and a field self-assignment (`w.h = w.h`)
-of an `ImplicitlyCopyable` struct. The field's struct can be `Movable`,
-`Copyable` or `ImplicitlyCopyable`. Reading the field afterwards
-(`print`) doesn't matter.
+A `raise` under an `if` in the loop does the same as the raising call,
+and so does a call in an inner loop. A `while` loop does the same as the
+`for` loop. So do a nested field (`s.i.x`), a struct-valued field
+(`o.inner = Inner(1)`) and a field self-assignment (`w.h = w.h`) of an
+`ImplicitlyCopyable` struct. The field's struct can be `Movable`,
+`Copyable` or `ImplicitlyCopyable`, and can have a `List` field.
+Reading the field afterwards (`print`) doesn't matter.
 
 **Command:** `timeout 60 mojo build -o /tmp/repro mojo-bugs/unfiled/loop-raise-field-hang/repro.mojo; echo $?`
 (prints 124).
@@ -43,5 +53,10 @@ hang was in a generic function nothing called (`g0`), which writes a
 holder field (`w0.h = w0.h`) in a `while` loop that may raise, then
 again after it.
 
-**Workaround:** none in decl_fuzz yet. It's rare: one program in about
-6,900 in round 45.
+**Workaround:** in a function that raises, a field a loop assigns
+(`x.f = e`, a partial move's reassignment, or a wrapper holder's
+`wN.h = ...`) isn't assigned again after the loop (Ctx.lf_loop and
+lf_block, lf_blocked; stat loop_field).
+DECL_FUZZ_NO_LOOP_FIELD_WORKAROUND=1 lifts it. It's broader than the bug:
+it ignores where the raise is, any `try` around it, the kind of variable
+and an `if` around the writes.

@@ -5863,8 +5863,31 @@ a span_inval or slice_live are rare (about 1 in 70 drawn), so a run of
   raise, then written again after the loop (`for ...: s.x = 1;
   may_raise()` then `s.x = 2`). Here it was a holder's field
   (`w0.h = w0.h`) in an uncalled generic function. Recorded as
-  `mojo-bugs/unfiled/loop-raise-field-hang` (on all three nightlies; no
-  workaround yet).
+  `mojo-bugs/unfiled/loop-raise-field-hang` (on all three nightlies).
+
+**The loop-raise-field-hang workaround.** Probes narrowed the hang: it
+needs a local variable (not a `mut` parameter or `self`), a plain
+assignment to the same field in the loop and after it (not an append,
+element set, accessor write or `mut` argument, and not under an `if`),
+and a raise that can leave the function (a `try` inside the loop, or
+around the loop and the later write, prevents it). The generator keeps
+a broader rule: in a function that raises, a field a loop assigns isn't
+assigned again after the loop. Ctx.lf_loop records the fields assigned
+in loops (`x.f = e` in try_stmt, a partial move's reassignment, a
+wrapper holder's `wN.h = ...` in hset_stmt), keyed by name and field.
+At a loop's end, lf_block_since moves the ones the loop assigned into
+Ctx.lf_block, and lf_blocked keeps them out of those three statements'
+targets. DECL_FUZZ_NO_LOOP_FIELD_WORKAROUND=1 lifts it; stat
+loop_field counts the fields blocked.
+
+- Round 46 (14563, 14571-14573): the near misses of seed 14563 again
+  (1,000, all OK, no timeout), 1,500 stage 2 programs, 1,000 mutants of
+  every kind and 1,500 stage 2 programs with lists. The workaround
+  blocked 36 fields in 31 programs. One GEN_ERROR in stage 2 (seed
+  14571): "evaluator: read of a moved variable (p1)", in a program the
+  workaround doesn't change (the same with it lifted). Not yet
+  investigated; the program has `match p1: case .k0(ref b1) if ...:
+  b1 = ...` on a `var` parameter.
 
 ## Beyond the paths
 

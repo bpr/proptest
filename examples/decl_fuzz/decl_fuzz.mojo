@@ -1022,7 +1022,10 @@ comptime STAT_MUT_SLICE = 105
 """Slices passed for a mutable Span parameter (written back)."""
 comptime STAT_SPAN_LOCAL = 106
 """Span locals bound, `var vN = Span(l)` or `var vN = l[a:b]`."""
-comptime N_STATS = 107
+comptime STAT_LOOP_FIELD = 107
+"""Fields no longer assigned after a loop that assigned them (the
+loop-raise-field-hang workaround, counted when drawn)."""
+comptime N_STATS = 108
 comptime STAT_NAMES: List[String] = [
     "own",
     "required",
@@ -1131,6 +1134,7 @@ comptime STAT_NAMES: List[String] = [
     "slice",
     "mut_slice",
     "span_local",
+    "loop_field",
 ]
 
 # Stage 3: ill-typed mutants (DECL_FUZZ_MUTANTS=1). Each program gets one
@@ -2288,6 +2292,13 @@ struct Ctx(Copyable):
     var sl_isa: List[Int]
     """...and how many isa_ro had (span_thaw restores both at the end of
     its block)."""
+    var lf_loop: List[String]
+    """The fields assigned inside loops so far (`x.<f>`, or a wrapper's
+    `wN.h`; names are unique in a body)..."""
+    var lf_block: List[String]
+    """...and those not to be assigned again: Mojo hangs on a field assigned
+    in a loop before a raise that leaves the function, then again after
+    the loop (mojo-bugs/unfiled/loop-raise-field-hang)."""
     var isa_ro: List[Int]
     """The variables an `isa` test makes read-only in its branches (FM's
     rule, not Mojo's: an owned one can be moved there), and those a case
@@ -2416,6 +2427,8 @@ struct Ctx(Copyable):
         self.sl_var = []
         self.sl_frozen = []
         self.sl_isa = []
+        self.lf_loop = []
+        self.lf_block = []
         self.isa_ro = []
         self.frozen = []
         self.alias_of = []
@@ -10452,7 +10465,10 @@ struct Program(Movable):
                 continue
             var fs = self.fields_of(ctx.types[v])
             for f in range(len(fs)):
-                if not self.trivial(fs[f]):
+                # (its reassignment is a field's: see lf_blocked)
+                if not self.trivial(fs[f]) and not self.lf_blocked(
+                    ctx, self.lf_key(ctx, v, f)
+                ):
                     cands.append(v * 64 + f)
         if len(cands) == 0:
             return []
@@ -10527,6 +10543,7 @@ struct Program(Movable):
             out.append(
                 self.add_stmt(Stmt(S_ASSIGN, target, e, -1, 0, [], [], ""))
             )
+        self.lf_note(ctx, self.lf_key(ctx, v, f))
         ctx.no_exit -= 1
         ctx.exit_catch = exit_catch
         ctx.live[v] = True
@@ -11071,6 +11088,9 @@ struct Program(Movable):
                 h = String(t.split(".")[0])
             elif t.startswith("w"):
                 h = String(t.split(".")[0], ".h")
+                # (a wrapper's field: see lf_blocked)
+                if self.lf_blocked(ctx, h):
+                    continue
             else:
                 continue
             hs.append(h^)
@@ -11081,6 +11101,8 @@ struct Program(Movable):
         var v = hp[i] // 64
         var f = hp[i] % 64 - 1
         var target = hs[i].copy()
+        if target.endswith(".h"):
+            self.lf_note(ctx, target.copy())
         ctx.new_statement()
         if self.wants(MU_HOLD_SET) and not self.in_const_if(ctx):
             var ty = self.place_ty(ctx, v, f)
@@ -11512,6 +11534,8 @@ struct Program(Movable):
             if ctx.live[v]:
                 var fs = self.fields_of(ctx.types[v])
                 for f in range(len(fs)):
+                    if self.lf_blocked(ctx, self.lf_key(ctx, v, f)):
+                        continue
                     t_var.append(v)
                     t_field.append(f)
         # (pat_ro and pat_ref: assignments to places a pattern's name
@@ -11964,6 +11988,7 @@ struct Program(Movable):
             if f >= 0:
                 # the value may read `v` but not move or mut-borrow it
                 ctx.touched[v] = True
+                self.lf_note(ctx, self.lf_key(ctx, v, f))
             # (a whole `ref` name into a payload of a variable w: the value
             # doesn't read w or its other names, or a call's result built
             # in the name's place while an argument reads it is "aliasing
@@ -12334,6 +12359,7 @@ struct Program(Movable):
         if keep:
             # (the mutant: not reinitialized before a `continue`)
             ctx.loop_live[mv] = False
+        var lf_mark = len(ctx.lf_loop)
         ctx.in_loop += 1
         # (a `break` of an enclosing loop's body, drawn before this loop,
         # belongs to that loop)
@@ -12368,6 +12394,7 @@ struct Program(Movable):
         ctx.wvar = outer_wvar
         ctx.wreset = outer_wreset
         ctx.in_loop -= 1
+        self.lf_block_since(ctx, lf_mark)
         ctx.loop_live = loop_live^
         ctx.parent_base = parent_base
         if dv >= 0 and self.near >= 0 and ctx.live[dv]:
@@ -14093,6 +14120,37 @@ struct Program(Movable):
                 return False
             return True
         return ctx.raise_ty == -2 or (r >= 0 and ctx.raise_ty == r)
+
+    def lf_key(self, ctx: Ctx, v: Int, f: Int) -> String:
+        """The key of field f of variable v in Ctx.lf_loop and lf_block."""
+        return String(ctx.names[v], ".", f)
+
+    def lf_blocked(self, ctx: Ctx, key: String) -> Bool:
+        """Whether the field `key` (lf_key, or a wrapper's `wN.h`) is not to
+        be assigned here: an earlier loop of a raising function assigned
+        it. Mojo hangs on `for ...: x.f = e; may_raise()` followed by
+        `x.f = e2` (mojo-bugs/unfiled/loop-raise-field-hang), unless
+        DECL_FUZZ_NO_LOOP_FIELD_WORKAROUND=1."""
+        if getenv("DECL_FUZZ_NO_LOOP_FIELD_WORKAROUND") != "":
+            return False
+        return key in ctx.lf_block
+
+    def lf_note(self, mut ctx: Ctx, var key: String):
+        """Records an assignment of the field `key`, if it's in a loop."""
+        if ctx.in_loop > 0:
+            ctx.lf_loop.append(key^)
+
+    def lf_block_since(mut self, mut ctx: Ctx, mark: Int):
+        """At the end of a loop that began when lf_loop had mark entries: in
+        a function that raises (where a raise in the loop may leave it;
+        Mojo doesn't hang when a `try` catches it), the fields the loop
+        assigned are not assigned again (lf_blocked)."""
+        if ctx.raise_ty == -1:
+            return
+        for i in range(mark, len(ctx.lf_loop)):
+            if not ctx.lf_loop[i] in ctx.lf_block:
+                ctx.lf_block.append(ctx.lf_loop[i].copy())
+                self.stats[STAT_LOOP_FIELD] += 1
 
     def raise_ctx_here(self, ctx: Ctx) -> Bool:
         """Whether a raise_ctx mutant's call can go here: not in a dead
