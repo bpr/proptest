@@ -233,6 +233,59 @@ def test_recursive() raises:
     assert_equal(find(trees, deep), "[[[]]]")
 
 
+def _leaves(s: String) -> Int:
+    var n = 0
+    for b in s.as_bytes():
+        if b >= UInt8(ord("0")) and b <= UInt8(ord("9")):
+            n += 1
+    return n
+
+
+def test_recursive_keeps_within_its_leaf_bounds() raises:
+    # as in Hypothesis, a draw outside the bounds is retried
+    var trees = recursive(
+        map(integers(0, 9), _leaf), _extend, min_leaves=2, max_leaves=4
+    )
+
+    def prop(t: String) raises:
+        var n = _leaves(t)
+        assert_true(n >= 2 and n <= 4, t)
+
+    given(trees.copy(), prop, fast())
+
+    def most(t: String) -> Bool:
+        return _leaves(t) >= 4
+
+    assert_equal(_leaves(find(trees, most)), 4)
+
+
+def _recursive_error(min_leaves: Optional[Int], max_leaves: Int) -> String:
+    try:
+        _ = recursive(
+            map(integers(0, 9), _leaf),
+            _extend,
+            min_leaves=min_leaves,
+            max_leaves=max_leaves,
+        )
+    except e:
+        return String(e)
+    return String()
+
+
+def test_recursive_checks_its_leaf_bounds() raises:
+    assert_true(
+        "max_leaves=0 must be greater than zero" in _recursive_error(None, 0)
+    )
+    assert_true(
+        "min_leaves=0 must be greater than zero" in _recursive_error(0, 5)
+    )
+    assert_true(
+        "min_leaves=6 must be less than or equal to max_leaves=5"
+        in _recursive_error(6, 5)
+    )
+    assert_equal(_recursive_error(5, 5), "")
+
+
 @fieldwise_init
 struct Point(Copyable, Writable):
     var x: Int

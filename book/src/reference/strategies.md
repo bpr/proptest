@@ -287,12 +287,15 @@ A strategy from a function that draws with `data.draw(...)` (Hypothesis's
 
 ```mojo-sig
 recursive(base: S, extend: def(BoxedStrategy[T]) raises -> BoxedStrategy[T], *,
+          min_leaves: Optional[Int] = None,
           max_leaves: Int = 100) raises -> Recursive[T]
 ```
 
 Recursive data: values from `base`, or from `extend(s)`, where `s` is the
-recursive strategy itself, up to about `max_leaves` base values per
-example.
+recursive strategy itself, with at most `max_leaves` base values per
+example, and at least `min_leaves` if it's given. A draw with too many
+leaves is retried. So is one with too few, up to four times; after that
+the test case is invalid.
 
 ### `shared`
 

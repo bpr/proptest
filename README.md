@@ -171,7 +171,7 @@ strategies.
 | `filter_map(s, f)` | — (Rust `prop_filter_map`) | `f(x)` where it isn't `None` |
 | `flatmap(s, f)` | `s.flatmap(f)` | a value from `f(x)` |
 | `composite(f)` | `@composite` | `f(data)` where `f` draws with `data.draw(...)` |
-| `recursive(base, extend, max_leaves=)` | `recursive()` | recursive data |
+| `recursive(base, extend, min_leaves=, max_leaves=)` | `recursive()` | recursive data |
 | `boxed(s)` → `BoxedStrategy[T]` | — | type-erased strategy |
 
 Combinators are free functions (`map(s, f)`, not `s.map(f)`): Mojo traits

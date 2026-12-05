@@ -2300,6 +2300,11 @@ def binary(
 # ===----------------------------------------------------------------------=== #
 
 
+comptime _LIMIT_REACHED = "proptest.LimitReached"
+"""Message of the `Error` that abandons an attempt at a `recursive()` draw
+that ran out of leaves (Hypothesis's `LimitReached`)."""
+
+
 struct _LimitedLeaves[T: Drawable](Copyable, Strategy):
     """The base case of a recursive strategy, counting leaves."""
 
@@ -2316,9 +2321,9 @@ struct _LimitedLeaves[T: Drawable](Copyable, Strategy):
         var n = len(data.leaf_budgets)
         if n == 0:
             return draw(data, self.base)
+        if data.leaf_budgets[n - 1] <= 0:
+            raise Error(_LIMIT_REACHED)
         data.leaf_budgets[n - 1] -= 1
-        if data.leaf_budgets[n - 1] < 0:
-            data.mark_invalid("max_leaves exceeded in recursive()")
         return draw(data, self.base)
 
 
@@ -2327,12 +2332,18 @@ struct Recursive[T: Drawable](Copyable, Strategy):
 
     comptime Value = Self.T
     var strategy: BoxedStrategy[Self.T]
+    var min_leaves: Int
+    """0 when `recursive()` was given no `min_leaves`."""
     var max_leaves: Int
 
     def __init__(
-        out self, var strategy: BoxedStrategy[Self.T], max_leaves: Int
+        out self,
+        var strategy: BoxedStrategy[Self.T],
+        min_leaves: Int,
+        max_leaves: Int,
     ):
         self.strategy = strategy^
+        self.min_leaves = min_leaves
         self.max_leaves = max_leaves
 
     def label(self) -> UInt64:
@@ -2341,22 +2352,69 @@ struct Recursive[T: Drawable](Copyable, Strategy):
         )
 
     def do_draw(self, mut data: ConjectureData) raises -> Self.T:
-        data.leaf_budgets.append(self.max_leaves)
-        var v = draw(data, self.strategy)
-        _ = data.leaf_budgets.pop()
-        return v^
+        # As in Hypothesis, an attempt that runs out of leaves is retried
+        # (until the test case runs out of choices), and one with too few
+        # is retried up to 4 times. Each abandoned attempt's span is
+        # discarded, so the shrinker deletes it at once.
+        var too_few = 0
+        while True:
+            var open = len(data.span_stack)
+            data.leaf_budgets.append(self.max_leaves)
+            try:
+                data.start_span(self.strategy.label())
+                var v = self.strategy.do_draw(data)
+                var leaves = self.max_leaves - data.leaf_budgets.pop()
+                if leaves >= self.min_leaves:
+                    data.stop_span()
+                    return v^
+                data.stop_span(discard=True)
+            except e:
+                if String(e) != _LIMIT_REACHED:
+                    if len(data.leaf_budgets) > 0:
+                        _ = data.leaf_budgets.pop()
+                    raise e^
+                _ = data.leaf_budgets.pop()
+                # close the spans the abandoned attempt left open
+                while len(data.span_stack) > open + 1:
+                    data.stop_span()
+                data.stop_span(discard=True)
+                data.event(
+                    String(
+                        "recursive() exceeded max_leaves=",
+                        self.max_leaves,
+                        " and was retried",
+                    )
+                )
+                continue
+            data.event(
+                String(
+                    "recursive() had fewer than min_leaves=",
+                    self.min_leaves,
+                    " and was retried",
+                )
+            )
+            too_few += 1
+            if too_few >= 5:
+                data.mark_invalid(
+                    String("min_leaves=", self.min_leaves, " unsatisfied")
+                )
 
 
 def recursive[
     S: Strategy & Copyable,
     //,
     F: def(BoxedStrategy[S.Value]) raises -> BoxedStrategy[S.Value],
-](var base: S, extend: F, *, max_leaves: Int = 100) raises -> Recursive[
-    S.Value
-]:
+](
+    var base: S,
+    extend: F,
+    *,
+    min_leaves: Optional[Int] = None,
+    max_leaves: Int = 100,
+) raises -> Recursive[S.Value]:
     """Recursive data: `base` values, or `extend(s)` where `s` is the
-    recursive strategy itself, up to about `max_leaves` base values per
-    example (Hypothesis's `recursive`).
+    recursive strategy itself, with at least `min_leaves` (if given) and
+    at most `max_leaves` base values per example (Hypothesis's
+    `recursive`). A draw outside those bounds is retried.
 
     For example, nested lists of integers, rendered as strings:
 
@@ -2373,6 +2431,34 @@ def recursive[
     var trees = recursive(map(integers(), show), nest)
     ```
     """
+    if max_leaves <= 0:
+        raise Error(
+            String(
+                "InvalidArgument: max_leaves=",
+                max_leaves,
+                " must be greater than zero",
+            )
+        )
+    var least = 1
+    if min_leaves:
+        least = min_leaves.value()
+        if least <= 0:
+            raise Error(
+                String(
+                    "InvalidArgument: min_leaves=",
+                    least,
+                    " must be greater than zero",
+                )
+            )
+    if least > max_leaves:
+        raise Error(
+            String(
+                "InvalidArgument: min_leaves=",
+                least,
+                " must be less than or equal to max_leaves=",
+                max_leaves,
+            )
+        )
     var limited = BoxedStrategy[S.Value](
         _LimitedLeaves[S.Value](BoxedStrategy[S.Value](base^))
     )
@@ -2382,5 +2468,11 @@ def recursive[
     while (1 << (len(strategies) - 1)) <= max_leaves:
         var current = BoxedStrategy[S.Value](OneOf[S.Value](strategies.copy()))
         strategies.append(extend(current))
+    if least > 1:
+        # a lone base value never has enough leaves
+        _ = strategies.pop(0)
     var top = BoxedStrategy[S.Value](OneOf[S.Value](strategies^))
-    return Recursive[S.Value](top^, max_leaves)
+    # without min_leaves, a draw with no leaves at all (an empty list) is
+    # fine
+    var fewest = min_leaves.value() if min_leaves else 0
+    return Recursive[S.Value](top^, fewest, max_leaves)

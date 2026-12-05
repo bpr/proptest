@@ -180,5 +180,8 @@ def main() raises:
     print(example(s))
 ```
 
+`max_leaves` caps the number of `base` values in one example, and
+`min_leaves` sets a floor; a draw outside them is retried.
+
 Mojo structs can't contain themselves directly, so recursive values are
 usually stored with indices into a list, or behind `ArcPointer`.

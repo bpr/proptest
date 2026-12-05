@@ -184,7 +184,7 @@ stands in for `just` with them. Two limits:
 - Values that can't be destroyed (linear types) are out of reach, because
   the engine must destroy the inputs of abandoned test cases.
 
-### 1.7 Recursive data has to avoid self-referential structs
+### 1.7 Recursive data: no self-referential structs, and leaf bounds
 
 **What.** `recursive()` works, but its example and test build nested-list
 *strings* rather than a tree struct.
@@ -203,6 +203,19 @@ conditional `Deinitable` conformance of `List` is evaluated before `Tree`'s
 own conformance is known. Hypothesis's canonical recursive examples (JSON,
 trees) need such types. `recursive()` itself is fine and will work with
 recursive structs as soon as they compile.
+
+**Leaf bounds.** As in Hypothesis, a draw that runs past `max_leaves` is
+retried, and one with fewer than `min_leaves` is retried up to four times
+before the test case is invalid. Three differences:
+
+- proptest marks each abandoned attempt's span discarded, so the
+  shrinker deletes all of them in one step; Hypothesis only closes it.
+- Leaves are counted against the innermost `recursive()` being drawn,
+  where Hypothesis counts each strategy's own. The two differ only when
+  one `recursive()`'s base is drawn inside another's `extend`.
+- Hypothesis rejects an `extend` that ignores its argument, which it
+  finds by inspecting the function. Mojo can't inspect a function that
+  way.
 
 ### 1.8 Telling distinct bugs apart (interesting origins)
 

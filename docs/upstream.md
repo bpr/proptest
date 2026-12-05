@@ -81,11 +81,11 @@ They come first.
   both bounds, through `Constraints.bias_bounds` (differences 2.5).
   Bounds left out default to the type's limits, which aren't favored:
   that's for G1's "interesting values".
-- **H3. `recursive()` retries instead of rejecting.** Hypothesis redraws
-  when a draw exceeds `max_leaves`, and has `min_leaves`
-  (`strategies/_internal/recursive.py:173-194`). proptest's
-  `_LimitedLeaves` calls `mark_invalid` (`strategies/core.mojo:2282`).
-  Small. See also G2.
+- **H3. `recursive()` retries instead of rejecting.** *Done 2026-12-04.*
+  Hypothesis redraws when a draw exceeds `max_leaves`, and has
+  `min_leaves` (`strategies/_internal/recursive.py:173-194`). proptest's
+  `Recursive.do_draw` now does the same, and discards each abandoned
+  attempt's span (differences 1.7). See also G2.
 - **H4. Don't shrink an exact database replay again.** When every
   stored failure replays exactly, Hypothesis skips shrinking
   (`engine.py:1088-1110`, `1650-1655`); proptest always shrinks and

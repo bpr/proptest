@@ -517,6 +517,31 @@ def test_runner_reports_a_test_case_ending_differently() raises:
     assert_true("only fails when run again" in msg, msg)
 
 
+def _total(xs: List[Int]) -> Int:
+    var t = 0
+    for x in xs:
+        t += x
+    return t
+
+
+def _sums(s: BoxedStrategy[Int]) raises -> BoxedStrategy[Int]:
+    return boxed(map(lists(s.copy(), max_size=3), _total))
+
+
+def test_recursive_retries_rather_than_rejecting() raises:
+    # with max_leaves=1, most lists of two or more leaves run out; each such
+    # attempt is retried, so no test case is invalid
+    def prop(mut data: ConjectureData) raises:
+        _ = data.draw(recursive(integers(0, 9), _sums, max_leaves=1))
+
+    var runner = ConjectureRunner(
+        prop, Settings(database=None, max_examples=100)
+    )
+    runner.run()
+    assert_equal(runner.invalid_count, 0)
+    assert_true(runner.valid_count >= 100, String(runner.valid_count))
+
+
 def test_provider_favors_bounds_when_asked() raises:
     var provider = Provider(Random(7), ArcPointer(Constants()))
     var biased = Constraints.integer(
