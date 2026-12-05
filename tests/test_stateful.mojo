@@ -7,7 +7,14 @@ from std.testing import TestSuite, assert_equal, assert_true, assert_false
 from proptest import *
 from std.utils import Variant
 
-from proptest.stateful import StateMachine, Bundle, run_state_machine_as_test
+from proptest.stateful import (
+    StateMachine,
+    Bundle,
+    run_state_machine_as_test,
+    FeatureFlags,
+    _choose_rule,
+)
+from proptest.internal.data import is_stop_test, Status
 
 
 # --- Die Hard: get exactly 4 gallons with a 3- and a 5-gallon jug ----------
@@ -154,6 +161,69 @@ def test_buggy_set_shrinks_to_minimal_program() raises:
     assert_true("state.check(i=2)" in msg, msg)
     assert_equal(msg.count("state.add"), 3, msg)
     assert_equal(msg.count("state.check"), 1, msg)
+
+
+# --- One valid rule among many ---------------------------------------------
+
+
+struct OneOfTwenty(StateMachine):
+    var bumps: Int
+
+    def __init__(out self):
+        self.bumps = 0
+
+    def rule_count(self) -> Int:
+        return 20
+
+    def rule_name(self, rule: Int) -> String:
+        return "bump" if rule == 0 else String("never", rule)
+
+    def precondition(self, rule: Int) -> Bool:
+        return rule == 0
+
+    def run_rule(mut self, rule: Int, mut data: ConjectureData) raises:
+        self.bumps += 1
+
+    def check_invariants(self) raises:
+        if self.bumps >= 10:
+            fail("ten bumps")
+
+
+def test_a_rarely_drawn_rule_is_chosen_after_three_tries() raises:
+    # as in Hypothesis, after three draws of a rule that can't run, a rule
+    # is chosen among those that can: with all flags on, never invalid
+    var invalid = 0
+    var steps = 0
+
+    def prop(mut data: ConjectureData) raises {mut invalid, mut steps}:
+        var machine = OneOfTwenty()
+        var flags = FeatureFlags(data, 20)
+        flags.p_disabled = 0.0
+        for _ in range(10):
+            try:
+                assert_equal(_choose_rule(machine, data, flags, 20), 0)
+            except e:
+                if is_stop_test(e) and data.status == Status.INVALID:
+                    invalid += 1
+                raise e^
+            steps += 1
+
+    given_data(prop, Settings(database=None, max_examples=100))
+    assert_equal(invalid, 0)
+    assert_true(steps >= 1000, String(steps))
+
+
+def test_a_program_of_the_one_valid_rule_shrinks() raises:
+    # the abandoned tries and the fallback's own draws are discarded, so
+    # the shrunk program is just the steps
+    var msg = String()
+    try:
+        run_state_machine_as_test[OneOfTwenty](Settings(database=None))
+    except e:
+        msg = String(e)
+    assert_true("ten bumps" in msg, msg)
+    assert_equal(msg.count("state.bump()"), 10, msg)
+    assert_false("never" in msg, msg)
 
 
 # --- Bundles ------------------------------------------------------------------

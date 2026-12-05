@@ -94,6 +94,16 @@ rather than declared as `@rule(x=integers())` for the same reason; this is
 equivalent to Hypothesis's `st.data()` inside a rule, and the labels are
 what appear in the printed steps.
 
+**Choosing a rule.** As in Hypothesis's filtered `sampled_from`, a step
+draws a rule up to three times, looking for one whose precondition
+holds and that swarm testing hasn't disabled. After that it chooses
+among the rules that are left, and the test case is invalid only if
+none of them qualifies. Hypothesis leaves the fallback's draws in the
+test case. proptest discards them (along with the three tries) and then
+draws the chosen rule again, forced, as a first try that found it would
+have. So once the shrinker deletes the discarded spans, the step reads
+as if the first try had found the rule, and nothing is misaligned.
+
 **What a fix would allow.** With method reflection (even just "all methods
 whose name starts with `rule_`"), `run_state_machine_as_test` could
 generate the dispatch itself. Decorators would allow the Hypothesis API

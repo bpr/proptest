@@ -322,6 +322,72 @@ struct FeatureFlags(Movable):
         return not is_disabled
 
 
+def _rule_is_enabled[
+    M: StateMachine
+](
+    machine: M,
+    mut data: ConjectureData,
+    mut flags: FeatureFlags,
+    rule: Int,
+) raises -> Bool:
+    # the precondition first: checking a flag draws a choice
+    return machine.precondition(rule) and flags.is_enabled(data, rule)
+
+
+def _choose_rule[
+    M: StateMachine
+](
+    machine: M,
+    mut data: ConjectureData,
+    mut flags: FeatureFlags,
+    n_rules: Int,
+) raises -> Int:
+    """`sampled_from(rules).filter(valid and enabled)`, drawn as Hypothesis's
+    `SampledFromStrategy.do_filtered_draw` draws it: three tries, then a
+    choice among the rules that are left."""
+    var bad = Set[Int]()
+    for _ in range(3):
+        data.start_span(FILTER_LABEL)
+        var k = Int(data.draw_integer(Int128(0), Int128(n_rules - 1)))
+        if k not in bad and _rule_is_enabled(machine, data, flags, k):
+            data.stop_span()
+            return k
+        data.stop_span(discard=True)
+        if len(bad) == 0:
+            data.event("Retried draw of a rule to find an enabled one")
+        bad.add(k)
+    var n_good = n_rules - len(bad)
+    if n_good == 0:
+        data.mark_invalid("no rule was both valid and enabled")
+    data.start_span(FILTER_LABEL)
+    # guess a position among the rules left, before knowing how many are
+    # left, and take that rule if there are enough
+    var guess = Int(data.draw_integer(Int128(0), Int128(n_good - 1)))
+    var allowed = List[Int]()
+    var rule = -1
+    for i in range(n_rules):
+        if i not in bad and _rule_is_enabled(machine, data, flags, i):
+            allowed.append(i)
+            if len(allowed) > guess:
+                rule = i
+                break
+    if rule < 0:
+        if len(allowed) == 0:
+            data.mark_invalid("no rule was both valid and enabled")
+        rule = allowed[
+            Int(data.draw_integer(Int128(0), Int128(len(allowed) - 1)))
+        ]
+    data.stop_span(discard=True)
+    # then draw the rule as a first try that found it draws it (its flag is
+    # decided now, so that draw is forced too): once the shrinker deletes
+    # the discarded spans, the test case reads as if it had
+    data.start_span(FILTER_LABEL)
+    _ = data.draw_integer(Int128(0), Int128(n_rules - 1), forced=Int128(rule))
+    _ = flags.is_enabled(data, rule)
+    data.stop_span()
+    return rule
+
+
 def _call_text(name: String, var args: List[String]) -> String:
     var s = String("state.", name, "(")
     for k in range(len(args)):
@@ -393,22 +459,7 @@ def run_state_machine[
                     )
                 if not flags:
                     flags = FeatureFlags(data, n_rules)
-                # sampled_from(rules).filter(valid and enabled), as Hypothesis
-                var rule = -1
-                for _ in range(3):
-                    data.start_span(FILTER_LABEL)
-                    var k = Int(
-                        data.draw_integer(Int128(0), Int128(n_rules - 1))
-                    )
-                    if machine.precondition(k) and flags.value().is_enabled(
-                        data, k
-                    ):
-                        data.stop_span()
-                        rule = k
-                        break
-                    data.stop_span(discard=True)
-                if rule < 0:
-                    data.mark_invalid("no enabled rule was drawn")
+                var rule = _choose_rule(machine, data, flags.value(), n_rules)
                 name = machine.rule_name(rule)
                 # don't charge rule selection to the step's deadline
                 step_start = perf_counter_ns()

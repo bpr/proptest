@@ -93,10 +93,15 @@ They come first.
   for failures marked as shrunk under `<key>.shrunk`, so one saved by
   `fuzz_one_input` is still shrunk. It keeps the explain phase, so the
   report doesn't change between runs (differences 2.7).
-- **H5. Fall back to an enabled rule.** After three tries that draw a
-  disabled rule, Hypothesis's filtered `sampled_from` picks among the
-  enabled ones (`strategies/_internal/strategies.py:830-880`); proptest
-  marks the test case invalid (`stateful.mojo:398-411`, `502`). Small.
+- **H5. Fall back to an enabled rule.** *Done 2026-12-05.* After three
+  tries that draw a disabled rule, Hypothesis's filtered `sampled_from`
+  picks among the enabled ones
+  (`strategies/_internal/strategies.py:830-880`). proptest's
+  `_choose_rule` (`stateful.mojo`) now does the same, and discards the
+  fallback's draws (differences 1.2). `TypedStateMachine` still ends the
+  program after three rejected transitions (`stateful.mojo`, in
+  `run_typed_state_machine`): its transitions come from a strategy, so
+  there are no rules to enumerate.
 - **H6. Run-loop details.** Small each:
   - (a) Give up on invalid test cases by Hypothesis's confidence rule
     (`engine.py:162-171`, `1156-1165`) instead of `1000 + 10 *
