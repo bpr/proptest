@@ -7486,7 +7486,23 @@ struct Program(Movable):
                 for x in pd.margs:
                     var empty = List[Int]()
                     frame.append(self.eval(x, empty, []))
-                var r = self.call_method(pd.method, tys[i], frame)
+                # (the method's frame has its own payload names, as in
+                # `call`: the caller's would turn the method's slots into
+                # places of the caller's variables, such as a `match`'s
+                # `ref` name when a guard calls the pack)
+                var outer_aliases = self.aliases.copy()
+                var outer_loop_aliases = self.loop_aliases.copy()
+                self.aliases = []
+                self.loop_aliases = []
+                var r: Int
+                try:
+                    r = self.call_method(pd.method, tys[i], frame)
+                except err:
+                    self.aliases = outer_aliases.copy()
+                    self.loop_aliases = outer_loop_aliases.copy()
+                    raise err^
+                self.aliases = outer_aliases^
+                self.loop_aliases = outer_loop_aliases^
                 vals[i] = frame[0]  # (a `mut self` method's receiver)
                 t = t * 7 + self.vint[r]
             return self.new_int(t)

@@ -5885,9 +5885,30 @@ loop_field counts the fields blocked.
   every kind and 1,500 stage 2 programs with lists. The workaround
   blocked 36 fields in 31 programs. One GEN_ERROR in stage 2 (seed
   14571): "evaluator: read of a moved variable (p1)", in a program the
-  workaround doesn't change (the same with it lifted). Not yet
-  investigated; the program has `match p1: case .k0(ref b1) if ...:
-  b1 = ...` on a `var` parameter.
+  workaround doesn't change (the same with it lifted).
+
+**An evaluator bug: a pack's method calls saw the caller's payload
+names.** In that program a `match p1:` case binds `ref b1`, and its
+guard calls a pack function, `pk0(S1.make1(7))`, whose body calls
+`.m1()` on each argument. The evaluator keeps a pattern's `ref` names
+as aliases, frame slot to place, and `call` gives every callee empty
+alias tables, but pack_eval called the method itself (call_method)
+with the caller's tables. In `m1`, the slot of its local `v2` was b1's
+slot in the caller, so `v2.append(-1)` went to "p1's payload", read in
+`m1`'s frame: slot 1 there was `m1`'s moved `v0`, hence "read of a
+moved variable (p1)". Where the slot held a live value, the evaluator
+would have read or written the wrong variable without an error, and
+the run would have reported a wrong expected output. Now pack_eval
+saves the alias tables, clears them for the method and restores them
+after, as `call` does. Seed 14571 gives the same program, now OK under
+the oracle. Filter `build/only_packref.sh`: programs that call a pack
+function with arguments and bind a `ref` name in a pattern.
+
+- Round 47 (14585-14586), after the fix: 30,000 programs generated and
+  evaluated without the oracle (seeds 14581-14584, every kind), with no
+  GEN_ERROR. Then two runs of 3,000 through `only_packref.sh`, stage 2
+  and stage 2 with lists: 547 programs built and compared (317 and 230),
+  all OK.
 
 ## Beyond the paths
 
