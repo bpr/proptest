@@ -240,6 +240,36 @@ def _clear(mut db: ExampleDatabase, key: String):
             db.delete(k, c)
 
 
+def test_without_multiple_bugs_shrinking_may_switch_bugs() raises:
+    # as in Hypothesis, with report_multiple_bugs=False the shrinker
+    # accepts a smaller example of any bug, and reports that one
+    var path = String(".proptest/test-db-", getenv("USER", "x"))
+    var key = String("test_without_multiple_bugs_shrinking_may_switch_bugs")
+    var db = ExampleDatabase(path)
+    _clear(db, key)
+    var found: List[ChoiceValue] = [ChoiceValue(integer=Int128(5000))]
+    db.save(key, found)
+
+    def prop(x: Int) raises:
+        if x > 1000:
+            fail("big")
+        if x > 0:
+            fail("small")
+
+    var msg = failure_message(
+        prop,
+        Settings(
+            database=path,
+            database_key=key,
+            report_multiple_bugs=False,
+            phases=Phases(generate=False),
+        ),
+    )
+    _clear(db, key)
+    assert_true("given(1)" in msg, msg)
+    assert_true("AssertionError: small" in msg, msg)
+
+
 def test_seed_makes_runs_repeatable() raises:
     var a = List[Int]()
     var b = List[Int]()

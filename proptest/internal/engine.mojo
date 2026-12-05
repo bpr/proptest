@@ -84,6 +84,18 @@ makes thousands of choices keeps a result of hundreds of kilobytes, so
 10000 of them could fill the memory. Hypothesis has no such bound."""
 comptime MIN_TEST_CALLS = 10
 comptime MAX_SHRINKING_SECONDS = 300
+"""How long shrinking may take in one run, for all its failures together
+(Hypothesis's `MAX_SHRINKING_SECONDS`)."""
+comptime MORE_BUGS_SECONDS = 10
+"""How long after the first failure to keep looking for other bugs
+(Hypothesis's limit in `should_generate_more`)."""
+comptime INVALID_THRESHOLD_BASE = 458
+"""With `INVALID_PER_VALID`, when to stop for too many invalid test cases:
+once there are more than `INVALID_THRESHOLD_BASE + INVALID_PER_VALID *
+valid`, it is 99% certain that under 1% of test cases are valid
+(Hypothesis's `_invalid_thresholds(r=0.01, c=0.99)`: the base is
+ceil(log(0.01) / log(0.99)) - 1)."""
+comptime INVALID_PER_VALID = 100
 
 
 def interesting_origin(msg: String) -> String:
@@ -174,6 +186,13 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
     var interesting_errors: Dict[String, String]
     var origins: List[String]
     var first_bug_found_at: Int
+    var first_bug_found_ns: Int
+    """When the first failure was found (`perf_counter_ns`), -1 before."""
+    var finish_shrinking_ns: Int
+    """When shrinking must stop (`perf_counter_ns`): set when the shrink
+    phase starts, so the limit is for the whole run. -1 outside it."""
+    var shrink_time_exceeded: Bool
+    """Shrinking stopped at `finish_shrinking_ns`."""
     var last_bug_found_at: Int
     var best_targets: Dict[String, Result]
     var db: Optional[ExampleDatabase]
@@ -270,6 +289,9 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
         self.interesting_errors = Dict[String, String]()
         self.origins = List[String]()
         self.first_bug_found_at = -1
+        self.first_bug_found_ns = -1
+        self.finish_shrinking_ns = -1
+        self.shrink_time_exceeded = False
         self.last_bug_found_at = -1
         self.best_targets = Dict[String, Result]()
         if settings.database and not settings.derandomize:
@@ -555,6 +577,7 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
                 self.last_bug_found_at = self.call_count
                 if self.first_bug_found_at < 0:
                     self.first_bug_found_at = self.call_count
+                    self.first_bug_found_ns = perf_counter_ns()
                 self.interesting[origin] = result
                 self.interesting_errors[origin] = msg
                 self.save_choices(r.choices())
@@ -748,6 +771,14 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
             min(self.stop_seen_at + 1000, self.stop_seen_at * 2),
         )
 
+    def too_many_invalid(self) -> Bool:
+        """Whether it's 99% certain that under 1% of test cases are valid
+        (see `INVALID_THRESHOLD_BASE`)."""
+        return (
+            self.invalid_count + self.overrun_count
+            > INVALID_THRESHOLD_BASE + INVALID_PER_VALID * self.valid_count
+        )
+
     def should_generate_more(mut self) -> Bool:
         if self._stopped():
             return False
@@ -758,8 +789,7 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
             return False
         if self.tree.is_exhausted():
             return False
-        var invalid_threshold = 1000 + 10 * self.settings.max_examples
-        if self.invalid_count + self.overrun_count > invalid_threshold:
+        if self.too_many_invalid():
             return False
         if self.consecutive_duplicates > max(
             100, 2 * self.settings.max_examples
@@ -772,7 +802,14 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
             or not self.settings.report_multiple_bugs
         ):
             return False
-        # keep looking for other bugs for a while after the first one
+        # keep looking for other bugs for a while after the first one, but
+        # not more than 10 seconds
+        if (
+            self.first_bug_found_ns >= 0
+            and perf_counter_ns() - self.first_bug_found_ns
+            > MORE_BUGS_SECONDS * 1_000_000_000
+        ):
+            return False
         return self.call_count < MIN_TEST_CALLS or self.call_count < min(
             self.first_bug_found_at + 1000, self.last_bug_found_at * 2
         )
@@ -965,6 +1002,12 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
             self.exit_reason = "exhausted the search space"
         elif self.valid_count >= self.settings.max_examples:
             self.exit_reason = "max_examples"
+        elif self.too_many_invalid():
+            self.exit_reason = String(
+                "max_examples=",
+                self.settings.max_examples,
+                ", but < 1% of test cases satisfied assumptions",
+            )
 
     def generate_mutations_from(mut self, var result: Result):
         """Try copying the choices of one span over another span with the

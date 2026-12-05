@@ -65,7 +65,11 @@ from proptest.internal.data import (
 from proptest.internal.exec_index import ExecIndex, KeyTracker
 from proptest.internal.provider import Constants, _boundary_byte
 from proptest.internal.datatree import DataTree
-from proptest.internal.engine import ConjectureRunner, RunReport
+from proptest.internal.engine import (
+    ConjectureRunner,
+    RunReport,
+    MORE_BUGS_SECONDS,
+)
 from proptest.internal.floats import (
     float_nan,
     neg_inf,
@@ -821,6 +825,12 @@ def _keep_looking[
     if (
         not runner.settings.phases.shrink
         or not runner.settings.report_multiple_bugs
+    ):
+        return False
+    if (
+        runner.first_bug_found_ns >= 0
+        and perf_counter_ns() - runner.first_bug_found_ns
+        > MORE_BUGS_SECONDS * 1_000_000_000
     ):
         return False
     return runner.call_count < min(

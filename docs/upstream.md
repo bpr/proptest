@@ -102,7 +102,8 @@ They come first.
   program after three rejected transitions (`stateful.mojo`, in
   `run_typed_state_machine`): its transitions come from a strategy, so
   there are no rules to enumerate.
-- **H6. Run-loop details.** Small each:
+- **H6. Run-loop details.** *Done 2026-12-05* (differences 2.5). Small
+  each:
   - (a) Give up on invalid test cases by Hypothesis's confidence rule
     (`engine.py:162-171`, `1156-1165`) instead of `1000 + 10 *
     max_examples` (`internal/engine.mojo:718`).

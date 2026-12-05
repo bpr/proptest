@@ -200,6 +200,9 @@ struct Shrinker[F: def(mut ConjectureData) raises](Movable):
     var runner: ConjectureRunner[Self.F]
     var target: Result
     var origin: String
+    var any_origin: Bool
+    """Accept a smaller failure of any bug, not just `origin`'s, and
+    follow it (Hypothesis's shrinking with `report_multiple_bugs=False`)."""
     var shrinks: Int
     var max_stall: Int
     var calls_at_last_shrink: Int
@@ -261,6 +264,7 @@ struct Shrinker[F: def(mut ConjectureData) raises](Movable):
         self.runner = runner^
         self.target = target
         self.origin = target[].interesting_origin
+        self.any_origin = False
         self.shrinks = 0
         self.max_stall = 200
         self.changed_nodes = Set[Int]()
@@ -312,25 +316,32 @@ struct Shrinker[F: def(mut ConjectureData) raises](Movable):
     def predicate(self, r: Result) -> Bool:
         if self.pareto:
             return r[].status >= Status.VALID
-        return (
-            r[].status == Status.INTERESTING
-            and r[].interesting_origin == self.origin
+        return r[].status == Status.INTERESTING and (
+            self.any_origin or r[].interesting_origin == self.origin
         )
 
-    def check_calls(self) raises:
+    def check_calls(mut self) raises:
         if self.calls() - self.calls_at_last_shrink >= self.max_stall:
             raise Error(STOP_SHRINKING)
         if self.shrinks >= self.max_shrinks:
             raise Error(STOP_SHRINKING)
         if self.call_limit >= 0 and self.calls() >= self.call_limit:
             raise Error(STOP_SHRINKING)
-        if (perf_counter_ns() - self.start_ns) > Int(
+        var finish = self.runner.finish_shrinking_ns
+        if finish >= 0:
+            # the run's shrink phase has one limit for all its failures
+            if perf_counter_ns() > finish:
+                self.runner.shrink_time_exceeded = True
+                raise Error(STOP_SHRINKING)
+        elif (perf_counter_ns() - self.start_ns) > Int(
             MAX_SHRINKING_SECONDS
         ) * 1_000_000_000:
             raise Error(STOP_SHRINKING)
 
     def update_target(mut self, r: Result):
         self.shrinks += 1
+        if self.any_origin:
+            self.origin = r[].interesting_origin
         self.max_stall = max(
             self.max_stall, (self.calls() - self.calls_at_last_shrink) * 2
         )

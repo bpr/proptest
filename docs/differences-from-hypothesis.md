@@ -413,6 +413,21 @@ heap.
 
 ### 2.5 Other engine features
 
+- **The run's limits are Hypothesis's.** Generation gives up on invalid
+  test cases once they (with overruns) outnumber 458 + 100 × the valid
+  ones, which makes it 99% certain that under 1% are valid. The search
+  for more bugs after the first one stops after 10 seconds. With
+  `report_multiple_bugs=False`, the smallest failure is shrunk, and
+  shrinking may move to a smaller failure of another bug. Shrinking all
+  the failures together stops after 300 seconds, with a warning. Three
+  differences remain:
+  - With several bugs, proptest shrinks them in the order it found
+    them. Hypothesis shrinks the smallest first.
+  - When the time runs out, proptest doesn't mark the failure it saves
+    as shrunk (see 2.7), so the next run shrinks it further. Hypothesis
+    ends the whole run at once.
+  - The Pareto front's shrinking (below) keeps a 300-second limit of
+    its own.
 - **The early "small examples" phase is ported.** For its first examples
   (up to a tenth of `max_examples`, at most 50) the engine runs the
   simplest completion of a novel prefix, then a random completion limited

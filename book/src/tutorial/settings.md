@@ -93,6 +93,9 @@ The most useful:
 - **`report_multiple_bugs`** (default `True`): when a run finds failures
   with different causes, report them all. A failure's cause is where its
   error was raised; see [How proptest works](../explanation/how-it-works.md#distinct-failures).
+  With `False`, the run stops at the first failure and shrinks it, and
+  the shrinking may turn it into a smaller failure with another cause,
+  which is reported instead.
 - **`stateful_step_count`** (default 50): the maximum number of steps in a
   stateful test.
 

@@ -91,8 +91,10 @@ Falsifying example (...):
 
 Without this, shrinking one bug can slip into another: the shrinker
 happily keeps a simpler input that fails for a different reason, and you
-end up with a minimal example of the wrong bug. Errors without a location
-prefix all count as one origin.
+end up with a minimal example of the wrong bug. With
+`report_multiple_bugs=False` that is allowed, as in Hypothesis: only one
+failure is reported, so it might as well be the simplest one found.
+Errors without a location prefix all count as one origin.
 
 ## The example database
 

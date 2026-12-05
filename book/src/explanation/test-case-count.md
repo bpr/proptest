@@ -51,6 +51,12 @@ def prop(n: Int) raises:
 runs about 200 times to get 100 valid examples. If most test cases are
 invalid, the `filter_too_much` health check fails the test.
 
+With that health check suppressed, proptest gives up on finding more
+valid examples once it is 99% sure that fewer than 1% of test cases are
+valid: when the invalid and overrun test cases outnumber 458 + 100 × the
+valid ones. The test passes with the valid examples it found. If there
+were none, it fails with `Unsatisfiable`.
+
 ## Test cases that are too large
 
 There's a limit on the number of choices in a test case (8,192). A test
@@ -67,7 +73,12 @@ fail, up to 100,000 examples.
 
 ## Failing test cases
 
-When proptest finds a failure, it stops generating. It then runs the test
-many more times while shrinking, and while explaining the result. Finally
-it runs the minimal example once more, to collect its report and check
-that the failure is reproducible.
+When proptest finds a failure, it keeps generating for a while, to look
+for other bugs: until it has made twice as many calls as when it last
+found a new one, at most 1,000 more calls after the first, and for no
+more than 10 seconds. With `report_multiple_bugs=False`, or without the
+shrink phase, it stops at once. It then runs the test many more times
+while shrinking (for at most five minutes in all, after which it warns
+that the example may not be minimal), and while explaining the result.
+Finally it runs the minimal example once more, to collect its report and
+check that the failure is reproducible.

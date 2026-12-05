@@ -33,7 +33,11 @@ from proptest.internal.data import (
     Status,
     UNSATISFIED_ASSUMPTION,
 )
-from proptest.internal.engine import ConjectureRunner, RunReport
+from proptest.internal.engine import (
+    ConjectureRunner,
+    RunReport,
+    MAX_SHRINKING_SECONDS,
+)
 from proptest.internal.statistics import (
     Statistics,
     COVERAGE_SUFFICIENT,
@@ -210,11 +214,28 @@ def shrink_and_replay[
             )
         )
     if settings.phases.shrink:
+        # one time limit for shrinking all the failures, as in Hypothesis
+        runner.finish_shrinking_ns = (
+            perf_counter_ns() + MAX_SHRINKING_SECONDS * 1_000_000_000
+        )
+        if not settings.report_multiple_bugs:
+            # shrink the smallest failure (as Hypothesis does), letting it
+            # turn into a smaller failure of another bug
+            var smallest = 0
+            for i in range(1, len(runner.origins)):
+                if sort_key_less(
+                    runner.interesting[runner.origins[i]][].nodes,
+                    runner.interesting[runner.origins[smallest]][].nodes,
+                ):
+                    smallest = i
+            if smallest > 0:
+                runner.origins.swap_elements(0, smallest)
         var k = 0
         while k < len(runner.origins):
             var origin = runner.origins[k]
             var target = runner.interesting[origin]
             var sh = Shrinker[F](runner^, target)
+            sh.any_origin = not settings.report_multiple_bugs
             try:
                 # an exact replay from the database was shrunk by an
                 # earlier run; explain it again, so the report is the same
@@ -222,6 +243,15 @@ def shrink_and_replay[
                     sh.shrink()
                     if settings.verbosity >= Verbosity.debug:
                         sh.report_pass_statistics()
+                # explain the bug the shrinking ended on
+                sh.any_origin = False
+                if sh.origin != origin:
+                    # report it first (the runner recorded it when found)
+                    for j in range(len(sh.runner.origins)):
+                        if sh.runner.origins[j] == sh.origin:
+                            sh.runner.origins.swap_elements(k, j)
+                            break
+                    origin = sh.origin
                 if settings.phases.explain:
                     sh.max_stall = 1 << 60
                     sh.explain()
@@ -248,6 +278,19 @@ def shrink_and_replay[
             if not settings.report_multiple_bugs:
                 break
             k += 1
+        runner.finish_shrinking_ns = -1
+        if runner.shrink_time_exceeded:
+            print(
+                String(
+                    "proptest: warning: ",
+                    name,
+                    ": shrinking took more than ",
+                    MAX_SHRINKING_SECONDS,
+                    " seconds and stopped, so the example reported may",
+                    " not be minimal. With the example database on,",
+                    " rerunning the test resumes shrinking from it.",
+                )
+            )
     runner.check_flaky()
     # Keep only the final failures in the database.
     var finals = List[List[ChoiceValue]]()
@@ -261,7 +304,7 @@ def shrink_and_replay[
         var origin = runner.origins[k]
         var final_result = runner.interesting[origin]
         var choices = final_result[].choices()
-        if settings.phases.shrink:
+        if settings.phases.shrink and not runner.shrink_time_exceeded:
             runner.save_shrunk(choices)
         elif runner.db and runner.db_key.byte_length() > 0:
             runner.db.value().save(runner.db_key, choices)

@@ -41,7 +41,8 @@ from proptest.database import (
     encode_blob,
     decode_blob,
 )
-from proptest.internal.shrinker import _simpler_case_chars
+from proptest.internal.shrinker import _simpler_case_chars, Shrinker
+from std.time import perf_counter_ns
 from proptest.internal.decomposition import Decompositions
 from proptest.internal.charmap import (
     category_intervals,
@@ -540,6 +541,55 @@ def test_recursive_retries_rather_than_rejecting() raises:
     runner.run()
     assert_equal(runner.invalid_count, 0)
     assert_true(runner.valid_count >= 100, String(runner.valid_count))
+
+
+def test_runner_gives_up_when_under_one_percent_are_valid() raises:
+    # Hypothesis's rule: stop once invalid test cases outnumber
+    # 458 + 100 * valid, 99% certain that under 1% are valid
+    def rare(mut data: ConjectureData) raises:
+        if data.draw_integer(Int128(0), Int128(1_000_000)) != 123_457:
+            data.mark_invalid()
+
+    var settings = Settings(database=None, max_examples=100)
+    settings.suppress_health_check.append(HealthCheck.filter_too_much)
+    var runner = ConjectureRunner(rare, settings)
+    var msg = String()
+    try:
+        runner.run()
+    except e:
+        msg = String(e)
+    assert_true("Unsatisfiable" in msg, msg)
+    assert_equal(runner.valid_count, 0)
+    var rejected = runner.invalid_count + runner.overrun_count
+    assert_true(rejected >= 459 and rejected <= 461, String(rejected))
+    assert_true("< 1% of test cases" in runner.exit_reason, runner.exit_reason)
+
+
+def test_runner_stops_looking_for_bugs_after_ten_seconds() raises:
+    def fails(mut data: ConjectureData) raises:
+        _ = data.draw_integer(Int128(0), Int128(10))
+        fail("always")
+
+    var runner = ConjectureRunner(fails, Settings(database=None))
+    _ = runner.cached_test_function(_ints([3]))
+    assert_true(runner.should_generate_more())
+    runner.first_bug_found_ns -= 11 * 1_000_000_000
+    assert_false(runner.should_generate_more())
+
+
+def test_shrinking_stops_at_the_runs_time_limit() raises:
+    def big(mut data: ConjectureData) raises:
+        if data.draw_integer(Int128(0), Int128(1000)) > 10:
+            fail("big")
+
+    var runner = ConjectureRunner(big, Settings(database=None))
+    var target = runner.cached_test_function(_ints([500]))
+    # the limit is for the whole shrink phase, so it may have passed already
+    runner.finish_shrinking_ns = perf_counter_ns() - 1
+    var sh = Shrinker(runner^, target)
+    sh.shrink()
+    assert_equal(sh.shrinks, 0)
+    assert_true(sh.runner.shrink_time_exceeded)
 
 
 def test_provider_favors_bounds_when_asked() raises:
