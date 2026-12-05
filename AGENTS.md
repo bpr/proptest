@@ -10,6 +10,8 @@ typed API comes from Rust's proptest and quickcheck, Haskell's QuickCheck,
 and RapidCheck (see `docs/ideas.md`).
 
 - Hypothesis source (reference for porting): `~/src/python/hypothesis/hypothesis/src/hypothesis`
+- Hegel source (a second reference: libhegel, a Rust Conjecture by the Hypothesis developers): `~/src/rust/hegel/libhegel/src/native`
+- `docs/upstream.md`: how far Hypothesis and Hegel have been reviewed, how to review their updates, and the backlog of ideas to port.
 - `README.md`: user-facing API, the proptest <-> Hypothesis file map, and the list of deliberate differences.
 - `docs/differences-from-hypothesis.md`: every deviation from Hypothesis and why.
 
@@ -120,7 +122,9 @@ and RapidCheck (see `docs/ideas.md`).
   `internal/charmap_data.mojo` or `internal/decomposition_data.mojo`
   directly, then regenerate.
 - **Deviations from Hypothesis:** record each one, with the reason, in
-  `docs/differences-from-hypothesis.md` when porting more.
+  `docs/differences-from-hypothesis.md` when porting more, including
+  ideas taken from Hegel. When an item from `docs/upstream.md` is ported,
+  mark it done there.
 
 ## Testing
 

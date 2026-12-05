@@ -33,6 +33,7 @@ from proptest.internal.choice import (
     choice_from_index,
     choice_permitted,
 )
+from proptest.internal.data import Status
 from proptest.internal.floats import float_to_int, is_negative
 from proptest.internal.provider import Provider
 
@@ -115,6 +116,8 @@ struct TreeNode(Copyable):
     child, and a `Dict` holding one takes over a kilobyte."""
     var conclusion: Bool
     """A test case finished here (no further choices were made)."""
+    var status: UInt8
+    """How that test case ended (a `Status` value), if `conclusion`."""
     var exhausted: Bool
 
     def __init__(out self):
@@ -124,6 +127,7 @@ struct TreeNode(Copyable):
         self.first_child = -1
         self.more = Dict[ChoiceValue, Int]()
         self.conclusion = False
+        self.status = 0
         self.exhausted = False
 
     def n_children(self) -> Int:
@@ -148,28 +152,88 @@ struct TreeNode(Copyable):
             self.more[v^] = node
 
 
+struct ReplayConflict(Copyable, Writable):
+    """Two test cases made the same choices but ended differently."""
+
+    var last: Status
+    var last_origin: String
+    """The earlier one's interesting origin, if it failed."""
+    var this: Status
+    var this_origin: String
+
+    def __init__(
+        out self,
+        last: Status,
+        last_origin: String,
+        this: Status,
+        this_origin: String,
+    ):
+        self.last = last
+        self.last_origin = last_origin
+        self.this = this
+        self.this_origin = this_origin
+
+    def write_to(self, mut writer: Some[Writer]):
+        writer.write("\n  last: ", self.last)
+        if self.last == Status.INTERESTING:
+            writer.write(" from ", self.last_origin)
+        writer.write("\n  this: ", self.this)
+        if self.this == Status.INTERESTING:
+            writer.write(" from ", self.this_origin)
+
+
+def _varies_between_runs(origin: String) -> Bool:
+    """Failures whose origin can change from run to run of a deterministic
+    test: timings, and crashes in a child process (`Settings(fork=True)`),
+    whose effects depend on the heap."""
+    return (
+        origin == "DeadlineExceeded"
+        or origin == "Timeout"
+        or origin.startswith("Crash: ")
+    )
+
+
 struct DataTree(Movable):
     """The tree of choice sequences tried so far."""
 
     var nodes: List[TreeNode]
     var max_nodes: Int
     """The most nodes it records (`MAX_TREE_NODES`)."""
+    var origins: Dict[Int, String]
+    """The interesting origin of each conclusion that failed, by node."""
+    var conflict: Optional[ReplayConflict]
+    """Set by `record` when a test case ends differently from an earlier
+    one with the same choices; the engine takes it."""
 
     def __init__(out self, *, max_nodes: Int = MAX_TREE_NODES):
         self.nodes = List[TreeNode]()
         self.nodes.append(TreeNode())
         self.max_nodes = max_nodes
+        self.origins = Dict[Int, String]()
+        self.conflict = None
 
     def is_exhausted(self) -> Bool:
         return self.nodes[0].exhausted
 
-    def record(mut self, nodes: List[ChoiceNode], complete: Bool) -> String:
-        """Add a test case's choices. `complete` is false for test cases that
-        were cut short (overruns), whose endpoint is not a real conclusion.
+    def record(
+        mut self,
+        nodes: List[ChoiceNode],
+        status: Status,
+        origin: String = String(),
+    ) -> String:
+        """Add a test case's choices, how it ended, and its interesting
+        origin if it failed. Overruns were cut short, so their endpoint is
+        not a real conclusion.
 
         Returns a description of the inconsistency if the test case shows
         that data generation is not deterministic (Hypothesis's
-        `FlakyStrategyDefinition`), else an empty string."""
+        `FlakyStrategyDefinition`), else an empty string. A test case that
+        ends differently from an earlier one with the same choices sets
+        `conflict` instead (Hypothesis's `FlakyReplay`), except for one
+        that failed and now passes, which the final replay reports, and
+        failures whose origin varies between runs (`_varies_between_runs`).
+        """
+        var complete = status != Status.OVERRUN
         var path = List[Int]()
         var cur = 0
         path.append(cur)
@@ -225,7 +289,26 @@ struct DataTree(Movable):
                         " continued to draw more"
                     ),
                 )
-            self.nodes[cur].conclusion = True
+            if self.nodes[cur].conclusion:
+                var last = Status(Int(self.nodes[cur].status))
+                var last_origin = self.origins.get(cur, String())
+                if (
+                    (last != status or last_origin != origin)
+                    and not (
+                        last == Status.INTERESTING and status == Status.VALID
+                    )
+                    and not _varies_between_runs(last_origin)
+                    and not _varies_between_runs(origin)
+                    and not self.conflict
+                ):
+                    self.conflict = ReplayConflict(
+                        last, last_origin, status, origin
+                    )
+            else:
+                self.nodes[cur].conclusion = True
+                self.nodes[cur].status = UInt8(status.value)
+                if status == Status.INTERESTING:
+                    self.origins[cur] = origin
         # propagate exhaustion upwards
         for k in range(len(path) - 1, -1, -1):
             if not self._check_exhausted(path[k]):

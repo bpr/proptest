@@ -415,7 +415,7 @@ def test_data_tree_records_branches() raises:
     var tree = DataTree()
     var seqs: List[List[Int]] = [[1, 1], [1, 2], [2, 5]]
     for seq in seqs:
-        assert_equal(tree.record(_nodes(seq), True), "")
+        assert_equal(tree.record(_nodes(seq), Status.VALID), "")
     assert_equal(len(tree.nodes), 6)
     assert_equal(tree.nodes[0].n_children(), 2)
     assert_equal(
@@ -428,32 +428,93 @@ def test_data_tree_records_branches() raises:
     assert_false(Bool(tree.simulate(_ints([1, 3]))))
     assert_false(Bool(tree.simulate(_ints([3, 1]))))
     # a choice drawn past a recorded end is flaky
-    assert_true(tree.record(_nodes([1, 1, 0]), True).byte_length() > 0)
+    assert_true(tree.record(_nodes([1, 1, 0]), Status.VALID).byte_length() > 0)
 
 
 def test_data_tree_exhausts_once_every_child_is_seen() raises:
     var tree = DataTree()
-    _ = tree.record(_nodes([0], hi=2), True)
-    _ = tree.record(_nodes([2], hi=2), True)
+    _ = tree.record(_nodes([0], hi=2), Status.VALID)
+    _ = tree.record(_nodes([2], hi=2), Status.VALID)
     assert_false(tree.is_exhausted())
     var random = Random(1)
     var provider = Provider(random^, ArcPointer(Constants()))
     var prefix = tree.generate_novel_prefix(provider)
     assert_true(prefix == _ints([1]), String(prefix[0]))
-    _ = tree.record(_nodes([1], hi=2), True)
+    _ = tree.record(_nodes([1], hi=2), Status.VALID)
     assert_true(tree.is_exhausted())
 
 
 def test_data_tree_stops_growing_at_max_nodes() raises:
     var tree = DataTree(max_nodes=3)
-    assert_equal(tree.record(_nodes([1, 2, 3, 4]), True), "")
+    assert_equal(tree.record(_nodes([1, 2, 3, 4]), Status.VALID), "")
     assert_equal(len(tree.nodes), 3)
     # cut short: not a recorded test case, nor an exhausted path
     assert_false(Bool(tree.simulate(_ints([1, 2, 3, 4]))))
     assert_false(tree.nodes[2].conclusion)
-    assert_equal(tree.record(_nodes([5]), True), "")
+    assert_equal(tree.record(_nodes([5]), Status.VALID), "")
     assert_equal(len(tree.nodes), 3)
     assert_false(tree.is_exhausted())
+
+
+def test_data_tree_notices_a_test_case_ending_differently() raises:
+    var tree = DataTree()
+    _ = tree.record(_nodes([1, 2]), Status.VALID)
+    _ = tree.record(_nodes([1, 2]), Status.VALID)
+    assert_false(Bool(tree.conflict))
+    _ = tree.record(_nodes([1, 2]), Status.INVALID)
+    assert_true(Bool(tree.conflict))
+    var c = tree.conflict.value().copy()
+    assert_true(c.last == Status.VALID and c.this == Status.INVALID)
+    # failing in another place is a different ending too
+    var other = DataTree()
+    _ = other.record(_nodes([3]), Status.INTERESTING, "At a.mojo:1:1: Error")
+    _ = other.record(_nodes([3]), Status.INTERESTING, "At a.mojo:2:1: Error")
+    assert_true(Bool(other.conflict))
+    assert_true("from At a.mojo:2:1" in String(other.conflict.value()))
+
+
+def test_data_tree_allows_some_endings_to_vary() raises:
+    var tree = DataTree()
+    # failing, then passing, is left to the final replay (as in Hypothesis)
+    _ = tree.record(_nodes([1]), Status.INTERESTING, "At a.mojo:1:1: Error")
+    _ = tree.record(_nodes([1]), Status.VALID)
+    # timings and crashes in a child process vary from run to run
+    _ = tree.record(_nodes([2]), Status.VALID)
+    _ = tree.record(_nodes([2]), Status.INTERESTING, "Timeout")
+    _ = tree.record(_nodes([3]), Status.INTERESTING, "Crash: SIGSEGV")
+    _ = tree.record(_nodes([3]), Status.INTERESTING, "Crash: SIGABRT")
+    _ = tree.record(_nodes([4]), Status.VALID)
+    _ = tree.record(_nodes([4]), Status.INTERESTING, "DeadlineExceeded")
+    # an overrun is cut short, not an ending
+    _ = tree.record(_nodes([5]), Status.VALID)
+    _ = tree.record(_nodes([5]), Status.OVERRUN)
+    assert_false(Bool(tree.conflict))
+
+
+def test_runner_reports_a_test_case_ending_differently() raises:
+    var calls = 0
+
+    def passes_once(mut data: ConjectureData) raises {mut calls}:
+        _ = data.draw_integer(Int128(0), Int128(10))
+        calls += 1
+        if calls > 1:
+            fail("only fails when run again")
+
+    var runner = ConjectureRunner(passes_once, Settings(database=None))
+    var choices = _ints([3])
+    # extend=1 skips the cache, so the test runs again
+    _ = runner.cached_test_function(choices, extend=1)
+    runner.check_flaky()
+    _ = runner.cached_test_function(choices, extend=1)
+    var msg = String()
+    try:
+        runner.check_flaky()
+    except e:
+        msg = String(e)
+    assert_true("Inconsistent results from replaying" in msg, msg)
+    assert_true("last: VALID" in msg, msg)
+    assert_true("this: INTERESTING" in msg, msg)
+    assert_true("only fails when run again" in msg, msg)
 
 
 def _many_draws(mut data: ConjectureData) raises:

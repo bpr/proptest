@@ -51,7 +51,7 @@ from proptest.database import (
     choices_to_string,
     choices_from_string,
 )
-from proptest.internal.datatree import DataTree
+from proptest.internal.datatree import DataTree, ReplayConflict
 from proptest.internal.fork import (
     ForkLog,
     LogReader,
@@ -187,6 +187,9 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
     """Time spent generating data while the health checks are running."""
     var flaky_strategy: String
     """Set when data generation was found to be non-deterministic."""
+    var flaky_replay: String
+    """Set when a test case ended differently from an earlier one with the
+    same choices: the error `check_flaky` raises."""
     var start_ns: Int
     var tree: DataTree
     var tree_provider: Provider
@@ -276,6 +279,7 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
         self.health_overruns = 0
         self.health_draw_ns = 0
         self.flaky_strategy = String()
+        self.flaky_replay = String()
         self.start_ns = perf_counter_ns()
         self.invalid_reasons = Dict[String, Int]()
         self.stats = Statistics()
@@ -474,9 +478,15 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
         ref r = result[]
         if r.misaligned:
             self.misaligned_count += 1
-        var flaky = self.tree.record(r.nodes, r.status != Status.OVERRUN)
+        var flaky = self.tree.record(r.nodes, r.status, r.interesting_origin)
         if flaky.byte_length() > 0 and self.flaky_strategy.byte_length() == 0:
             self.flaky_strategy = flaky
+        if self.tree.conflict:
+            if self.flaky_replay.byte_length() == 0:
+                self.flaky_replay = self._describe_conflict(
+                    self.tree.conflict.value(), msg
+                )
+            self.tree.conflict = None
         if not self.health_check_done:
             self.health_draw_ns += r.draw_time_ns
             if r.status == Status.OVERRUN and not r.hit_max_choices:
@@ -1082,8 +1092,27 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
             step *= 2
         return any_improved
 
+    def _describe_conflict(self, c: ReplayConflict, msg: String) -> String:
+        var out = String(
+            "Flaky: Inconsistent results from replaying a test case!",
+            c,
+            (
+                "\nThe test ran twice on the same choices and ended"
+                " differently, so it may depend on state outside its"
+                " inputs, such as a captured mutable variable or the clock."
+            ),
+        )
+        if c.last == Status.INTERESTING:
+            var earlier = self.interesting_errors.get(c.last_origin, String())
+            if earlier.byte_length() > 0:
+                out += String("\nThe earlier error: ", earlier)
+        if c.this == Status.INTERESTING:
+            out += String("\nThe later error: ", msg)
+        return out^
+
     def check_flaky(self) raises:
-        """Raise if data generation was found to be non-deterministic."""
+        """Raise if data generation or the test was found to be
+        non-deterministic."""
         if self.flaky_strategy.byte_length() > 0:
             raise Error(
                 String(
@@ -1100,6 +1129,8 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
                     ),
                 )
             )
+        if self.flaky_replay.byte_length() > 0:
+            raise Error(self.flaky_replay)
 
     def _generate_and_target(mut self) raises:
         """The generate and target phases."""

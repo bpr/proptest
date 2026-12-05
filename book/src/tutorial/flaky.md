@@ -43,6 +43,26 @@ A deadline failure that passes on replay is reported as a flaky deadline:
 an example exceeded the deadline once, but not again. For timing-sensitive
 tests, disable the deadline (`deadline=None`) or raise it.
 
+### A test case that ends differently
+
+proptest's tree also records how each test case ended: passed, rejected by
+`assume`, or failed, and where. When it runs the same choices again, for
+instance while shrinking, and the test ends another way, the outcome
+depends on more than the input, and proptest stops:
+
+```text
+Flaky: Inconsistent results from replaying a test case!
+  last: VALID
+  this: INTERESTING from At test_counter.mojo:14:13: AssertionError
+The test ran twice on the same choices and ended differently, ...
+```
+
+The errors from both runs follow. Two kinds of change are left to the
+final replay instead: a failure that later passes (reported as above), and
+failures whose cause can vary between runs of a correct test, namely a
+`DeadlineExceeded`, and a `Timeout` or crash in a child process
+(`fork=True`).
+
 ### Inconsistent data generation
 
 proptest records the choices each test case makes in a tree, so that it

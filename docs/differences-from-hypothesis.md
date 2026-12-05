@@ -376,11 +376,17 @@ machine ran out of memory. With the bounds it stays near 400 MB however
 long it runs. Hypothesis's tests rarely run that many examples that
 large; proptest's fuzz loop also clears the tree at 200,000 nodes. The
 bounds don't affect small search spaces, whose trees stay far smaller.
-Flakiness detection checks the cases Hypothesis checks (choice kind and
-constraints, forcedness, and a run stopping earlier or later than an
-earlier run with the same choices), except that, like Hypothesis, a test
-whose outcome changes (failing, then passing) is left to the replay
-check, which reports it as a flaky *test*.
+Flakiness detection checks the cases Hypothesis checks: choice kind and
+constraints, forcedness, a run stopping earlier or later than an earlier
+run with the same choices, and a run ending differently (another status,
+or a failure in another place), which raises `Flaky: Inconsistent results
+from replaying a test case!` with both errors (Hypothesis's
+`FlakyReplay`). As in Hypothesis, a test case that failed and then passes
+is left to the final replay, which reports it as a flaky *test*. Unlike
+Hypothesis, failures whose origin legitimately varies between runs are
+also left to the final replay: `DeadlineExceeded`, and a `Timeout` or
+`Crash` in a child process (`fork=True`), whose effect can depend on the
+heap.
 
 ### 2.5 Other engine features
 

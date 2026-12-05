@@ -259,7 +259,7 @@ breakpoint. `name` is the test's location.
 | `Insufficient coverage` | A coverage requirement failed under `check_coverage`. |
 | `FailedHealthCheck:` | A health check failed; see [Suppress a health check](../how-to/suppress-healthchecks.md). |
 | `DeadlineExceeded` | An example ran longer than the `deadline`. |
-| `Flaky:` | A failure didn't reproduce, or timings were unreliable. |
+| `Flaky:` | A failure didn't reproduce, a test case ended differently when run again, or timings were unreliable. |
 | `FlakyStrategyDefinition:` | Data generation wasn't deterministic. |
 | `DidNotReproduce:` | The `reproduce=` example no longer fails. |
 | `NoSuchExample` | `find` found no value satisfying its condition. |
