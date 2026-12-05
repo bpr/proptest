@@ -541,15 +541,20 @@ struct ConjectureData(Movable):
         shrink_towards: Int128 = 0,
         forced: Optional[Int128] = None,
         weights: Optional[ArcPointer[List[Float64]]] = None,
+        bias_bounds: Bool = False,
     ) raises -> Int128:
         """Draw an integer in the (optionally bounded) range. `weights`, if
         given, are the probabilities of generating `min_value`,
-        `min_value + 1`, ..., `max_value`."""
+        `min_value + 1`, ..., `max_value`. `bias_bounds` generates the
+        bounds and their neighbors more often (`Constraints.bias_bounds`).
+        """
         var f: Optional[ChoiceValue] = None
         if forced:
             f = ChoiceValue(integer=forced.value())
         var v = self._draw(
-            Constraints.integer(min_value, max_value, shrink_towards, weights),
+            Constraints.integer(
+                min_value, max_value, shrink_towards, weights, bias_bounds
+            ),
             f,
         )
         return v.i

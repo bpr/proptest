@@ -422,11 +422,14 @@ heap.
   summing to less than 1, with the rest of the probability spread over
   the whole range. proptest's are a list of probabilities for
   `min_value`, `min_value + 1`, ..., `max_value`, summing to 1, which is
-  all its users need: `one_of(..., weights=)`, `sampled_from(...,
-  weights=)` and the command choice of `commands()` each pick an index in
-  a small range. As in Hypothesis, weights only change how values are
-  generated: the simplicity order and the shrinker ignore them, and so
-  does the byte reader of `fuzz_one_input` (3.11).
+  what `one_of(..., weights=)`, `sampled_from(..., weights=)` and the
+  command choice of `commands()` need: each picks an index in a small
+  range. Hypothesis's other use, `integers()` favoring its bounds (2, 1, 1
+  and 2 in 128 for `min`, `min + 1`, `max - 1`, `max` when both bounds
+  are given and more than 128 values apart), is the `bias_bounds` flag of
+  an integer choice instead. As in Hypothesis, weights only change how
+  values are generated: the simplicity order and the shrinker ignore them,
+  and so does the byte reader of `fuzz_one_input` (3.11).
 
 ### 2.6 Strings are codepoint lists inside the engine
 

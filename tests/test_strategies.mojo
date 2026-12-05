@@ -69,6 +69,38 @@ def test_integers_of_dtypes() raises:
     assert_equal(find(integers_of[DType.int8](), neg), Int8(-101))
 
 
+def test_integers_favor_their_bounds() raises:
+    # As in Hypothesis, a range with both bounds generates them and their
+    # neighbors more often, so a bug just inside a bound is found.
+    def below_max(x: Int) raises:
+        if x == 99_999:
+            fail("max - 1")
+
+    def run() raises:
+        given(
+            integers(1000, 100_000),
+            below_max,
+            Settings(database=None, seed=UInt64(1), max_examples=1000),
+        )
+
+    var msg = expect_failure(run)
+    assert_true("given(99999)" in msg, msg)
+
+    def above_min(x: UInt16) raises:
+        if x == 30_001:
+            fail("min + 1")
+
+    def run16() raises:
+        given(
+            integers_of[DType.uint16](UInt16(30_000), UInt16(60_000)),
+            above_min,
+            Settings(database=None, seed=UInt64(1), max_examples=1000),
+        )
+
+    var msg16 = expect_failure(run16)
+    assert_true("given(30001)" in msg16, msg16)
+
+
 def test_invalid_integer_bounds_raise() raises:
     var raised = False
     try:

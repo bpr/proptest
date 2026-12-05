@@ -145,6 +145,21 @@ def test_strings_floats_and_weights_cross_the_log() raises:
     assert_true("given('z', 2.0, 3)" in msg, msg)
 
 
+def test_favored_bounds_cross_the_log() raises:
+    # integers() with both bounds draws under `bias_bounds`, which the
+    # child's log must carry back with the rest of the constraints
+    def prop(x: Int) raises:
+        if x >= 900:
+            crash(11)
+
+    var msg = String()
+    try:
+        given(integers(0, 1000), prop, forked())
+    except e:
+        msg = String(e)
+    assert_true("given(900)" in msg, msg)
+
+
 def test_a_crash_reproduces_from_its_blob() raises:
     def prop(x: Int) raises:
         if x >= 1000:

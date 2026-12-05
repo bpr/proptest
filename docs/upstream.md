@@ -74,13 +74,13 @@ They come first.
   (`datatree.py:1170-1184`). proptest's tree now does the same
   (`DataTree.conflict`, raised by `ConjectureRunner.check_flaky`), also
   exempting deadlines, timeouts and crashes (differences 2.4).
-- **H2. Bounded integers favor their bounds.** For a range wider than
-  127, Hypothesis weights `start`, `start+1`, `end-1`, `end` at 2, 1, 1,
-  2 in 128 (`strategies/_internal/numbers.py:71-88`). proptest's
-  `Integers` and `ScalarIntegers` draw unweighted
-  (`strategies/core.mojo:65,103`), because `weights` covers the whole
-  range (`data.mojo:545`). Needs a sparse form of weights, or an
-  endpoint branch in `Provider.draw_integer`. Small. See also G1.
+- **H2. Bounded integers favor their bounds.** *Done 2026-12-04.* For a
+  range wider than 127, Hypothesis weights `start`, `start+1`, `end-1`,
+  `end` at 2, 1, 1, 2 in 128 (`strategies/_internal/numbers.py:71-88`).
+  proptest's `integers()` and `integers_of()` now do the same when given
+  both bounds, through `Constraints.bias_bounds` (differences 2.5).
+  Bounds left out default to the type's limits, which aren't favored:
+  that's for G1's "interesting values".
 - **H3. `recursive()` retries instead of rejecting.** Hypothesis redraws
   when a draw exceeds `max_leaves`, and has `min_leaves`
   (`strategies/_internal/recursive.py:173-194`). proptest's

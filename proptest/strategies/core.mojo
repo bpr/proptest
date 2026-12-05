@@ -57,15 +57,33 @@ struct Integers(Copyable, Strategy):
     comptime Value = Int
     var min_value: Int
     var max_value: Int
+    var bias_bounds: Bool
+    """Generate the bounds and their neighbors more often (when the user
+    gave both bounds; see `_bias_bounds`)."""
 
-    def __init__(out self, min_value: Int, max_value: Int):
+    def __init__(
+        out self, min_value: Int, max_value: Int, bias_bounds: Bool = False
+    ):
         self.min_value = min_value
         self.max_value = max_value
+        self.bias_bounds = bias_bounds
 
     def do_draw(self, mut data: ConjectureData) raises -> Int:
         return Int(
-            data.draw_integer(Int128(self.min_value), Int128(self.max_value))
+            data.draw_integer(
+                Int128(self.min_value),
+                Int128(self.max_value),
+                bias_bounds=self.bias_bounds,
+            )
         )
+
+
+def _bias_bounds(bounded: Bool, lo: Int128, hi: Int128) -> Bool:
+    """Whether to favor the bounds of a range: as in Hypothesis, when the
+    user gave both and there are more than 128 values. Bounds left out
+    default to the limits of the type, which aren't favored here."""
+    # unsigned, so the difference can't overflow for 128-bit types
+    return bounded and lo <= hi and UInt128(hi) - UInt128(lo) > 127
 
 
 def integers(
@@ -86,7 +104,10 @@ def integers(
                 "): min_value > max_value",
             )
         )
-    return Integers(lo, hi)
+    var bias = _bias_bounds(
+        Bool(min_value) and Bool(max_value), Int128(lo), Int128(hi)
+    )
+    return Integers(lo, hi, bias)
 
 
 struct ScalarIntegers[dtype: DType](Copyable, Strategy):
@@ -95,13 +116,24 @@ struct ScalarIntegers[dtype: DType](Copyable, Strategy):
     comptime Value = Scalar[Self.dtype]
     var min_value: Int128
     var max_value: Int128
+    var bias_bounds: Bool
+    """Generate the bounds and their neighbors more often (see
+    `_bias_bounds`)."""
 
-    def __init__(out self, min_value: Int128, max_value: Int128):
+    def __init__(
+        out self,
+        min_value: Int128,
+        max_value: Int128,
+        bias_bounds: Bool = False,
+    ):
         self.min_value = min_value
         self.max_value = max_value
+        self.bias_bounds = bias_bounds
 
     def do_draw(self, mut data: ConjectureData) raises -> Scalar[Self.dtype]:
-        var v = data.draw_integer(self.min_value, self.max_value)
+        var v = data.draw_integer(
+            self.min_value, self.max_value, bias_bounds=self.bias_bounds
+        )
         return Scalar[Self.dtype](v)
 
 
@@ -122,7 +154,8 @@ def integers_of[
     )
     if lo > hi:
         raise Error("InvalidArgument: integers_of: min_value > max_value")
-    return ScalarIntegers[dtype](lo, hi)
+    var bias = _bias_bounds(Bool(min_value) and Bool(max_value), lo, hi)
+    return ScalarIntegers[dtype](lo, hi, bias)
 
 
 # ===----------------------------------------------------------------------=== #

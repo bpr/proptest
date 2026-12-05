@@ -39,7 +39,7 @@ one choice, which the shrinker can then simplify.
 
 | Method | Choice |
 |---|---|
-| `draw_integer(min_value=, max_value=, *, shrink_towards=0, forced=, weights=) -> Int128` | An integer, in the range if given. Shrinks towards `shrink_towards`. `weights` are the probabilities of each value in the range. |
+| `draw_integer(min_value=, max_value=, *, shrink_towards=0, forced=, weights=, bias_bounds=False) -> Int128` | An integer, in the range if given. Shrinks towards `shrink_towards`. `weights` are the probabilities of each value in the range. `bias_bounds` generates the bounds and their neighbors more often (6 times in 128) in a range of more than 128 values. |
 | `draw_float(min_value=-inf, max_value=inf, *, allow_nan=True, smallest_nonzero_magnitude=, forced=) -> Float64` | A float. |
 | `draw_boolean(p=0.5, *, forced=) -> Bool` | `True` with probability `p`. Shrinks towards `False`. |
 | `draw_bytes(min_size=0, max_size=) -> List[UInt8]` | A byte string. |

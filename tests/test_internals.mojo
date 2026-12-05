@@ -517,6 +517,33 @@ def test_runner_reports_a_test_case_ending_differently() raises:
     assert_true("only fails when run again" in msg, msg)
 
 
+def test_provider_favors_bounds_when_asked() raises:
+    var provider = Provider(Random(7), ArcPointer(Constants()))
+    var biased = Constraints.integer(
+        Int128(-500), Int128(500), bias_bounds=True
+    )
+    var plain = Constraints.integer(Int128(-500), Int128(500))
+    var near = 0  # draws within one of a bound
+    var near_plain = 0
+    for _ in range(12_800):
+        var x = provider.draw_integer(biased)
+        assert_true(-500 <= x and x <= 500)
+        if x <= -499 or x >= 499:
+            near += 1
+        var y = provider.draw_integer(plain)
+        if y <= -499 or y >= 499:
+            near_plain += 1
+    # 6 in 128 expected: about 600
+    assert_true(near > 450 and near < 750, String(near))
+    assert_true(near_plain < 100, String(near_plain))
+    assert_false(biased == plain)
+    # a range too small to need it, or without bounds, is left alone
+    var small = Constraints.integer(Int128(0), Int128(1), bias_bounds=True)
+    for _ in range(100):
+        var z = provider.draw_integer(small)
+        assert_true(z == 0 or z == 1)
+
+
 def _many_draws(mut data: ConjectureData) raises:
     # overruns after about 2950 choices
     for _ in range(5000):

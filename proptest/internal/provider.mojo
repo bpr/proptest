@@ -517,6 +517,24 @@ struct Provider(Movable):
         var ci = self._maybe_constant_index(c, 0.05)
         if ci >= 0:
             return self.constants[].integers[ci]
+        if (
+            c.bias_bounds
+            and c.has_min
+            and c.has_max
+            and c.min_value <= c.max_value
+            and UInt128(c.max_value) - UInt128(c.min_value) > 127
+        ):
+            # Hypothesis's `integers()` weights {min: 2/128, min + 1: 1/128,
+            # max - 1: 1/128, max: 2/128}
+            var r = self.random.below(128)
+            if r < 2:
+                return c.min_value
+            if r < 3:
+                return c.min_value + 1
+            if r < 4:
+                return c.max_value - 1
+            if r < 6:
+                return c.max_value
         var lo: Int128
         var hi: Int128
         comptime BIG = Int128(1) << 126

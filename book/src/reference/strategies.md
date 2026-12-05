@@ -14,7 +14,9 @@ integers(min_value: Optional[Int] = None, max_value: Optional[Int] = None) raise
 ```
 
 `Int` values in `[min_value, max_value]`. Omitted bounds are the limits of
-`Int`. Shrinks towards 0, or the bound nearest 0.
+`Int`. Shrinks towards 0, or the bound nearest 0. Given both bounds, more
+than 128 values apart, it generates each bound and its neighbor more often
+(about 1 time in 20 together), since off-by-one bugs live there.
 
 ### `integers_of`
 
@@ -24,7 +26,8 @@ integers_of[dtype: DType](min_value: Optional[Scalar[dtype]] = None,
 ```
 
 Integers of any integer `DType` (`UInt8`, `Int32`, `UInt64`, ...),
-defaulting to the type's full range.
+defaulting to the type's full range. Favors explicit bounds as `integers`
+does.
 
 ### `floats`
 

@@ -185,6 +185,10 @@ struct Constraints(Copyable, Equatable, Writable):
     var shrink_towards: Int128
     var weights: Optional[ArcPointer[List[Float64]]]
     """Probabilities of `min_value`, `min_value + 1`, ..., or None."""
+    var bias_bounds: Bool
+    """Generate `min_value`, `min_value + 1`, `max_value - 1` and
+    `max_value` more often (2, 1, 1 and 2 times in 128), as Hypothesis's
+    `integers()` does for a range of more than 128 values."""
     # float
     var fmin: Float64
     var fmax: Float64
@@ -205,6 +209,7 @@ struct Constraints(Copyable, Equatable, Writable):
         self.max_value = 0
         self.shrink_towards = 0
         self.weights = None
+        self.bias_bounds = False
         self.fmin = neg_inf()
         self.fmax = pos_inf()
         self.allow_nan = True
@@ -220,9 +225,11 @@ struct Constraints(Copyable, Equatable, Writable):
         max_value: Optional[Int128] = None,
         shrink_towards: Int128 = 0,
         weights: Optional[ArcPointer[List[Float64]]] = None,
+        bias_bounds: Bool = False,
     ) -> Self:
         var c = Self(INTEGER)
         c.weights = weights
+        c.bias_bounds = bias_bounds
         if min_value:
             c.has_min = True
             c.min_value = min_value.value()
@@ -288,6 +295,7 @@ struct Constraints(Copyable, Equatable, Writable):
                 and (not self.has_max or self.max_value == other.max_value)
                 and self.shrink_towards == other.shrink_towards
                 and _same_weights(self.weights, other.weights)
+                and self.bias_bounds == other.bias_bounds
             )
         if self.kind == FLOAT:
             return (
@@ -317,7 +325,10 @@ struct Constraints(Copyable, Equatable, Writable):
                 writer.write(self.max_value)
             else:
                 writer.write("None")
-            writer.write(", shrink_towards: ", self.shrink_towards, "}")
+            writer.write(", shrink_towards: ", self.shrink_towards)
+            if self.bias_bounds:
+                writer.write(", bias_bounds: True")
+            writer.write("}")
         elif self.kind == FLOAT:
             writer.write(
                 "{min_value: ",
