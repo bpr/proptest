@@ -21,7 +21,7 @@ no alternative backends.
 """
 
 from std.memory import ArcPointer
-from std.collections import Dict
+from std.collections import Dict, Set
 from std.time import perf_counter_ns
 from std.hash import hash
 
@@ -31,6 +31,8 @@ from proptest.internal.choice import (
     Constraints,
     INTEGER,
     FLOAT,
+    BOOLEAN,
+    BYTES,
     sort_key_less,
     choice_permitted,
 )
@@ -45,6 +47,8 @@ from proptest.internal.data import (
 )
 from proptest.internal.provider import Provider, Constants
 from proptest.internal.random import Random
+from proptest.internal.shrinking import find_integer
+from proptest.internal.floats import neg_inf
 from proptest.settings import Settings, Verbosity, HealthCheck
 from proptest.database import (
     ExampleDatabase,
@@ -230,6 +234,16 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
     var stats: Statistics
     var collecting_stats: Bool
     """Count test cases into `stats` (only in the generate phase)."""
+    var next_optimize_at: Int
+    """The valid test case count at which the next targeting pass runs
+    (Hypothesis's `_next_optimise_at`; `Int.max` for never)."""
+    var target_valid_spent: Int
+    """Valid test cases spent in targeting passes so far."""
+    var scores_at_last_pass: Optional[Dict[String, Float64]]
+    """The best score of each target when the last pass ended."""
+    var target_max_valid: Int
+    """The current pass stops at this many valid test cases (-1: no
+    limit but the run's)."""
     var coverage_next_check: Int
     var coverage_verdict: Int
     var fork_warned: Bool
@@ -311,6 +325,10 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
         self.invalid_reasons = Dict[String, Int]()
         self.stats = Statistics()
         self.collecting_stats = False
+        self.next_optimize_at = Int.max
+        self.target_valid_spent = 0
+        self.scores_at_last_pass = None
+        self.target_max_valid = -1
         self.coverage_next_check = max(settings.max_examples, 100)
         self.coverage_verdict = COVERAGE_UNDECIDED
         self.fork_warned = False
@@ -942,11 +960,19 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
                 " inputs and to shrink failing ones. (suppress with"
                 " HealthCheck.large_base_example)"
             )
-        var next_optimize_at = max(self.settings.max_examples // 2, 10)
         # Hypothesis's "small examples first": early test cases are limited
         # to a few times the size of the simplest completion of their prefix,
         # so simple bugs are found with simple inputs.
         var small_cap = min(self.settings.max_examples // 10, 50)
+        # Targeting: with a small budget, one pass halfway through, which
+        # runs to the end of the budget; with a large one, passes that start
+        # early and alternate with generation (see `_should_optimize_now`).
+        if self.settings.max_examples < 1000:
+            self.next_optimize_at = max(
+                self.settings.max_examples // 2, small_cap + 1, 10
+            )
+        else:
+            self.next_optimize_at = max(200, small_cap + 1)
         var consecutive_zero_extend_invalid = 0
         self.collecting_stats = True
         while self.should_generate_more():
@@ -982,19 +1008,11 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
             var result = self.test_function(data)
             self._health_check()
             self.generate_mutations_from(result)
-            if (
-                self.settings.phases.target
-                and len(self.best_targets) > 0
-                and len(self.interesting) == 0
-                and self.valid_count >= next_optimize_at
-            ):
+            if len(self.interesting) == 0 and self._should_optimize_now():
                 # hill climbing would skew the statistics
                 self.collecting_stats = False
-                self.optimize_targets(max_calls=self.settings.max_examples)
+                self._run_optimize_pass()
                 self.collecting_stats = True
-                next_optimize_at = self.valid_count + max(
-                    self.settings.max_examples // 2, 10
-                )
         self.collecting_stats = False
         if self.tree.is_exhausted() or self.consecutive_duplicates > max(
             100, 2 * self.settings.max_examples
@@ -1086,41 +1104,300 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
             else:
                 failed += 1
 
-    def optimize_targets(mut self, max_calls: Int):
-        """Hill-climb each target score (port of `Optimiser.hill_climb`):
-        repeatedly nudge individual integer and float choices of the best
-        example in the direction that increases its score."""
-        var labels = List[String]()
-        for k in self.best_targets.keys():
-            labels.append(k)
-        var budget_end = self.call_count + max_calls
-        for label in labels:
-            var improved = True
-            while improved and self.call_count < budget_end:
-                improved = False
-                if len(self.interesting) > 0 or self._stopped():
-                    return
-                var best: Result
-                try:
-                    best = self.best_targets[label]
-                except:
+    def _should_optimize_now(self) -> Bool:
+        """Whether to run a targeting pass now (Hypothesis's
+        `_should_optimise_now`)."""
+        if not self.settings.phases.target:
+            return False
+        if self.valid_count >= self.next_optimize_at:
+            return True
+        # after the first pass, with a large budget left, run another as
+        # soon as generation beats a score
+        if (
+            not self.scores_at_last_pass
+            or self.settings.max_examples < 1000
+            or self.target_valid_spent >= self.settings.max_examples // 2
+        ):
+            return False
+        ref last = self.scores_at_last_pass.value()
+        for item in self.best_targets.items():
+            var score = self._score(item.value, item.key)
+            if score and score.value() > last.get(item.key, neg_inf()):
+                return True
+        return False
+
+    def _run_optimize_pass(mut self) raises:
+        """Run one targeting pass, then schedule the next (Hypothesis's
+        `_run_optimise_pass`): half of `max_examples` at most goes to
+        targeting."""
+        var max_valid = -1
+        if self.settings.max_examples >= 1000:
+            var remaining = (
+                self.settings.max_examples // 2 - self.target_valid_spent
+            )
+            max_valid = self.valid_count + min(
+                max(200, remaining // 4), remaining
+            )
+        var start_valid = self.valid_count
+        var improved = False
+        try:
+            improved = self.optimize_targets(max_valid=max_valid)
+        finally:
+            var spent = self.valid_count - start_valid
+            self.target_valid_spent += spent
+            # alternate with generation, for as long as passes improve and
+            # the budget lasts
+            if (
+                max_valid >= 0
+                and improved
+                and self.target_valid_spent < self.settings.max_examples // 2
+            ):
+                self.next_optimize_at = self.valid_count + spent
+            else:
+                self.next_optimize_at = Int.max
+            var scores = Dict[String, Float64]()
+            for item in self.best_targets.items():
+                var score = self._score(item.value, item.key)
+                if score:
+                    scores[item.key] = score.value()
+            self.scores_at_last_pass = scores^
+
+    def _targeting_done(mut self) -> Bool:
+        """Whether the current targeting pass must stop: Hypothesis stops it
+        when the run ends (`test_function`'s limits)."""
+        if len(self.interesting) > 0 or not self.should_generate_more():
+            return True
+        return (
+            self.target_max_valid >= 0
+            and self.valid_count >= self.target_max_valid
+        )
+
+    def optimize_targets(mut self, max_valid: Int = -1) raises -> Bool:
+        """Hill-climb each target's best test case, with more improvements
+        allowed each round, until a round improves nothing and makes no
+        test calls (Hypothesis's `optimise_targets`). Stops early at
+        `max_valid` valid test cases, if it isn't -1. Returns whether
+        anything improved. The Pareto front is optimized afterwards, in
+        `proptest.core`."""
+        self.target_max_valid = max_valid
+        var improved = False
+        var max_improvements = 10
+        while True:
+            var prev_calls = self.call_count
+            var any_improvements = False
+            var labels = List[String]()
+            for k in self.best_targets.keys():
+                labels.append(k)
+            for label in labels:
+                if self._targeting_done():
+                    return improved
+                var start = self.best_targets.get(label)
+                if not start:
+                    continue
+                if self._hill_climb(label, start.value(), max_improvements) > 0:
+                    any_improvements = True
+                    improved = True
+            if len(self.interesting) > 0:
+                break
+            max_improvements *= 2
+            if any_improvements:
+                continue
+            if prev_calls == self.call_count:
+                break
+        return improved
+
+    def _hill_climb(
+        mut self, label: String, var current: Result, max_improvements: Int
+    ) raises -> Int:
+        """Raise `label`'s score from `current` (port of
+        `Optimiser.hill_climb`): from the last choice back, find how far
+        each integer, float, boolean or bytes choice can move up, then
+        down, while the score doesn't fall. Moves that keep the score are
+        taken if the test case doesn't grow. Starts again from the end after
+        each change, skipping choices already tried. Returns the number of
+        improvements."""
+        var improvements = 0
+        var examined = Set[Int]()
+        var prev_id = -1
+        var i = len(current[].nodes) - 1
+        while i >= 0 and improvements <= max_improvements:
+            if self._targeting_done():
+                break
+            if current[].id != prev_id:
+                i = len(current[].nodes) - 1
+                prev_id = current[].id
+            if i in examined:
+                i -= 1
+                continue
+            examined.add(i)
+            var kind = current[].nodes[i].value.kind
+            if kind != INTEGER and kind != FLOAT and kind != BOOLEAN:
+                # bytes as a big-endian number, which Int128 holds
+                if kind != BYTES or len(current[].nodes[i].value.seq) > 15:
+                    continue
+            var at = i
+
+            def up(
+                k: Int,
+            ) raises {
+                mut self, mut current, mut improvements, at, label
+            } -> Bool:
+                return self._attempt_replace(
+                    label, current, improvements, at, k
+                )
+
+            def down(
+                k: Int,
+            ) raises {
+                mut self, mut current, mut improvements, at, label
+            } -> Bool:
+                return self._attempt_replace(
+                    label, current, improvements, at, -k
+                )
+
+            # whether the score rises or falls with the choice is unknown
+            _ = find_integer(up)
+            _ = find_integer(down)
+        return improvements
+
+    def _run_extended(mut self, choices: List[ChoiceValue]) -> Result:
+        """`cached_test_function(choices, extend=-1)`, but reusing the result
+        when `choices` already decide how the test case ends, and caching
+        the result under the choices it made (as Hypothesis's cache does
+        for every extended call). Without this, retrying a move the climber
+        made before costs a test call and restarts the climb."""
+        try:
+            if choices in self.cache:
+                var cached = self.cache[choices]
+                if cached[].status != Status.OVERRUN:
+                    return cached^
+            var used = self.tree.simulate(choices)
+            if used and used.value() in self.cache:
+                return self.cache[used.value()]
+        except:
+            pass
+        var result = self.cached_test_function(choices, extend=-1)
+        if result[].status != Status.OVERRUN:
+            var made = result[].choices()
+            if made not in self.cache and not self._cache_full(len(made)):
+                self._cache_add(made^, result)
+        return result^
+
+    def _consider_for_target(
+        self,
+        r: Result,
+        label: String,
+        mut current: Result,
+        mut improvements: Int,
+    ) -> Bool:
+        """Take `r` as the climb's current test case if its score is higher,
+        or the same without more choices (`Optimiser.consider_new_data`)."""
+        if r[].status < Status.VALID:
+            return False
+        var s = self._score(r, label)
+        var c = self._score(current, label)
+        var score = s.value() if s else neg_inf()
+        var now = c.value() if c else neg_inf()
+        if score < now:
+            return False
+        if score > now:
+            improvements += 1
+            current = r
+            return True
+        if len(r[].nodes) <= len(current[].nodes):
+            current = r
+            return True
+        return False
+
+    def _attempt_replace(
+        mut self,
+        label: String,
+        mut current: Result,
+        mut improvements: Int,
+        i: Int,
+        k: Int,
+    ) -> Bool:
+        """Try choice `i` of the current test case "k larger"
+        (`Optimiser.hill_climb.attempt_replace`)."""
+        # don't drive an unbounded score up forever
+        if abs(k) > (1 << 20) or i >= len(current[].nodes):
+            return False
+        if self._targeting_done():
+            return False
+        ref node = current[].nodes[i]
+        if node.was_forced:
+            return False
+        var v = node.value.copy()
+        if v.kind == INTEGER:
+            v.i += Int128(k)
+        elif v.kind == FLOAT:
+            v.f += Float64(k)
+        elif v.kind == BOOLEAN:
+            if abs(k) > 1:
+                return False
+            v.i = 1 if k == 1 else 0
+        elif v.kind == BYTES:
+            var n = Int128(0)
+            for b in v.seq:
+                n = n * 256 + Int128(b)
+            n += Int128(k)
+            # not below zero, and not shorter (b"01" stays two bytes)
+            if n < 0:
+                return False
+            var digits = List[UInt32]()
+            while n > 0:
+                digits.append(UInt32(n % 256))
+                n //= 256
+            if len(digits) > 16:
+                return False
+            var seq = List[UInt32]()
+            for _ in range(len(v.seq) - len(digits)):
+                seq.append(0)
+            for j in range(len(digits)):
+                seq.append(digits[len(digits) - 1 - j])
+            v.seq = seq^
+        else:
+            return False
+        if not choice_permitted(v, node.constraints):
+            return False
+        for _ in range(3):
+            var choices = current[].choices()
+            var attempt_choices = choices.copy()
+            attempt_choices[i] = v.copy()
+            var attempt = self._run_extended(attempt_choices)
+            if self._consider_for_target(attempt, label, current, improvements):
+                return True
+            if attempt[].status == Status.OVERRUN:
+                return False
+            if len(attempt[].nodes) == len(current[].nodes):
+                return False
+            # the change altered the size of a span around the choice: try
+            # the new span's choices in place of the old one's
+            var spans = current[].spans.copy()
+            var new_spans = attempt[].spans.copy()
+            var new_choices = attempt[].choices()
+            for j in range(len(spans)):
+                if spans[j].start >= i + 1:
                     break
-                var n = len(best[].nodes)
-                for i in range(n):
-                    if (
-                        self.call_count >= budget_end
-                        or len(self.interesting) > 0
-                    ):
-                        return
-                    ref node = best[].nodes[i]
-                    if node.was_forced:
-                        continue
-                    var kind = node.value.kind
-                    if kind != INTEGER and kind != FLOAT:
-                        continue
-                    for sign in [1, -1]:
-                        if self._climb(label, i, sign):
-                            improved = True
+                if spans[j].end <= i or j >= len(new_spans):
+                    continue
+                if spans[j].choice_count() == new_spans[j].choice_count():
+                    continue
+                var spliced = List[ChoiceValue]()
+                for c in range(i):
+                    spliced.append(choices[c].copy())
+                for c in range(new_spans[j].start, new_spans[j].end):
+                    spliced.append(new_choices[c].copy())
+                for c in range(spans[j].end, len(choices)):
+                    spliced.append(choices[c].copy())
+                if self._consider_for_target(
+                    self.cached_test_function(spliced),
+                    label,
+                    current,
+                    improvements,
+                ):
+                    return True
+        return False
 
     def _score(self, r: Result, label: String) -> Optional[Float64]:
         try:
@@ -1129,44 +1406,6 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
         except:
             pass
         return None
-
-    def _climb(mut self, label: String, i: Int, sign: Int) -> Bool:
-        """Try moving choice `i` of the best example by increasing steps
-        (k = 1, 2, 4, ...) in direction `sign` while the score improves."""
-        var any_improved = False
-        var step = 1
-        while step < (1 << 62):
-            var best: Result
-            try:
-                best = self.best_targets[label]
-            except:
-                return any_improved
-            if i >= len(best[].nodes):
-                return any_improved
-            var old_score = self._score(best, label)
-            if not old_score:
-                return any_improved
-            ref node = best[].nodes[i]
-            var v = node.value.copy()
-            if v.kind == INTEGER:
-                v.i += Int128(sign * step)
-            elif v.kind == FLOAT:
-                v.f += Float64(sign * step)
-            else:
-                return any_improved
-            if not choice_permitted(v, node.constraints):
-                return any_improved
-            var choices = best[].choices()
-            choices[i] = v^
-            var r = self.cached_test_function(choices, extend=8)
-            if r[].status == Status.INTERESTING:
-                return True
-            var s = self._score(r, label)
-            if not s or s.value() <= old_score.value():
-                return any_improved
-            any_improved = True
-            step *= 2
-        return any_improved
 
     def _describe_conflict(self, c: ReplayConflict, msg: String) -> String:
         var out = String(
@@ -1211,12 +1450,15 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
     def _generate_and_target(mut self) raises:
         """The generate and target phases."""
         self.generate_new_examples()
+        # targeting normally runs within generation; on its own only when
+        # generation is off (as in Hypothesis)
         if (
-            self.settings.phases.target
+            not self.settings.phases.generate
+            and self.settings.phases.target
             and len(self.best_targets) > 0
             and len(self.interesting) == 0
         ):
-            self.optimize_targets(max_calls=self.settings.max_examples)
+            _ = self.optimize_targets()
 
     def _use_workers(self) -> Bool:
         return (

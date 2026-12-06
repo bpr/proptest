@@ -116,7 +116,8 @@ They come first.
   - (d) One shrinking time limit for the whole run, with a warning when
     it's hit (`engine.py:775-789`); proptest's 300 s restarts per
     failure and stops silently (`internal/shrinker.mojo:327-330`).
-- **H7. Targeting schedule and hill climber.** Hypothesis caps
+- **H7. Targeting schedule and hill climber.** *Done 2026-12-05*
+  (differences 2.5). Hypothesis caps
   targeting at half of `max_examples`, and its climber walks backwards,
   refines with a binary search, accepts equal scores that don't grow the
   test case, and climbs booleans and bytes too (`engine.py:1549-1595`,

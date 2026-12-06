@@ -592,6 +592,22 @@ def test_shrinking_stops_at_the_runs_time_limit() raises:
     assert_true(sh.runner.shrink_time_exceeded)
 
 
+def test_targeting_stays_within_the_budget() raises:
+    # as in Hypothesis, with fewer than 1000 examples one targeting pass
+    # runs halfway through and ends with the run: an unbounded score
+    # doesn't buy extra test cases
+    def climb(mut data: ConjectureData) raises:
+        var x = data.draw(integers())
+        data.target(Float64(x))
+
+    var runner = ConjectureRunner(
+        climb, Settings(database=None, max_examples=100)
+    )
+    runner.run()
+    assert_true(runner.valid_count <= 102, String(runner.valid_count))
+    assert_true(runner.scores_at_last_pass, "no targeting pass ran")
+
+
 def test_provider_favors_bounds_when_asked() raises:
     var provider = Provider(Random(7), ArcPointer(Constants()))
     var biased = Constraints.integer(

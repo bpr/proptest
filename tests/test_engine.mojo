@@ -325,6 +325,26 @@ def test_targeting_finds_rare_large_values() raises:
     assert_true("found a huge value" in msg, msg)
 
 
+def test_targeting_climbs_booleans() raises:
+    # Hypothesis's hill climber moves booleans too: twenty True draws in a
+    # row are 1 in a million at random, but each can be climbed to True
+    def prop(mut data: ConjectureData) raises:
+        var n = 0
+        for _ in range(20):
+            if data.draw(booleans()):
+                n += 1
+        data.target(Float64(n))
+        if n == 20:
+            fail("all true")
+
+    var msg = String()
+    try:
+        given_data(prop, Settings(database=None, max_examples=200))
+    except e:
+        msg = String(e)
+    assert_true("all true" in msg, msg)
+
+
 def test_given_data_reports_labeled_draws() raises:
     def prop(mut data: ConjectureData) raises:
         var flag = data.draw(booleans(), "flag")

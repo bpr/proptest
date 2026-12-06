@@ -434,6 +434,22 @@ heap.
   to five times its size, chosen through the tree so it is never a repeat.
   Overruns caused by that limit don't count towards the `data_too_large`
   health check.
+- **Targeting is ported**: Hypothesis's schedule (at most half of
+  `max_examples` goes to targeting; below 1000 examples, one pass from
+  halfway to the end of the run) and its hill climber (`Optimiser`:
+  from the last choice back, `find_integer` up and down on integers,
+  floats, booleans and byte strings, equal scores accepted if the test
+  case doesn't grow, and a span that changed size spliced back in).
+  Three differences remain:
+  - Byte strings longer than 15 bytes aren't climbed, since proptest
+    treats them as an `Int128`.
+  - Hypothesis runs the Pareto optimization within its targeting rounds,
+    when a round improves nothing. proptest runs it once, after
+    generation, where the shrinker it needs is available.
+  - The climber reuses a result when the choices it tries already decide
+    the test case, as Hypothesis's cache does for any call. proptest's
+    other callers that extend a test case still run the test, so that
+    the fuzz loop, which counts test calls, always makes progress.
 - **The Pareto front is ported** (`internal/pareto.mojo`): with a
   database, the engine keeps an approximate front of non-dominated
   targeted test cases, saves it under the test's key plus `.pareto`,
