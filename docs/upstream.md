@@ -209,7 +209,14 @@ motivating example for most.
   libhegel's moves before this matched proptest's `IntegerShrinker.run`
   (`internal/shrinking.mojo:94-109`), and its changelog reports them
   stalling at 78 for "a multiple of 6" and at 61,000 for "a multiple of
-  1000" (unchecked in proptest). Small.
+  1000". Checked 2026-12-05, and proptest is worse than that report:
+  started at 78 (multiples of 6 in [0, 100]) the shrinker stays at 78,
+  and at 61,000 (multiples of 1000 in [0, 10^9]) at 61,000; from
+  976,000,000 it stops at 7,625,000. With `find` over 200 seeds, 142
+  runs miss 6 (stopping at 18, 30, 42, 78, 90, ...; libhegel reported 1
+  in 25) and 198 miss 1000 (164 at 15,625,000). Hypothesis 6.170.29
+  stops at the same three values from those starts, and misses 130 of
+  200 and 158 of 200. Small.
 - **S4. Duplicates earlier, and in subgroups.** Run duplicate shrinking
   second, and when a group won't move together, retry it split by
   constraints and with each member left out (`shrinker/mod.rs:676-707`,
