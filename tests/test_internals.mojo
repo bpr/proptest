@@ -5,8 +5,10 @@
 from std.testing import TestSuite, assert_equal, assert_true, assert_false
 from std.memory import ArcPointer
 from std.math import isnan, floor
+from std.os import getenv, setenv, unsetenv
 
 from proptest import *
+from proptest.settings import is_in_ci
 from proptest.internal.choice import (
     ChoiceValue,
     Constraints,
@@ -650,6 +652,101 @@ def test_result_cache_holds_a_bounded_number_of_choices() raises:
         _ = runner.test_function(data)
         assert_true(runner.cache_choices <= CACHE_CHOICES)
     assert_true(len(runner.cache) < 200, String(len(runner.cache)))
+
+
+# --- the CI profile and PROPTEST_* values ----------------------------------
+
+
+def _set_env(name: String, value: Optional[String]):
+    """Set `name` to `value`, or unset it if `value` is None."""
+    if value:
+        _ = setenv(name, value.value())
+    else:
+        _ = unsetenv(name)
+
+
+def _saved_env(name: String) -> Optional[String]:
+    var v = getenv(name, "\x00unset")
+    if v == "\x00unset":
+        return None
+    return v^
+
+
+def test_ci_profile_changes_only_defaults() raises:
+    var saved_profile = _saved_env("PROPTEST_PROFILE")
+    var saved_db = _saved_env("PROPTEST_DATABASE")
+    var saved_ci = _saved_env("CI")
+    try:
+        _ = unsetenv("PROPTEST_DATABASE")
+        _ = setenv("PROPTEST_PROFILE", "ci")
+        var s = Settings().with_env_overrides()
+        assert_false(Bool(s.database))
+        assert_false(Bool(s.deadline))
+        assert_true(s.print_blob)
+        assert_true(s.suppressed(HealthCheck.too_slow))
+        assert_equal(s.seed, None)
+        assert_false(s.derandomize)
+        # Settings made in the code win ...
+        var own = Settings(database=String("db"), deadline=50.0)
+        var t = own.with_env_overrides()
+        assert_equal(t.database.value(), "db")
+        assert_equal(t.deadline.value(), 50.0)
+        # ... and so does a PROPTEST_* variable
+        _ = setenv("PROPTEST_DATABASE", "/tmp/somewhere")
+        assert_equal(
+            Settings().with_env_overrides().database.value(), "/tmp/somewhere"
+        )
+        _ = setenv("PROPTEST_DATABASE", ".proptest/examples")
+        assert_equal(
+            Settings().with_env_overrides().database.value(),
+            ".proptest/examples",
+        )
+        _ = unsetenv("PROPTEST_DATABASE")
+        # Detected from CI, unless the default profile is asked for
+        _ = setenv("CI", "true")
+        assert_true(is_in_ci())
+        _ = unsetenv("PROPTEST_PROFILE")
+        assert_true(Settings().with_env_overrides().print_blob)
+        _ = setenv("PROPTEST_PROFILE", "default")
+        var d = Settings().with_env_overrides()
+        assert_false(d.print_blob)
+        assert_true(Bool(d.deadline))
+    finally:
+        _set_env("PROPTEST_PROFILE", saved_profile)
+        _set_env("PROPTEST_DATABASE", saved_db)
+        _set_env("CI", saved_ci)
+
+
+def test_malformed_env_values_are_reported() raises:
+    var cases: List[Tuple[String, String]] = [
+        ("PROPTEST_MAX_EXAMPLES", "lots"),
+        ("PROPTEST_MAX_EXAMPLES", "0"),
+        ("PROPTEST_SEED", "-3"),
+        ("PROPTEST_VERBOSITY", "loud"),
+        ("PROPTEST_FORK", "yes"),
+        ("PROPTEST_TIMEOUT", "-5"),
+        ("PROPTEST_TIMEOUT", "soon"),
+        ("PROPTEST_WORKERS", "many"),
+        ("PROPTEST_PROFILE", "fast"),
+    ]
+    for c in cases:
+        var saved = _saved_env(c[0])
+        var msg = String()
+        _ = setenv(c[0], c[1])
+        try:
+            # malformed even though the code's own setting means it's unused
+            _ = Settings(max_examples=7).with_env_overrides()
+        except e:
+            msg = String(e)
+        _set_env(c[0], saved)
+        assert_true("InvalidArgument" in msg, c[0] + "=" + c[1])
+        assert_true(c[0] in msg, msg)
+    # Well-formed values are taken
+    var saved = _saved_env("PROPTEST_FORK")
+    _ = setenv("PROPTEST_FORK", "0")
+    var s = Settings().with_env_overrides()
+    _set_env("PROPTEST_FORK", saved)
+    assert_false(s.fork)
 
 
 def main() raises:

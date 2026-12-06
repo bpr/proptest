@@ -9,4 +9,6 @@ if [ ! -d "$NUMOJO_PARENT/numojo" ]; then
     exit 1
 fi
 export PROPTEST_DATABASE=none
+# The same settings on a CI server as here (no CI profile)
+export PROPTEST_PROFILE=default
 mojo run -I . -I extras -I "$NUMOJO_PARENT" extras/tests/test_numojo.mojo

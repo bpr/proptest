@@ -116,8 +116,13 @@ test leaves at its default, much like loading a Hypothesis profile:
 | `PROPTEST_VERBOSITY` | `verbosity`: `quiet`, `normal`, `verbose`, or `debug` |
 | `PROPTEST_DATABASE` | `database`: a directory, or `none` to disable it |
 
-A value set explicitly in the code wins over the environment. For example,
-a CI job might run every test with more examples and without the database:
+A value set explicitly in the code wins over the environment, and a
+malformed value is an error. On a CI server, proptest also turns off the
+database and the deadline and prints a reproduce blob with each failure
+(see [Run proptest in CI](../how-to/ci.md)).
+
+For example, a nightly job might run every test with more examples and
+without the database:
 
 ```sh
 PROPTEST_MAX_EXAMPLES=1000 PROPTEST_DATABASE=none mojo run -I . tests/test_parser.mojo

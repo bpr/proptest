@@ -12,6 +12,8 @@
 # worst case is PROPTEST_JOBS x PROPTEST_MEM_MAX; raise PROPTEST_JOBS only
 # if that fits in free memory.
 export PROPTEST_DATABASE=none
+# The same settings on a CI server as here (no CI profile)
+export PROPTEST_PROFILE=default
 mem_max="${PROPTEST_MEM_MAX:-8G}"
 capped=()
 if [ "$mem_max" != none ] && systemd-run --user --scope -q true 2> /dev/null; then

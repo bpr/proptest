@@ -124,7 +124,8 @@ They come first.
   `optimiser.py:62-120`). proptest's can spend several times the budget,
   and only doubles, only improves, and only climbs integers and floats
   (`internal/engine.mojo:865-918`, `1003-1083`). Small to medium.
-- **H8. CI profile.** Hypothesis detects CI and uses a `ci` profile
+- **H8. CI profile.** *Done 2026-12-05* (differences, "settings
+  profiles"). Hypothesis detects CI and uses a `ci` profile
   (`_settings.py:411`, `1227-1239`). For proptest: no database, no
   deadline, `print_blob`, `too_slow` suppressed, but keep fresh seeds
   (book `how-to/ci.md` recommends them). Also: report malformed

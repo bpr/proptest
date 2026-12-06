@@ -25,7 +25,7 @@ run() {  # run FILE LABEL [extra mojo flags...]
     local f=$1 label=$2
     shift 2
     total=$((total + 1))
-    if (cd "$out" && PROPTEST_DATABASE=none mojo run -I "$root" "$@" "$f" > "$f.log" 2>&1); then
+    if (cd "$out" && PROPTEST_DATABASE=none PROPTEST_PROFILE=default mojo run -I "$root" "$@" "$f" > "$f.log" 2>&1); then
         echo "ok    $label"
     else
         failed=$((failed + 1))

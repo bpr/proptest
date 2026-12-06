@@ -406,7 +406,11 @@ Hypothesis profile: `PROPTEST_MAX_EXAMPLES`, `PROPTEST_SEED`,
 `PROPTEST_VERBOSITY` (`quiet`/`normal`/`verbose`/`debug`) and
 `PROPTEST_DATABASE` (a directory, or `none`), `PROPTEST_FORK`
 (`1` turns `fork` on), `PROPTEST_TIMEOUT` (milliseconds), and
-`PROPTEST_WORKERS`.
+`PROPTEST_WORKERS`. A malformed value is an `InvalidArgument` error. On a
+CI server (detected as Hypothesis does, from `CI` and similar variables),
+the CI profile also applies: no database, no deadline, `print_blob`, and
+no `too_slow` health check. `PROPTEST_PROFILE` (`ci` or `default`)
+overrides the detection.
 
 With `fork=True` (after Rust proptest), each test case runs in a
 `fork()`ed child, so a test that segfaults, aborts, or fails under

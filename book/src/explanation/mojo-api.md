@@ -51,7 +51,7 @@ parameter types, and each is drawn with `from_type`.
 Hypothesis's settings are a decorator with named profiles. proptest's are a
 `Settings` struct of keyword arguments. Mojo has no global variables, so
 there's no global profile; `PROPTEST_*` environment variables take its
-place.
+place, and Hypothesis's `ci` profile applies by itself on a CI server.
 
 ## State machines number their rules
 

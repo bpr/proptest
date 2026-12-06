@@ -66,9 +66,33 @@ always wins.
 | `PROPTEST_FORK` | `fork` | `1` or `true` |
 | `PROPTEST_TIMEOUT` | `timeout` | milliseconds |
 | `PROPTEST_WORKERS` | `workers` | an integer (0: one per physical core) |
+| `PROPTEST_PROFILE` | the CI profile | `ci` (always apply it) or `default` (never) |
 
-`settings.with_env_overrides()` returns the settings with these applied;
-the test runners call it for you.
+A malformed value, such as `PROPTEST_MAX_EXAMPLES=lots` or
+`PROPTEST_VERBOSITY=loud`, makes the test fail with an `InvalidArgument`
+error naming the variable, even if the test sets that setting itself.
+
+On a CI server, proptest applies a CI profile, after Hypothesis's, to the
+settings a test leaves at their defaults:
+
+| Setting | In CI |
+|---|---|
+| `database` | `None` |
+| `deadline` | `None` |
+| `print_blob` | `True` |
+| `suppress_health_check` | adds `HealthCheck.too_slow` |
+
+A `PROPTEST_*` variable wins over the profile: `PROPTEST_DATABASE=dir`
+keeps a database in CI. Unlike Hypothesis's profile, it doesn't
+derandomize: each CI run still uses a fresh seed. proptest detects CI
+from the variables Hypothesis looks for: `CI` (GitHub Actions, GitLab,
+Travis CI, and most others), `TF_BUILD=true`, `BUILDKITE=true`,
+`CIRCLECI=true`, `CIRRUS_CI=true`, `GITHUB_ACTIONS=true`, `GITLAB_CI`,
+`CODEBUILD_BUILD_ID`, `HEROKU_TEST_RUN_ID`, `TEAMCITY_VERSION`, and
+`bamboo.buildKey`.
+
+`settings.with_env_overrides()` returns the settings with these applied
+(it raises for a malformed value); the test runners call it for you.
 
 ## `Dictionary`
 

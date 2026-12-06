@@ -885,6 +885,16 @@ the same table at run time from `unicodedata` and caches it on disk.
   each batch. With 8 workers it runs about 7 times faster.
 - **Observability output, settings profiles, the pytest plugin, the ghostwriter**: tooling around
   Python's ecosystem. Environment-variable overrides stand in for profiles.
+  The one built-in profile that matters outside Python, `ci`, is ported:
+  on a CI server (detected from the same variables as `is_in_ci`), or with
+  `PROPTEST_PROFILE=ci`, settings left at their defaults get no database,
+  no deadline, `print_blob=True` and `too_slow` suppressed. Unlike
+  Hypothesis's, it doesn't set `derandomize`: fresh seeds let each CI run
+  explore new inputs (the book's CI page recommends them), and the printed
+  blob replays a failure without the seed. A `PROPTEST_*` variable wins
+  over the profile, and `PROPTEST_PROFILE=default` turns it off.
+  A malformed `PROPTEST_*` value raises `InvalidArgument`, as an invalid
+  setting does in Hypothesis, instead of being ignored.
 - **Health checks**: `filter_too_much`, `data_too_large`,
   `large_base_example` and `too_slow` are ported; `function_scoped_fixture`, `differing_executors`,
   `nested_given` and `return_value` are about pytest or Python semantics.

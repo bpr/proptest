@@ -1431,7 +1431,7 @@ def fuzz_target_data[
     settings: Settings = Settings(),
     *,
     location: Optional[SourceLocation] = None,
-) -> FuzzTarget[Tuple[T]]:
+) raises -> FuzzTarget[Tuple[T]]:
     """A fuzz target for a test that draws its own data (as `given_data`)."""
     var loc = location.value() if location else call_location()
 
@@ -1457,7 +1457,7 @@ def fuzz_target[
     settings: Settings = Settings(),
     *,
     location: Optional[SourceLocation] = None,
-) -> FuzzTarget[Tuple[S1, T]]:
+) raises -> FuzzTarget[Tuple[S1, T]]:
     """A fuzz target running `test(x)` for `x` from `s1` (as `given`)."""
     var loc = location.value() if location else call_location()
 
@@ -1491,7 +1491,7 @@ def fuzz_target[
     settings: Settings = Settings(),
     *,
     location: Optional[SourceLocation] = None,
-) -> FuzzTarget[Tuple[S1, S2, T]]:
+) raises -> FuzzTarget[Tuple[S1, S2, T]]:
     """A fuzz target for `test` over two strategies (as `given`)."""
     var loc = location.value() if location else call_location()
 
@@ -1531,7 +1531,7 @@ def fuzz_target[
     settings: Settings = Settings(),
     *,
     location: Optional[SourceLocation] = None,
-) -> FuzzTarget[Tuple[S1, S2, S3, T]]:
+) raises -> FuzzTarget[Tuple[S1, S2, S3, T]]:
     """A fuzz target for `test` over three strategies (as `given`)."""
     var loc = location.value() if location else call_location()
 
@@ -1580,7 +1580,7 @@ def fuzz_target[
     settings: Settings = Settings(),
     *,
     location: Optional[SourceLocation] = None,
-) -> FuzzTarget[Tuple[S1, S2, S3, S4, T]]:
+) raises -> FuzzTarget[Tuple[S1, S2, S3, S4, T]]:
     """A fuzz target for `test` over four strategies (as `given`)."""
     var loc = location.value() if location else call_location()
 
@@ -1643,7 +1643,7 @@ def fuzz_target[
     settings: Settings = Settings(),
     *,
     location: Optional[SourceLocation] = None,
-) -> FuzzTarget[Tuple[S1, S2, S3, S4, S5, T]]:
+) raises -> FuzzTarget[Tuple[S1, S2, S3, S4, S5, T]]:
     """A fuzz target for `test` over five strategies (as `given`)."""
     var loc = location.value() if location else call_location()
 
@@ -1711,7 +1711,7 @@ def fuzz_target[
     settings: Settings = Settings(),
     *,
     location: Optional[SourceLocation] = None,
-) -> FuzzTarget[Tuple[S1, S2, S3, S4, S5, S6, T]]:
+) raises -> FuzzTarget[Tuple[S1, S2, S3, S4, S5, S6, T]]:
     """A fuzz target for `test` over six strategies (as `given`)."""
     var loc = location.value() if location else call_location()
 

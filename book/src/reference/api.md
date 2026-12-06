@@ -68,10 +68,10 @@ set if you use the database.
 ### `fuzz_target`
 
 ```mojo-sig
-fuzz_target(s1, test, settings=Settings()) -> FuzzTarget[...]
-fuzz_target(s1, s2, test, settings=Settings()) -> FuzzTarget[...]
+fuzz_target(s1, test, settings=Settings()) raises -> FuzzTarget[...]
+fuzz_target(s1, s2, test, settings=Settings()) raises -> FuzzTarget[...]
 ...                                        # up to six strategies
-fuzz_target_data(test, settings=Settings()) -> FuzzTarget[...]
+fuzz_target_data(test, settings=Settings()) raises -> FuzzTarget[...]
 ```
 
 Makes a fuzz target from the same arguments as `given` (or

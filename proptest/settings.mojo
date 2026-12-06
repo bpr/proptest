@@ -20,7 +20,12 @@ environment variables (like a Hypothesis settings profile):
 `PROPTEST_MAX_EXAMPLES`, `PROPTEST_SEED`, `PROPTEST_VERBOSITY`
 (`quiet`, `normal`, `verbose`, `debug`), `PROPTEST_DATABASE`
 (a directory, or `none` to disable it), `PROPTEST_FORK` (`1`),
-`PROPTEST_TIMEOUT` (milliseconds), and `PROPTEST_WORKERS`.
+`PROPTEST_TIMEOUT` (milliseconds), and `PROPTEST_WORKERS`; a malformed
+value raises `InvalidArgument`. On a CI server (Hypothesis's `is_in_ci`),
+the CI profile also applies to settings left at their defaults: no
+database, no deadline, `print_blob`, and no `too_slow` health check.
+`PROPTEST_PROFILE` is `ci` to apply it anywhere or `default` to never
+apply it.
 """
 
 from std.os import getenv
@@ -167,6 +172,72 @@ struct Confidence(Copyable, TrivialRegisterPassable, Writable):
 comptime DEFAULT_DATABASE = ".proptest/examples"
 
 
+comptime _UNSET = "\x00unset"
+
+
+def _env(name: String) -> Optional[String]:
+    """The variable's value, or None if it isn't set or is empty."""
+    var v = getenv(name, _UNSET)
+    if v == _UNSET or v.byte_length() == 0:
+        return None
+    return v^
+
+
+def _malformed(name: String, value: String, expected: String) raises -> Never:
+    raise Error(
+        "InvalidArgument: ",
+        name,
+        "=",
+        repr(value),
+        " is malformed: expected ",
+        expected,
+    )
+
+
+def _env_int(
+    name: String, minimum: Int, expected: String
+) raises -> Optional[Int]:
+    """The variable as an integer of at least `minimum`, or None if it
+    isn't set; raises `InvalidArgument` if it isn't such an integer."""
+    var v = _env(name)
+    if not v:
+        return None
+    var n: Int
+    try:
+        n = Int(v.value())
+    except:
+        _malformed(name, v.value(), expected)
+    if n < minimum:
+        _malformed(name, v.value(), expected)
+    return n
+
+
+def is_in_ci() -> Bool:
+    """Whether the process seems to run on a CI server (Hypothesis's
+    `is_in_ci`): one of the variables CI services set is present."""
+    # Variables that CI services set, and the value each must have (empty:
+    # any value), as in Hypothesis's `_CI_VARS`.
+    var ci_vars: List[Tuple[String, String]] = [
+        ("CI", ""),  # GitHub Actions, Travis CI, AppVeyor, and others
+        ("__TOX_ENVIRONMENT_VARIABLE_ORIGINAL_CI", ""),
+        ("TF_BUILD", "true"),  # Azure Pipelines
+        ("bamboo.buildKey", ""),  # Bamboo
+        ("BUILDKITE", "true"),
+        ("CIRCLECI", "true"),
+        ("CIRRUS_CI", "true"),
+        ("CODEBUILD_BUILD_ID", ""),  # AWS CodeBuild
+        ("GITHUB_ACTIONS", "true"),
+        ("GITLAB_CI", ""),
+        ("HEROKU_TEST_RUN_ID", ""),  # Heroku CI
+        ("TEAMCITY_VERSION", ""),
+    ]
+    for var_ in ci_vars:
+        var v = getenv(var_[0], _UNSET)
+        if v != _UNSET and (var_[1] == "" or v == var_[1]):
+            return True
+    return False
+
+
 struct Settings(Copyable, Writable):
     """Configuration for one property-based test."""
 
@@ -291,55 +362,106 @@ struct Settings(Copyable, Writable):
             return max(num_physical_cores(), 1)
         return max(self.workers, 1)
 
-    def with_env_overrides(self) -> Self:
-        """These settings, updated from `PROPTEST_*` environment variables.
+    def with_env_overrides(self) raises -> Self:
+        """These settings, updated from `PROPTEST_*` environment variables
+        and, on a CI server, the CI profile.
 
         Like a Hypothesis settings profile, the environment only changes
         settings that are still at their defaults: a value set explicitly in
-        the code wins."""
+        the code wins. A `PROPTEST_*` variable wins over the CI profile.
+
+        Raises `InvalidArgument` naming the variable if one is malformed,
+        even when the code's own setting means it isn't used."""
         var s = self.copy()
-        var me = getenv("PROPTEST_MAX_EXAMPLES")
-        if me.byte_length() > 0 and s.max_examples == 100:
+        var me = _env_int("PROPTEST_MAX_EXAMPLES", 1, "a positive integer")
+        if me and s.max_examples == 100:
+            s.max_examples = me.value()
+        var seed = _env_int("PROPTEST_SEED", 0, "a non-negative integer")
+        if seed and not s.seed:
+            s.seed = UInt64(seed.value())
+        var v = _env("PROPTEST_VERBOSITY")
+        if v:
+            var level: Verbosity
+            if v.value() == "quiet":
+                level = Verbosity.quiet
+            elif v.value() == "normal":
+                level = Verbosity.normal
+            elif v.value() == "verbose":
+                level = Verbosity.verbose
+            elif v.value() == "debug":
+                level = Verbosity.debug
+            else:
+                _malformed(
+                    "PROPTEST_VERBOSITY",
+                    v.value(),
+                    "quiet, normal, verbose or debug",
+                )
+            if s.verbosity == Verbosity.normal:
+                s.verbosity = level
+        var fork = _env("PROPTEST_FORK")
+        if fork:
+            var f = fork.value()
+            if f == "1" or f == "true":
+                s.fork = True
+            elif f != "0" and f != "false":
+                _malformed("PROPTEST_FORK", f, "1, true, 0 or false")
+        var timeout = _env("PROPTEST_TIMEOUT")
+        if timeout:
+            var t = Float64(-1.0)
             try:
-                s.max_examples = Int(me)
+                t = Float64(timeout.value())
             except:
                 pass
-        var seed = getenv("PROPTEST_SEED")
-        if seed.byte_length() > 0 and not s.seed:
-            try:
-                s.seed = UInt64(Int(seed))
-            except:
-                pass
-        var v = getenv("PROPTEST_VERBOSITY")
-        if s.verbosity == Verbosity.normal:
-            if v == "quiet":
-                s.verbosity = Verbosity.quiet
-            elif v == "verbose":
-                s.verbosity = Verbosity.verbose
-            elif v == "debug":
-                s.verbosity = Verbosity.debug
-        var fork = getenv("PROPTEST_FORK")
-        if not s.fork and (fork == "1" or fork == "true"):
-            s.fork = True
-        var timeout = getenv("PROPTEST_TIMEOUT")
-        if timeout.byte_length() > 0 and not s.timeout:
-            try:
-                s.timeout = Float64(timeout)
-            except:
-                pass
-        var workers = getenv("PROPTEST_WORKERS")
-        if workers.byte_length() > 0 and s.workers == 1:
-            try:
-                s.workers = max(Int(workers), 0)
-            except:
-                pass
-        var db = getenv("PROPTEST_DATABASE")
-        if s.database and s.database.value() == DEFAULT_DATABASE:
-            if db == "none" or db == "None":
+            if not (t > 0 and t < Float64.max):
+                _malformed(
+                    "PROPTEST_TIMEOUT",
+                    timeout.value(),
+                    "a positive number of milliseconds",
+                )
+            if not s.timeout:
+                s.timeout = t
+        var workers = _env_int("PROPTEST_WORKERS", 0, "a non-negative integer")
+        if workers and s.workers == 1:
+            s.workers = workers.value()
+        var db = _env("PROPTEST_DATABASE")
+        if db and s.database and s.database.value() == DEFAULT_DATABASE:
+            if db.value() == "none" or db.value() == "None":
                 s.database = None
-            elif db.byte_length() > 0:
-                s.database = db
+            else:
+                s.database = db.value()
+        var profile = _env("PROPTEST_PROFILE")
+        var ci: Bool
+        if not profile:
+            ci = is_in_ci()
+        elif profile.value() == "ci":
+            ci = True
+        elif profile.value() == "default":
+            ci = False
+        else:
+            _malformed("PROPTEST_PROFILE", profile.value(), "ci or default")
+        if ci:
+            s._apply_ci_profile(keep_database=Bool(db))
         return s^
+
+    def _apply_ci_profile(mut self, *, keep_database: Bool):
+        """Hypothesis's `ci` profile, for the settings still at their
+        defaults: no database (nothing persists between CI jobs), no
+        deadline (shared machines are slow and noisy), a reproduce blob in
+        every failure report, and no `too_slow` health check. Unlike
+        Hypothesis's, it keeps fresh seeds: each CI run explores new
+        inputs. `keep_database` is set when `PROPTEST_DATABASE` chose the
+        database, even the default one."""
+        if (
+            not keep_database
+            and self.database
+            and self.database.value() == DEFAULT_DATABASE
+        ):
+            self.database = None
+        if self.deadline and self.deadline.value() == 200.0:
+            self.deadline = None
+        self.print_blob = True
+        if not self.suppressed(HealthCheck.too_slow):
+            self.suppress_health_check.append(HealthCheck.too_slow)
 
     def deadline_ns(self) -> Int:
         """The deadline in nanoseconds, or -1 if there is none."""

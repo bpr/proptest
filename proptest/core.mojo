@@ -83,7 +83,9 @@ def fail(msg: String, *, location: Optional[SourceLocation] = None) raises:
 # ===----------------------------------------------------------------------=== #
 
 
-def _resolve_settings(settings: Settings, location: SourceLocation) -> Settings:
+def _resolve_settings(
+    settings: Settings, location: SourceLocation
+) raises -> Settings:
     var s = settings.with_env_overrides()
     if s.database_key.byte_length() == 0:
         s.database_key = String(location)
