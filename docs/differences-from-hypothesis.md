@@ -553,6 +553,31 @@ libhegel, the Rust Conjecture by Hypothesis's developers
   choices alone, and it also shortens byte strings. A state machine's
   first step still can't be deleted when the next one would have to draw
   the feature flags it drew; that's the same in Hypothesis and libhegel.
+- **`try_shortening_via_increment`** (libhegel's pass of the same name).
+  Every Hypothesis pass makes values simpler, but a less simple value can
+  make the test case shorter, and so simpler overall: a `one_of` moved to
+  a later branch that draws less, or a gate past the threshold that hides
+  some draws. For each integer, float or boolean choice, the pass raises
+  it one step in simplicity order and, for a bounded integer, to its least
+  simple value (a gate has to be jumped past; the other passes then lower
+  it to the threshold). The raised test case runs with room for 16 more
+  choices, and is kept if what it realizes is simpler. If the raise
+  changed the test's path without that, the new path usually needs a
+  stale choice of the old one removed, so it's retried with each span,
+  then each single choice, starting within 8 choices after the raised one,
+  deleted. These candidates sort above the target, so they skip the
+  shrinker's usual "is it simpler?" filter before running, and only the
+  result is compared. It runs last, as in libhegel. On a `one_of` of a
+  summed pair and a single integer, and on a gate in [0, 99] that hides a
+  list below 50, 18 of 20 seeds reached the shorter shape before and 20
+  of 20 now. Like libhegel's, it deletes one stale span or choice, so a
+  branch needing two deletions (a summed triple) isn't reached. Unlike
+  libhegel's, it raises floats and unbounded integers only one step:
+  libhegel also jumps a float to its largest index, and its integers
+  always have bounds (their type's), but proptest's float order has no
+  cheap largest index under constraints, and an integer drawn without
+  bounds has no largest value. Strings and byte strings aren't raised,
+  as in libhegel.
 
 ---
 

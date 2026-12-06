@@ -460,5 +460,53 @@ def test_deletes_an_element_with_the_length_drawn_after_it() raises:
         assert_equal(v[1], 1)
 
 
+# --- making a choice less simple to shorten (libhegel's
+# try_shortening_via_increment, upstream S2) ---------------------------------
+# Seeds 5 and 18 (one_of) and 6 and 11 (the gate) shrank to the longer
+# shape before this pass.
+
+comptime _RESHAPE_SEEDS: List[Int] = [5, 6, 11, 18]
+
+
+def _pair_sum(t: Tuple[Int, Int]) -> Tuple[Int, Int]:
+    return (t[0] + t[1], 0)
+
+
+def _single(x: Int) -> Tuple[Int, Int]:
+    return (x, 1)
+
+
+def _at_least_ten(v: Tuple[Int, Int]) -> Bool:
+    return v[0] >= 10
+
+
+def test_switches_to_a_later_shorter_one_of_branch() raises:
+    # [0, 0, 10] (the pair) is only reachable as [1, 10] (the single
+    # integer) by raising the selector and deleting the stale 0
+    for seed in materialize[_RESHAPE_SEEDS]():
+        var st = one_of(
+            map(tuples(integers(0, 1000), integers(0, 1000)), _pair_sum),
+            map(integers(0, 1000), _single),
+        )
+        var v = find(st, _at_least_ten, _seeded(seed))
+        assert_equal(v[1], 1, String("seed ", seed))
+        assert_equal(v[0], 10)
+
+
+def _gated(mut data: ConjectureData) raises -> Tuple[Int, Int]:
+    # below 50, the gate makes the test draw a list before the value
+    var gate = data.draw(integers(0, 99))
+    if gate < 50:
+        _ = data.draw(lists(integers(0, 1000), min_size=2, max_size=2))
+    return (data.draw(integers(0, 1000)), gate)
+
+
+def test_raises_a_gate_past_its_threshold_to_skip_draws() raises:
+    for seed in materialize[_RESHAPE_SEEDS]():
+        var v = find(composite(_gated), _at_least_ten, _seeded(seed))
+        assert_equal(v[1], 50, String("seed ", seed))
+        assert_equal(v[0], 10)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

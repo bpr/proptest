@@ -197,7 +197,8 @@ motivating example for most.
   (`shrinker/spans.rs:68-176`). proptest deletes at most 5 consecutive
   choices (`internal/shrinker.mojo:1267-1301`), so a stateful step or
   list element wider than that is never deleted. Small; high value.
-- **S2. Shorten by making a choice less simple.** Raise a choice's index
+- **S2. Shorten by making a choice less simple.** *Done 2026-12-05*
+  (differences 2.8). Raise a choice's index
   by 1 or to its maximum, run with room for 16 more choices, then try
   deleting nearby spans; adopt only results that end up smaller
   (`shrinker/index_passes.rs:218-311`, `mod.rs:448-471`). Reaches, for

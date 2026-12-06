@@ -49,6 +49,9 @@ from proptest.internal.choice import (
     sort_key_less,
     choice_permitted,
     choice_simplest,
+    choice_from_index,
+    integer_index,
+    simple_index,
     element_order,
     element_from_order,
 )
@@ -99,14 +102,22 @@ comptime _EXPLAIN_SAME = 2
 """it failed in the same way,"""
 comptime _EXPLAIN_OTHER = 3
 """or otherwise (invalid, or a different failure)."""
-comptime N_PASSES = 15
+comptime N_PASSES = 16
 """The number of shrink passes: try_trivial_spans, node_program X*5..X*1, pass_to_descendant,
 reorder_spans, minimize_duplicated_choices, minimize_individual_choices,
 redistribute_numeric_pairs, lower_integers_together,
-lower_duplicated_characters, normalize_unicode_chars, and delete_spans
-(from libhegel, run second)."""
+lower_duplicated_characters, normalize_unicode_chars, and from libhegel,
+delete_spans (run second) and try_shortening_via_increment (run last)."""
 comptime DELETE_SPANS = 14
 """The number of the delete_spans pass."""
+comptime SHORTEN_VIA_INCREMENT = 15
+"""The number of the try_shortening_via_increment pass."""
+comptime INCREMENT_DELETION_WINDOW = 8
+"""try_shortening_via_increment deletes stale choices starting at most
+this far after the raised one (libhegel's constant)."""
+comptime PROBE_EXTENSION = 16
+"""How many choices past the current target's length a raised candidate
+may draw (libhegel's constant)."""
 
 
 def _nodes_equal(a: List[ChoiceNode], b: List[ChoiceNode]) -> Bool:
@@ -409,6 +420,26 @@ struct Shrinker[F: def(mut ConjectureData) raises](Movable):
         self.incorporate(r)
         self.check_calls()
         return (prev != self.target[].id, Optional[Result](r))
+
+    def run_reshaped(
+        mut self, values: List[ChoiceValue], extend: Int
+    ) raises -> Result:
+        """Run a candidate that may sort above the target but realize a
+        shorter test case (libhegel's `consider_reshaped`): `run_nodes`
+        without its ordering prefilter. With `extend > 0` the test may draw
+        that many random choices past the candidate's end. The result
+        becomes the target only if it is simpler."""
+        if self.dry_run and (extend != 0 or not self.runner.is_cached(values)):
+            raise Error(NEEDS_CALL)
+        var calls_before = self.calls()
+        var t0 = perf_counter_ns()
+        var r = self.runner.cached_test_function(values, extend=extend)
+        if self.calls() != calls_before:
+            self.test_ns += perf_counter_ns() - t0
+            self.timed_calls += 1
+        self.incorporate(r)
+        self.check_calls()
+        return r
 
     def consider(mut self, var attempt: List[ChoiceNode]) raises -> Bool:
         """Whether `attempt` (run through the test) became the new target."""
@@ -820,6 +851,7 @@ struct Shrinker[F: def(mut ConjectureData) raises](Movable):
             "lower_duplicated_characters",
             "normalize_unicode_chars",
             "delete_spans",
+            "try_shortening_via_increment",
         ]
         return names[p - 6]
 
@@ -856,8 +888,10 @@ struct Shrinker[F: def(mut ConjectureData) raises](Movable):
             self.lower_duplicated_characters_at(i)
         elif p == 13:
             self.normalize_unicode_chars_at(i)
-        else:
+        elif p == DELETE_SPANS:
             self.delete_span_at(i)
+        else:
+            self.shorten_via_increment_at(i)
 
     def step(mut self, p: Int, random_order: Bool) raises -> Bool:
         """Run pass `p` at one position not yet tried on the current target.
@@ -1114,11 +1148,13 @@ struct Shrinker[F: def(mut ConjectureData) raises](Movable):
         Each pass is stepped until it fails 20 times in a row (from the 10th
         failure on, at random positions), then the next pass gets a turn.
         After each round, passes that deleted choices move to the front and
-        passes that did nothing to the back. delete_spans starts second,
-        after try_trivial_spans, as in libhegel."""
+        passes that did nothing to the back. As in libhegel, delete_spans
+        starts second, after try_trivial_spans, and
+        try_shortening_via_increment last."""
         var passes: List[Int] = [0, DELETE_SPANS]
         for p in range(1, DELETE_SPANS):
             passes.append(p)
+        passes.append(SHORTEN_VIA_INCREMENT)
         var any_ran = True
         while any_ran:
             any_ran = False
@@ -2055,6 +2091,98 @@ struct Shrinker[F: def(mut ConjectureData) raises](Movable):
                 if self.consider(self.replace_node(i, v^)):
                     break
             j += 1
+
+    def shorten_via_increment_at(mut self, i: Int) raises:
+        """Raise choice `i` one step in simplicity order, then to its
+        least simple value, in case the test then takes a shorter path
+        (libhegel's `try_shortening_via_increment`).
+
+        The other passes only make values simpler, but a less simple value
+        can make the whole test case simpler by making it shorter: a
+        boolean that replaces a collection with a single draw, or a
+        `one_of` moved to a later, shorter branch. The least simple value
+        is tried because a threshold that hides draws (`if n < 50: draw
+        more`) has to be jumped past, not stepped; the other passes then
+        lower it back to the threshold."""
+        var nodes = self.nodes()
+        if i >= len(nodes):
+            return
+        ref node = nodes[i]
+        var kind = node.kind()
+        if node.was_forced or kind == STRING or kind == BYTES:
+            return
+        var c = node.constraints.copy()
+        var idx = simple_index(node.value, c)
+        var targets: List[UInt128] = [idx + 1]
+        if kind == INTEGER and c.has_min and c.has_max:
+            var most = max(
+                integer_index(c.min_value, c), integer_index(c.max_value, c)
+            )
+            if most > idx + 1:
+                targets.append(most)
+        var before = self.target[].id
+        for t in targets:
+            var v: ChoiceValue
+            try:
+                v = choice_from_index(t, c)
+            except:
+                return
+            if not choice_permitted(v, c):
+                continue
+            self._shorten_via_raise(i, nodes, v^)
+            if self.target[].id != before:
+                return
+
+    def _shorten_via_raise(
+        mut self, i: Int, nodes: List[ChoiceNode], var value: ChoiceValue
+    ) raises:
+        """Run the target with choice `i` raised to `value`, with room for
+        `PROBE_EXTENSION` more choices. If that changes the test's path
+        without being simpler, the new path usually also needs a stale
+        choice of the old one removed (a `one_of`'s new branch whose value
+        must stay non-simplest): retry with each span, then each single
+        choice, starting within `INCREMENT_DELETION_WINDOW` choices after
+        `i`, deleted."""
+        var raised = nodes.copy()
+        raised[i] = raised[i].with_value(value^)
+        var before = self.target[].id
+        var r = self.run_reshaped(_values(raised), PROBE_EXTENSION)
+        if self.target[].id != before:
+            return
+        var unchanged = len(r[].nodes) == len(raised)
+        if unchanged:
+            for k in range(len(raised)):
+                if r[].nodes[k].value != raised[k].value:
+                    unchanged = False
+                    break
+        if unchanged:
+            return
+        var window_end = min(len(raised), i + 1 + INCREMENT_DELETION_WINDOW)
+        var extents = List[Tuple[Int, Int]]()
+        for sp in self.target[].spans:
+            if (
+                sp.start > i
+                and sp.start < window_end
+                and sp.end > sp.start
+                and sp.end <= len(raised)
+            ):
+                extents.append((sp.start, sp.end))
+        for j in range(i + 1, window_end):
+            extents.append((j, j + 1))
+        var attempted = Set[Int]()
+        for e in extents:
+            var key = e[0] * (len(raised) + 1) + e[1]
+            if key in attempted:
+                continue
+            attempted.add(key)
+            var candidate = _concat(
+                _slice(raised, 0, e[0]),
+                List[ChoiceNode](),
+                _slice(raised, e[1], len(raised)),
+            )
+            _ = self.run_reshaped(_values(candidate), 0)
+            if self.target[].id != before:
+                return
 
     def reduce_each_alternative(mut self) raises:
         """Try lowering choices that look like `one_of` branch selectors,
