@@ -578,6 +578,19 @@ libhegel, the Rust Conjecture by Hypothesis's developers
   cheap largest index under constraints, and an integer drawn without
   bounds has no largest value. Strings and byte strings aren't raised,
   as in libhegel.
+- **More integer moves** (libhegel's `binary_search_node_towards_zero`).
+  Hypothesis's integer shrinker masks high bits, shifts right, and
+  subtracts multiples of 2 and 1, so a sparse set of failing values traps
+  it: no move lands on another multiple of 6 from 18 or 78, or on another
+  multiple of 1000 from 61,000. With `find` over 200 seeds, proptest
+  missed the first multiple of 6 in [0, 100] in 142 runs and of 1000 in
+  [0, 10^9] in 198 (Hypothesis 6.170.29: 130 and 158). Between the shifts
+  and the subtractions, proptest now also divides by 3, 5, 7 and 10, by
+  each of the value's prime factors past 7 (trial division up to 1000,
+  then the cofactor), and keeps only its trailing zeros in base 10 and 2,
+  and it repeats that step until it stops improving (Hypothesis runs it
+  once). Both cases now reach the minimum in all 200 runs. The value
+  shrunk is the distance from `shrink_towards`, as before.
 
 ---
 

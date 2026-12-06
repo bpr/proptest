@@ -203,7 +203,8 @@ motivating example for most.
   deleting nearby spans; adopt only results that end up smaller
   (`shrinker/index_passes.rs:218-311`, `mod.rs:448-471`). Reaches, for
   example, a later and shorter `one_of` branch. Medium.
-- **S3. More integer moves**: divide the distance by 3, 5, 7, 10 and by
+- **S3. More integer moves**: *Done 2026-12-06* (differences 2.8).
+  Divide the distance by 3, 5, 7, 10 and by
   its prime factors above 7, keep only the trailing power of 10 or 2,
   and repeat until stuck (`shrinker/integers.rs:21-69`, `187-285`).
   libhegel's moves before this matched proptest's `IntegerShrinker.run`

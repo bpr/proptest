@@ -64,9 +64,52 @@ def _bit_length(x: UInt128) -> Int:
 # ===----------------------------------------------------------------------=== #
 
 
+comptime TRIAL_DIVISION_LIMIT = 1000
+"""The largest divisor `_prime_factors` tries; whatever is left undivided
+past it is offered as one more factor (libhegel's constant)."""
+
+
+def _prime_factors(v: UInt128) -> List[UInt128]:
+    """The distinct prime factors of `v` up to `TRIAL_DIVISION_LIMIT`,
+    then the cofactor they leave if it's more than 1 (a prime, or a
+    product of primes past the limit). Empty for `v <= 1`."""
+    var factors = List[UInt128]()
+    var rest = v
+    var d = UInt128(2)
+    while d <= TRIAL_DIVISION_LIMIT and d * d <= rest:
+        if rest % d == 0:
+            factors.append(d)
+            while rest % d == 0:
+                rest //= d
+        d += 1
+    if rest > 1:
+        factors.append(rest)
+    return factors^
+
+
+def _trailing_zeros_power(v: UInt128, radix: UInt128) -> UInt128:
+    """`radix^k` for the largest `k` with `radix^k` dividing `v`: the
+    trailing zeros of `v` in base `radix`, as a number. 1 when `v` isn't a
+    positive multiple of `radix`."""
+    var power = UInt128(1)
+    var rest = v
+    while rest != 0 and rest % radix == 0:
+        rest //= radix
+        power *= radix
+    return power
+
+
 struct IntegerShrinker(Movable):
     """Shrinks a non-negative integer towards zero. Guaranteed to try `0`,
-    `1`, `n - 1` and `n - 2`."""
+    `1`, `n - 1` and `n - 2`.
+
+    Hypothesis's moves, plus three from libhegel between the right shifts
+    and the subtractions: dividing by 3, 5, 7 and 10, dividing by each of
+    the value's own prime factors past 7, and keeping only its trailing
+    zeros in decimal and in binary. Without them a sparse set of failing
+    values traps the shrinker: no move lands on another multiple of 6 from
+    78 or 18, or on another multiple of 1000 from 61,000. As in libhegel,
+    the step repeats until it stops improving."""
 
     var current: UInt128
     var seen: Set[UInt128]
@@ -103,10 +146,29 @@ struct IntegerShrinker(Movable):
             _ = self.consider(self.current & 0xFF, pred)
         if self.current == 2:
             return
-        # run_step
-        self.shift_right(pred)
-        self.shrink_by_multiples(2, pred)
-        self.shrink_by_multiples(1, pred)
+        # run_step, to a fixed point
+        while True:
+            var before = self.current
+            self.shift_right(pred)
+            self.divide(pred)
+            self.shrink_by_multiples(2, pred)
+            self.shrink_by_multiples(1, pred)
+            if self.current == before:
+                return
+
+    def divide[P: def(UInt128) raises -> Bool](mut self, pred: P) raises:
+        """libhegel's division moves: by 3, 5, 7 and 10, by the value's
+        prime factors past 7, and to its trailing zeros in base 10 and 2."""
+        for d in [3, 5, 7, 10]:
+            if self.current >= UInt128(d):
+                _ = self.consider(self.current // UInt128(d), pred)
+        for f in _prime_factors(self.current):
+            if f > 7:
+                _ = self.consider(self.current // f, pred)
+        for radix in [10, 2]:
+            var power = _trailing_zeros_power(self.current, UInt128(radix))
+            if power > 1 and power < self.current:
+                _ = self.consider(power, pred)
 
     def mask_high_bits[
         P: def(UInt128) raises -> Bool

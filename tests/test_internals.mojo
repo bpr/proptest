@@ -363,6 +363,21 @@ def test_integer_shrinker_finds_threshold() raises:
     given(integers(0, 1 << 40), integers(0, 1 << 40), prop, settings())
 
 
+def test_integer_shrinker_leaves_sparse_multiples() raises:
+    # libhegel's examples (upstream S3): Hypothesis's moves stop at each
+    # start, since none of them lands on another multiple
+    def mult6(v: UInt128) raises -> Bool:
+        return v > 0 and v % 6 == 0
+
+    def mult1000(v: UInt128) raises -> Bool:
+        return v > 0 and v % 1000 == 0
+
+    assert_equal(Int(shrink_integer(UInt128(78), mult6)), 6)
+    assert_equal(Int(shrink_integer(UInt128(18), mult6)), 6)
+    assert_equal(Int(shrink_integer(UInt128(61_000), mult1000)), 1000)
+    assert_equal(Int(shrink_integer(UInt128(976_000_000), mult1000)), 1000)
+
+
 def test_float_shrinker_prefers_integers() raises:
     def gt(x: Float64) raises -> Bool:
         return x > 10.3

@@ -508,5 +508,27 @@ def test_raises_a_gate_past_its_threshold_to_skip_draws() raises:
         assert_equal(v[0], 10)
 
 
+# --- integers among sparse multiples (libhegel's division moves, upstream
+# S3) -------------------------------------------------------------------------
+# Before, most seeds stopped at a larger multiple (18, 78, 15,625,000...).
+
+
+def test_minimize_to_the_first_multiple_of_six() raises:
+    def mult6(x: Int) -> Bool:
+        return x > 0 and x % 6 == 0
+
+    for seed in range(5):
+        assert_equal(find(integers(0, 100), mult6, _seeded(seed)), 6)
+
+
+def test_minimize_to_the_first_multiple_of_a_thousand() raises:
+    def mult1000(x: Int) -> Bool:
+        return x > 0 and x % 1000 == 0
+
+    for seed in range(5):
+        var x = find(integers(0, 1_000_000_000), mult1000, _seeded(seed))
+        assert_equal(x, 1000)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()
