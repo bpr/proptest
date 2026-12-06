@@ -190,7 +190,8 @@ They come first.
 None of these is in Hypothesis. libhegel's `CHANGELOG.md` gives the
 motivating example for most.
 
-- **S1. Delete whole spans.** Delete each span; failing that, extend the
+- **S1. Delete whole spans.** *Done 2026-12-05* (differences 2.8).
+  Delete each span; failing that, extend the
   deletion to the next span's start, and retry with the first choice
   after the span nudged (integer ±1, boolean flipped, string one shorter)
   (`shrinker/spans.rs:68-176`). proptest deletes at most 5 consecutive

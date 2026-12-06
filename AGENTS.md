@@ -100,7 +100,9 @@ and RapidCheck (see `docs/ideas.md`).
 ### Shrinking
 - Passes are numbered (`N_PASSES`) and run one position at a time by
   `Shrinker.step` / `greedy_shrink` (Hypothesis's `fixate_shrink_passes`).
-- To add a pass, extend `pass_name`, `positions`, and `pass_at`.
+- To add a pass, extend `pass_name`, `positions`, and `pass_at`. Passes
+  from libhegel (`delete_spans`) are numbered after Hypothesis's; the
+  initial order is set in `greedy_shrink`.
 - After shrinking, `Shrinker.explain` varies each top-level draw
   (`ConjectureData.arg_spans`); comments reach the report via
   `ConjectureData.arg_comments` on the final replay.

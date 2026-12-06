@@ -405,5 +405,60 @@ def test_minimal_text_containing_two_equal_chars() raises:
     assert_equal(find(text(), dup), "00")
 
 
+# --- deleting whole spans (libhegel's delete_spans, upstream S1) -----------
+# Not from Hypothesis, whose deletions are at most 5 choices wide: a list
+# element of six integers (seven choices with its continue flag) stays.
+
+comptime Six = Tuple[Int, Int, Int, Int, Int, Int]
+
+
+def _six() raises -> (
+    Tuples6[Integers, Integers, Integers, Integers, Integers, Integers]
+):
+    return tuples(
+        integers(), integers(), integers(), integers(), integers(), integers()
+    )
+
+
+def _seeded(seed: Int) -> Settings:
+    return Settings(max_examples=2000, database=None, seed=UInt64(seed))
+
+
+def test_deletes_list_elements_wider_than_five_choices() raises:
+    def last_positive(xs: List[Six]) -> Bool:
+        return len(xs) > 0 and xs[len(xs) - 1][0] > 0
+
+    # Seeds 1 and 3 left 4 and 2 elements before span deletion
+    for seed in range(5):
+        var xs = find(lists(_six()), last_positive, _seeded(seed))
+        assert_equal(len(xs), 1, String("seed ", seed))
+        assert_equal(xs[0][0], 1)
+        assert_equal(xs[0][5], 0)
+
+
+def _with_length(mut data: ConjectureData) raises -> Tuple[List[Six], Int]:
+    var xs = data.draw(lists(_six(), min_size=1))
+    var n = data.draw(integers(0, 10))
+    return (xs^, n)
+
+
+def test_deletes_an_element_with_the_length_drawn_after_it() raises:
+    # Deleting an element only works with the declared length lowered by
+    # one in the same attempt (delete_spans' nudge)
+    def big_with_length(v: Tuple[List[Six], Int]) -> Bool:
+        if v[1] != len(v[0]):
+            return False
+        for x in v[0]:
+            if x[0] > 100:
+                return True
+        return False
+
+    for seed in range(5):
+        var v = find(composite(_with_length), big_with_length, _seeded(seed))
+        assert_equal(len(v[0]), 1, String("seed ", seed))
+        assert_equal(v[0][0][0], 101)
+        assert_equal(v[1], 1)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

@@ -526,6 +526,34 @@ shrunk by the run that saved them. Two differences:
   that shrank the failure. Explaining costs at most about 500 test calls
   per argument, and usually far fewer.
 
+### 2.8 Shrink passes from Hegel
+
+proptest's shrinker has passes that Hypothesis doesn't, taken from
+libhegel, the Rust Conjecture by Hypothesis's developers
+(`docs/upstream.md`, items S1-S7).
+
+- **`delete_spans`** (libhegel's pass of the same name). Hypothesis
+  deletes at most 5 consecutive choices at a time (`node_program`), so a
+  list element or state machine step wider than that, such as a tuple of
+  six integers plus the list's continue flag, is never deleted, and
+  shrunk examples keep redundant elements. This pass deletes each span
+  whole; failing that, it deletes it together with the spanless choices
+  up to the next span's start. A one-choice span is instead deleted with
+  the spanless choice before it (the continue flag). When a deletion
+  fails, it's retried with the first choice after the enclosing span
+  moved one step (an integer one down or up, a boolean flipped, a string
+  or byte string one shorter): a length or an index drawn after a list
+  has to move with the deletion. It runs second, after
+  `try_trivial_spans`, as in libhegel. On a list of six-integer tuples
+  whose last element must be positive, 20 of 20 seeds now reach a
+  single element (10 of 20 before), and with the list's length drawn after
+  it, 20 of 20 (1 of 20 before, and without the nudge).
+  Differences from libhegel: spans with no choices are skipped (libhegel
+  deletes the choice before an empty span), the nudge leaves forced
+  choices alone, and it also shortens byte strings. A state machine's
+  first step still can't be deleted when the next one would have to draw
+  the feature flags it drew; that's the same in Hypothesis and libhegel.
+
 ---
 
 ## 3. Features not ported, or ported with changes

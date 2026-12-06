@@ -99,11 +99,14 @@ comptime _EXPLAIN_SAME = 2
 """it failed in the same way,"""
 comptime _EXPLAIN_OTHER = 3
 """or otherwise (invalid, or a different failure)."""
-comptime N_PASSES = 14
+comptime N_PASSES = 15
 """The number of shrink passes: try_trivial_spans, node_program X*5..X*1, pass_to_descendant,
 reorder_spans, minimize_duplicated_choices, minimize_individual_choices,
 redistribute_numeric_pairs, lower_integers_together,
-lower_duplicated_characters, normalize_unicode_chars."""
+lower_duplicated_characters, normalize_unicode_chars, and delete_spans
+(from libhegel, run second)."""
+comptime DELETE_SPANS = 14
+"""The number of the delete_spans pass."""
 
 
 def _nodes_equal(a: List[ChoiceNode], b: List[ChoiceNode]) -> Bool:
@@ -816,13 +819,14 @@ struct Shrinker[F: def(mut ConjectureData) raises](Movable):
             "lower_integers_together",
             "lower_duplicated_characters",
             "normalize_unicode_chars",
+            "delete_spans",
         ]
         return names[p - 6]
 
     def positions(mut self, p: Int) -> Int:
         """How many positions pass `p` can be tried at on the current target."""
         var n = self.num_nodes()
-        if p == 0 or p == 6 or p == 7:
+        if p == 0 or p == 6 or p == 7 or p == DELETE_SPANS:
             return len(self.target[].spans)
         if p >= 1 and p <= 5:
             return max(0, n - (6 - p) + 1)
@@ -850,8 +854,10 @@ struct Shrinker[F: def(mut ConjectureData) raises](Movable):
             self.lower_integers_together_at(i)
         elif p == 12:
             self.lower_duplicated_characters_at(i)
-        else:
+        elif p == 13:
             self.normalize_unicode_chars_at(i)
+        else:
+            self.delete_span_at(i)
 
     def step(mut self, p: Int, random_order: Bool) raises -> Bool:
         """Run pass `p` at one position not yet tried on the current target.
@@ -1108,9 +1114,10 @@ struct Shrinker[F: def(mut ConjectureData) raises](Movable):
         Each pass is stepped until it fails 20 times in a row (from the 10th
         failure on, at random positions), then the next pass gets a turn.
         After each round, passes that deleted choices move to the front and
-        passes that did nothing to the back."""
-        var passes = List[Int]()
-        for p in range(N_PASSES):
+        passes that did nothing to the back. delete_spans starts second,
+        after try_trivial_spans, as in libhegel."""
+        var passes: List[Int] = [0, DELETE_SPANS]
+        for p in range(1, DELETE_SPANS):
             passes.append(p)
         var any_ran = True
         while any_ran:
@@ -1274,6 +1281,109 @@ struct Shrinker[F: def(mut ConjectureData) raises](Movable):
                     attempt[].nodes, new_span.start, new_span.end
                 )
                 _ = self.consider(_concat(prefix, new_rep, suffix))
+
+    def delete_span_at(mut self, i: Int) raises:
+        """Delete span `i` whole (libhegel's `delete_spans`); failing that,
+        delete it together with the choices up to the next span's start.
+
+        node_program deletes at most 5 choices at a time, so a list element
+        or a state machine step wider than that is otherwise never deleted.
+        A span of one choice gets a single extent instead: the choice with
+        the spanless choice before it (a collection's continue flag), or
+        else the widened one. When a deletion fails, it's retried with the
+        first choice after the enclosing span nudged one step (an integer
+        one up or down, a boolean flipped, a string one shorter), since a
+        draw after a list, such as an index into it or its declared length,
+        may have to move with the deletion."""
+        ref spans = self.target[].spans
+        if i >= len(spans):
+            return
+        var sp = spans[i].copy()
+        var n = self.num_nodes()
+        if sp.choice_count() == 0 or sp.end > n:
+            return
+        var widened = n
+        for s in spans:
+            if s.start >= sp.end:
+                widened = min(widened, s.start)
+        var extents = List[Tuple[Int, Int]]()
+        if sp.choice_count() == 1:
+            var preceded_by_spanless = sp.start > 0
+            if preceded_by_spanless:
+                for s in spans:
+                    if s.end == sp.start and s.start < sp.start:
+                        preceded_by_spanless = False
+                        break
+            if preceded_by_spanless:
+                extents.append((sp.start - 1, sp.end))
+            elif widened > sp.end:
+                extents.append((sp.start, widened))
+        else:
+            extents.append((sp.start, sp.end))
+            if widened > sp.end:
+                extents.append((sp.start, widened))
+        for e in extents:
+            var start = e[0]
+            var end = e[1]
+            if start == 0 and end == n:
+                continue
+            var nodes = self.nodes()
+            var attempt = _concat(
+                _slice(nodes, 0, start),
+                List[ChoiceNode](),
+                _slice(nodes, end, n),
+            )
+            if self.consider(attempt.copy()):
+                return
+            var follower = self._node_after_enclosing_span(i, end)
+            if follower >= 0 and self._consider_nudged(
+                attempt^, follower - (end - start)
+            ):
+                return
+
+    def _node_after_enclosing_span(self, i: Int, end: Int) -> Int:
+        """The first choice after the innermost ancestor of span `i` that
+        reaches past `end`, or -1 if that is the end of the test case."""
+        ref spans = self.target[].spans
+        var j = spans[i].parent
+        while j >= 0:
+            if spans[j].end > end:
+                if spans[j].end < self.num_nodes():
+                    return spans[j].end
+                return -1
+            j = spans[j].parent
+        return -1
+
+    def _consider_nudged(
+        mut self, var attempt: List[ChoiceNode], k: Int
+    ) raises -> Bool:
+        """Try `attempt` with choice `k` moved one step: an integer one down
+        or up, a boolean flipped, a string or byte string one shorter."""
+        if k < 0 or k >= len(attempt) or attempt[k].was_forced:
+            return False
+        var v = attempt[k].value.copy()
+        var candidates = List[ChoiceValue]()
+        if v.kind == INTEGER:
+            var down = v.copy()
+            down.i -= 1
+            candidates.append(down^)
+            var up = v.copy()
+            up.i += 1
+            candidates.append(up^)
+        elif v.kind == BOOLEAN:
+            var flipped = v.copy()
+            flipped.i = 1 - flipped.i
+            candidates.append(flipped^)
+        elif (v.kind == STRING or v.kind == BYTES) and len(v.seq) > 0:
+            var shorter = v.copy()
+            _ = shorter.seq.pop()
+            candidates.append(shorter^)
+        for c in candidates:
+            var modified = attempt.copy()
+            modified[k] = modified[k].with_value(c.copy())
+            if self.consider(modified^):
+                return True
+        return False
 
     def run_node_program(
         mut self, i: Int, k: Int, var original: List[ChoiceNode], repeats: Int
