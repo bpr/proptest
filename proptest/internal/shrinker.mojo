@@ -107,11 +107,16 @@ comptime N_PASSES = 16
 reorder_spans, minimize_duplicated_choices, minimize_individual_choices,
 redistribute_numeric_pairs, lower_integers_together,
 lower_duplicated_characters, normalize_unicode_chars, and from libhegel,
-delete_spans (run second) and try_shortening_via_increment (run last)."""
+delete_spans and try_shortening_via_increment. `greedy_shrink` sets the
+first round's order."""
 comptime DELETE_SPANS = 14
 """The number of the delete_spans pass."""
 comptime SHORTEN_VIA_INCREMENT = 15
 """The number of the try_shortening_via_increment pass."""
+comptime MAX_LEAVE_ONE_OUT_GROUP = 8
+"""The largest stalled group of equal integers that
+minimize_duplicated_choices retries with each member left out in turn (a
+group of n costs n more shrinks; libhegel's constant)."""
 comptime INCREMENT_DELETION_WINDOW = 8
 """try_shortening_via_increment deletes stale choices starting at most
 this far after the raised one (libhegel's constant)."""
@@ -1148,12 +1153,15 @@ struct Shrinker[F: def(mut ConjectureData) raises](Movable):
         Each pass is stepped until it fails 20 times in a row (from the 10th
         failure on, at random positions), then the next pass gets a turn.
         After each round, passes that deleted choices move to the front and
-        passes that did nothing to the back. As in libhegel, delete_spans
-        starts second, after try_trivial_spans, and
-        try_shortening_via_increment last."""
-        var passes: List[Int] = [0, DELETE_SPANS]
-        for p in range(1, DELETE_SPANS):
-            passes.append(p)
+        passes that did nothing to the back. As in libhegel, the first
+        round starts with delete_spans and minimize_duplicated_choices,
+        then try_trivial_spans (a size drawn twice is lowered while the
+        values it governs still vary, before they're zeroed), and ends with
+        try_shortening_via_increment."""
+        var passes: List[Int] = [DELETE_SPANS, 8]
+        for p in range(0, DELETE_SPANS):
+            if p != 8:
+                passes.append(p)
         passes.append(SHORTEN_VIA_INCREMENT)
         var any_ran = True
         while any_ran:
@@ -1577,14 +1585,66 @@ struct Shrinker[F: def(mut ConjectureData) raises](Movable):
         return groups^
 
     def minimize_duplicated_choices_at(mut self, g: Int) raises:
-        """Shrink the `g`-th group of equal choices together."""
+        """Shrink the `g`-th group of equal choices together. If a group of
+        integers won't move, retry it in subgroups (libhegel's
+        `shrink_stalled_duplicate_subgroups`)."""
         var groups = self.duplicate_groups()
         if g >= len(groups):
             return
         ref group = groups[g]
         if group[len(group) - 1] >= self.num_nodes():
             return
+        var value = self.target[].nodes[group[0]].value.copy()
         self.minimize_nodes(group)
+        if value.kind == INTEGER and self._all_equal_to(group, value):
+            self._shrink_stalled_subgroups(group, value)
+
+    def _all_equal_to(self, indices: List[Int], value: ChoiceValue) -> Bool:
+        """Whether every choice at `indices` still holds `value`."""
+        ref nodes = self.target[].nodes
+        for i in indices:
+            if i >= len(nodes) or nodes[i].value != value:
+                return False
+        return True
+
+    def _shrink_stalled_subgroups(
+        mut self, group: List[Int], value: ChoiceValue
+    ) raises:
+        """A group of equal integers that won't move together may be two
+        groups sharing a value by coincidence: choices that must stay equal,
+        and an unrelated one that happens to hold the same number. Retry it
+        split by the members' constraints, and a stalled subgroup of 3 to
+        `MAX_LEAVE_ONE_OUT_GROUP` with each member left out in turn."""
+        var parts = List[List[Int]]()
+        var part_constraints = List[Constraints]()
+        for i in group:
+            ref c = self.target[].nodes[i].constraints
+            var found = False
+            for k in range(len(parts)):
+                if part_constraints[k] == c:
+                    parts[k].append(i)
+                    found = True
+                    break
+            if not found:
+                parts.append([i])
+                part_constraints.append(c.copy())
+        for part in parts:
+            if len(part) < 2 or not self._all_equal_to(part, value):
+                continue
+            if len(part) < len(group):
+                self.minimize_nodes(part)
+                if not self._all_equal_to(part, value):
+                    continue
+            if len(part) < 3 or len(part) > MAX_LEAVE_ONE_OUT_GROUP:
+                continue
+            for left_out in range(len(part)):
+                var subset = List[Int]()
+                for k in range(len(part)):
+                    if k != left_out:
+                        subset.append(part[k])
+                self.minimize_nodes(subset)
+                if not self._all_equal_to(subset, value):
+                    break
 
     def minimize_individual_choice_at(mut self, i: Int) raises:
         """Shrink choice `i`; if it can't be lowered because that changes the

@@ -543,8 +543,8 @@ libhegel, the Rust Conjecture by Hypothesis's developers
   fails, it's retried with the first choice after the enclosing span
   moved one step (an integer one down or up, a boolean flipped, a string
   or byte string one shorter): a length or an index drawn after a list
-  has to move with the deletion. It runs second, after
-  `try_trivial_spans`, as in libhegel. On a list of six-integer tuples
+  has to move with the deletion. It runs first (see the pass order
+  below). On a list of six-integer tuples
   whose last element must be positive, 20 of 20 seeds now reach a
   single element (10 of 20 before), and with the list's length drawn after
   it, 20 of 20 (1 of 20 before, and without the nudge).
@@ -578,6 +578,27 @@ libhegel, the Rust Conjecture by Hypothesis's developers
   cheap largest index under constraints, and an integer drawn without
   bounds has no largest value. Strings and byte strings aren't raised,
   as in libhegel.
+- **Equal integers that won't move together are retried in subgroups**
+  (libhegel's `shrink_stalled_duplicate_subgroups`). Hypothesis's
+  `minimize_duplicated_choices` shrinks every choice holding the same
+  value at once, which stalls when an unrelated choice holds that value
+  by coincidence. With x, y and z required equal and at least 5, and a
+  tag at least 7, shrinking from 60s ends at 7, 7, 7, 7: the four can't
+  go below 7 together, and no pair can move alone. When an integer group
+  doesn't move, proptest now retries it split by the members'
+  constraints, and a subgroup of 3 to 8 with each member left out in
+  turn; that reaches 5, 7, 5, 5. Like libhegel, only integer groups are
+  retried.
+- **Pass order.** As in libhegel, the first round runs `delete_spans`,
+  then `minimize_duplicated_choices`, then Hypothesis's passes from
+  `try_trivial_spans` on, and `try_shortening_via_increment` last.
+  Hypothesis starts with `try_trivial_spans` and runs
+  `minimize_duplicated_choices` eighth. Running the duplicates early
+  lowers a size drawn twice (a square matrix's rows and columns) while
+  the values it governs still vary; in proptest both orders reach the
+  minimal matrix, but from sizes 3 to 5 the new one took 45 to 67 shrink
+  calls where the old took 59 to 79. After the first round, passes are
+  reordered by how well they did, as before.
 - **More integer moves** (libhegel's `binary_search_node_towards_zero`).
   Hypothesis's integer shrinker masks high bits, shifts right, and
   subtracts multiples of 2 and 1, so a sparse set of failing values traps

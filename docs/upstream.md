@@ -218,7 +218,8 @@ motivating example for most.
   in 25) and 198 miss 1000 (164 at 15,625,000). Hypothesis 6.170.29
   stops at the same three values from those starts, and misses 130 of
   200 and 158 of 200. Small.
-- **S4. Duplicates earlier, and in subgroups.** Run duplicate shrinking
+- **S4. Duplicates earlier, and in subgroups.** *Done 2026-12-06*
+  (differences 2.8). Run duplicate shrinking
   second, and when a group won't move together, retry it split by
   constraints and with each member left out (`shrinker/mod.rs:676-707`,
   `integers.rs:511-557`). Small.

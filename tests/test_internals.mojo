@@ -594,6 +594,38 @@ def test_runner_stops_looking_for_bugs_after_ten_seconds() raises:
     assert_false(runner.should_generate_more())
 
 
+def _shrink_pinned(tag_hi: Int, start: List[Int]) raises -> List[Int]:
+    """Shrink x, tag, y, z from `start`, where x, y and z must stay equal
+    and at least 5, and the tag at least 7."""
+
+    def pinned(mut data: ConjectureData) raises {tag_hi}:
+        var x = data.draw_integer(Int128(0), Int128(100))
+        var tag = data.draw_integer(Int128(0), Int128(tag_hi))
+        var y = data.draw_integer(Int128(0), Int128(100))
+        var z = data.draw_integer(Int128(0), Int128(100))
+        if x == y and y == z and x >= 5 and tag >= 7:
+            fail("pinned")
+
+    var runner = ConjectureRunner(pinned, Settings(database=None))
+    var target = runner.cached_test_function(_ints(start))
+    var sh = Shrinker(runner^, target)
+    sh.shrink()
+    var out = List[Int]()
+    for n in sh.target[].nodes:
+        out.append(Int(n.value.i))
+    return out^
+
+
+def test_stalled_duplicates_shrink_in_subgroups() raises:
+    # Once the tag coincides with the others, the group of four can't go
+    # below 7 and no pair can move alone (upstream S4). The subgroup of the
+    # same constraints moves, or with them all alike, the group with the
+    # tag left out.
+    assert_equal(_shrink_pinned(1000, [7, 7, 7, 7]), [5, 7, 5, 5])
+    assert_equal(_shrink_pinned(100, [7, 7, 7, 7]), [5, 7, 5, 5])
+    assert_equal(_shrink_pinned(100, [60, 60, 60, 60]), [5, 7, 5, 5])
+
+
 def test_shrinking_stops_at_the_runs_time_limit() raises:
     def big(mut data: ConjectureData) raises:
         if data.draw_integer(Int128(0), Int128(1000)) > 10:

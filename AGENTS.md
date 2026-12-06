@@ -102,7 +102,8 @@ and RapidCheck (see `docs/ideas.md`).
   `Shrinker.step` / `greedy_shrink` (Hypothesis's `fixate_shrink_passes`).
 - To add a pass, extend `pass_name`, `positions`, and `pass_at`. Passes
   from libhegel (`delete_spans`, `try_shortening_via_increment`) are
-  numbered after Hypothesis's; the initial order is set in `greedy_shrink`.
+  numbered after Hypothesis's; the first round's order (libhegel's) is
+  set in `greedy_shrink`.
   A pass whose candidates sort above the target (a raised choice that may
   realize a shorter test case) runs them with `run_reshaped`, not
   `consider`.
