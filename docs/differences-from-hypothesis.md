@@ -326,7 +326,9 @@ One visible consequence, shared with Hypothesis: which local minimum the
 shrinker reaches depends on the order of attempts. The Die Hard state
 machine has two minimal solutions (6 steps starting with `fill_big`, 8
 starting with `fill_small`) that no single deletion or lowering connects;
-with this scheduling, roughly one run in twelve reports the 8-step one.
+with this scheduling, roughly one run in eight reports the 8-step one
+(12 of seeds 0-99). libhegel's random `mutate_and_shrink` (2.8) doesn't
+connect them either.
 
 ### 2.2 One shrink pass is missing
 
@@ -589,9 +591,56 @@ libhegel, the Rust Conjecture by Hypothesis's developers
   constraints, and a subgroup of 3 to 8 with each member left out in
   turn; that reaches 5, 7, 5, 5. Like libhegel, only integer groups are
   retried.
+- **`lower_and_bump`** (libhegel's pass of the same name). A coupling
+  like `a * k >= 1000` stalls Hypothesis's passes: `a` can't be lowered
+  unless `k` rises, often far, and `redistribute_numeric_pairs` only
+  moves value between two numbers keeping their sum. With `a` and `k` in
+  [0, 1000], `find` stopped with `a` between 2 and 28 in all 20 seeds
+  tried. This pass lowers an integer, float or boolean (to its simplest
+  value, or one step) while raising one of the next three choices: one,
+  two or four steps; failing that, to the indices 2^k - 1 and 2^k for
+  k < 8; or to its least simple value, the one surest to keep the
+  property, which the other passes then lower. Every seed now reaches
+  a = 1, k = 1000, with or without a choice between the two. Unlike
+  libhegel's, it doesn't also try the lowering alone (with a descent) or
+  with every later choice zeroed, which `minimize_individual_choices`
+  and `try_trivial_spans` already do, and floats and unbounded integers
+  have no least simple value to jump to.
+- **`mutate_and_shrink`** (libhegel's pass of the same name). Switching
+  a branch can need several later choices changed at once, which no
+  other pass does: with `k` in [0, 3] choosing whether `x` is drawn from
+  [0, 10] (k = 3) or [0, 1000], and a failure when k = 3 or x >= 500,
+  14 of 20 seeds stopped at k = 3, x = 0, since a lower `k` replays `x`
+  in the wider range, where it passes. For test cases of at most 32
+  choices, this pass moves each integer, float or boolean choice up to
+  five steps either way and replays the rest. If the test then draws as
+  many choices, but one after the moved one of another kind or under
+  other constraints, it took another path, and 32 random continuations
+  of the moved choice are run (abandoned after 5 overruns in a row),
+  then 3 with each of the next two choices at its second simplest value.
+  All 20 seeds now reach k = 0, x = 500. Its scheduling is libhegel's:
+  it runs last, a step is a sweep over the whole test case, it gets 6
+  sweeps per target, each with new random continuations, and it gives
+  up its turn once it shrinks the target. Differences from libhegel: a
+  sweep stops at the first shrink (libhegel finishes it, from the old
+  target); the pass makes no more test calls than the other passes have
+  made in the same shrink, so it at most doubles the cost of shrinking
+  (libhegel has no such cap: a state machine's feature-flag probability
+  changes the probability of a later boolean, which counts as a new
+  path, and in a test whose failing steps sleep 0.3 s the pass made 562
+  calls to the other passes' 46, taking the test from 7 s to 113 s;
+  capped, 10 s); like libhegel's stall guard, it skips its runs once
+  they would reach the stall limit, where in proptest the limit would
+  end shrinking; and it doesn't run in `parallel_step`, whose processes
+  would draw the same continuations, or when shrinking the Pareto
+  front. It doesn't help the Die Hard case (2.1): from the 8-step
+  solution, the 6-step one needs five specific moves after the first,
+  which random continuations almost never draw (12 of 100 seeds report
+  8 steps, with or without the pass).
 - **Pass order.** As in libhegel, the first round runs `delete_spans`,
   then `minimize_duplicated_choices`, then Hypothesis's passes from
-  `try_trivial_spans` on, and `try_shortening_via_increment` last.
+  `try_trivial_spans` on, then `lower_and_bump`,
+  `try_shortening_via_increment`, and `mutate_and_shrink` last.
   Hypothesis starts with `try_trivial_spans` and runs
   `minimize_duplicated_choices` eighth. Running the duplicates early
   lowers a size drawn twice (a square matrix's rows and columns) while

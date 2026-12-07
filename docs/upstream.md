@@ -223,15 +223,17 @@ motivating example for most.
   second, and when a group won't move together, retry it split by
   constraints and with each member left out (`shrinker/mod.rs:676-707`,
   `integers.rs:511-557`). Small.
-- **S5. Lower one choice while raising a nearby one** (+1, +2, +4,
+- **S5. Lower one choice while raising a nearby one** *Done 2026-12-06*
+  (differences 2.8). (+1, +2, +4,
   2^k-1, 2^k, maximum), for any kind with an index
   (`shrinker/index_passes.rs:49-183`): threshold couplings like
   `a * k >= 1000`. Small to medium.
-- **S6. Random mutation to escape local minima**, for test cases of at
+- **S6. Random mutation to escape local minima** *Done 2026-12-06*
+  (differences 2.8), for test cases of at
   most 32 choices, given its own stall rules: last pass, 6 failures,
   gives up its turn after an improvement (`shrinker/mutation.rs:46-197`,
-  `scheduling.rs:101-203`). A candidate for the Die Hard case in
-  differences 2.1. Medium.
+  `scheduling.rs:101-203`). Listed as a candidate for the Die Hard case
+  in differences 2.1, but it doesn't help there. Medium.
 - **S7. Smaller ones** (small each): keep a pair's product while moving
   it (`shrinker/floats.rs:378-531`); after a size choice shrinks, delete
   exactly the lost choices at every later position (`deletion.rs:96-147`);

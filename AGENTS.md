@@ -101,12 +101,14 @@ and RapidCheck (see `docs/ideas.md`).
 - Passes are numbered (`N_PASSES`) and run one position at a time by
   `Shrinker.step` / `greedy_shrink` (Hypothesis's `fixate_shrink_passes`).
 - To add a pass, extend `pass_name`, `positions`, and `pass_at`. Passes
-  from libhegel (`delete_spans`, `try_shortening_via_increment`) are
-  numbered after Hypothesis's; the first round's order (libhegel's) is
-  set in `greedy_shrink`.
-  A pass whose candidates sort above the target (a raised choice that may
-  realize a shorter test case) runs them with `run_reshaped`, not
-  `consider`.
+  from libhegel (`delete_spans`, `try_shortening_via_increment`,
+  `lower_and_bump`, `mutate_and_shrink`) are numbered after Hypothesis's;
+  the first round's order (libhegel's) is set in `greedy_shrink`.
+  `mutate_and_shrink` is random: its positions are sweeps, and
+  `greedy_shrink` ends its turn after a shrink and keeps it out of
+  `parallel_step`. A pass whose candidates
+  sort above the target (a raised choice that may realize a shorter test
+  case) runs them with `run_reshaped`, not `consider`.
 - After shrinking, `Shrinker.explain` varies each top-level draw
   (`ConjectureData.arg_spans`); comments reach the report via
   `ConjectureData.arg_comments` on the final replay.

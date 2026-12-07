@@ -102,17 +102,36 @@ comptime _EXPLAIN_SAME = 2
 """it failed in the same way,"""
 comptime _EXPLAIN_OTHER = 3
 """or otherwise (invalid, or a different failure)."""
-comptime N_PASSES = 16
+comptime N_PASSES = 18
 """The number of shrink passes: try_trivial_spans, node_program X*5..X*1, pass_to_descendant,
 reorder_spans, minimize_duplicated_choices, minimize_individual_choices,
 redistribute_numeric_pairs, lower_integers_together,
 lower_duplicated_characters, normalize_unicode_chars, and from libhegel,
-delete_spans and try_shortening_via_increment. `greedy_shrink` sets the
-first round's order."""
+delete_spans, try_shortening_via_increment, lower_and_bump and
+mutate_and_shrink. `greedy_shrink` sets the first round's order."""
 comptime DELETE_SPANS = 14
 """The number of the delete_spans pass."""
 comptime SHORTEN_VIA_INCREMENT = 15
 """The number of the try_shortening_via_increment pass."""
+comptime LOWER_AND_BUMP = 16
+"""The number of the lower_and_bump pass."""
+comptime MUTATE_AND_SHRINK = 17
+"""The number of the mutate_and_shrink pass."""
+comptime MAX_MUTATE_NODES = 32
+"""mutate_and_shrink skips test cases with more choices than this."""
+comptime MUTATION_SWEEPS = 6
+"""How many sweeps mutate_and_shrink makes over a target that doesn't
+shrink (libhegel's `STOCHASTIC_MAX_FAILURES`): each draws new random
+continuations."""
+comptime MUTATION_ATTEMPTS = 32
+"""Random continuations per mutated choice that changed the test's path
+(libhegel's `DIVERGENT_RANDOM_ATTEMPTS`)..."""
+comptime MUTATION_PAIR_ATTEMPTS = 3
+"""...and per one of the next two choices set to its second simplest
+value (libhegel's `RANDOM_ATTEMPTS`)."""
+comptime MAX_CONSECUTIVE_OVERRUNS = 5
+"""Abandon a mutated choice after this many of its random continuations
+in a row overrun."""
 comptime MAX_LEAVE_ONE_OUT_GROUP = 8
 """The largest stalled group of equal integers that
 minimize_duplicated_choices retries with each member left out in turn (a
@@ -857,6 +876,8 @@ struct Shrinker[F: def(mut ConjectureData) raises](Movable):
             "normalize_unicode_chars",
             "delete_spans",
             "try_shortening_via_increment",
+            "lower_and_bump",
+            "mutate_and_shrink",
         ]
         return names[p - 6]
 
@@ -869,6 +890,11 @@ struct Shrinker[F: def(mut ConjectureData) raises](Movable):
             return max(0, n - (6 - p) + 1)
         if p == 8:
             return len(self.duplicate_groups())
+        if p == MUTATE_AND_SHRINK:
+            # a position is a sweep
+            if self.pareto or n > MAX_MUTATE_NODES:
+                return 0
+            return MUTATION_SWEEPS
         return n
 
     def pass_at(mut self, p: Int, i: Int) raises:
@@ -895,8 +921,12 @@ struct Shrinker[F: def(mut ConjectureData) raises](Movable):
             self.normalize_unicode_chars_at(i)
         elif p == DELETE_SPANS:
             self.delete_span_at(i)
-        else:
+        elif p == SHORTEN_VIA_INCREMENT:
             self.shorten_via_increment_at(i)
+        elif p == LOWER_AND_BUMP:
+            self.lower_and_bump_at(i)
+        else:
+            self.mutate_and_shrink_sweep()
 
     def step(mut self, p: Int, random_order: Bool) raises -> Bool:
         """Run pass `p` at one position not yet tried on the current target.
@@ -1157,12 +1187,21 @@ struct Shrinker[F: def(mut ConjectureData) raises](Movable):
         round starts with delete_spans and minimize_duplicated_choices,
         then try_trivial_spans (a size drawn twice is lowered while the
         values it governs still vary, before they're zeroed), and ends with
-        try_shortening_via_increment."""
+        lower_and_bump, try_shortening_via_increment and mutate_and_shrink.
+
+        mutate_and_shrink has libhegel's rules for a random pass: a step
+        is a sweep over the whole target, up to `MUTATION_SWEEPS` of them
+        per target, and it gives up its turn once it shrinks the target
+        (what it found is an arbitrary point that the other passes finish
+        cheaply). It never runs in `parallel_step`, whose processes would
+        draw the same random continuations."""
         var passes: List[Int] = [DELETE_SPANS, 8]
         for p in range(0, DELETE_SPANS):
             if p != 8:
                 passes.append(p)
+        passes.append(LOWER_AND_BUMP)
         passes.append(SHORTEN_VIA_INCREMENT)
+        passes.append(MUTATE_AND_SHRINK)
         var any_ran = True
         while any_ran:
             any_ran = False
@@ -1184,7 +1223,7 @@ struct Shrinker[F: def(mut ConjectureData) raises](Movable):
                     )
                     var prev = self.target[].id
                     var initial_calls = self.calls()
-                    if self.use_parallel_steps():
+                    if self.use_parallel_steps() and p != MUTATE_AND_SHRINK:
                         var tried = self.parallel_step(p, failures >= 10)
                         if tried[0] < 0:
                             break
@@ -1200,6 +1239,8 @@ struct Shrinker[F: def(mut ConjectureData) raises](Movable):
                     if not self.step(p, failures >= 10):
                         break
                     any_ran = True
+                    if p == MUTATE_AND_SHRINK and prev != self.target[].id:
+                        break
                     if initial_calls != self.calls():
                         if prev != self.target[].id:
                             failures = 0
@@ -2151,6 +2192,229 @@ struct Shrinker[F: def(mut ConjectureData) raises](Movable):
                 if self.consider(self.replace_node(i, v^)):
                     break
             j += 1
+
+    def lower_and_bump_at(mut self, i: Int) raises:
+        """Lower choice `i` (to its simplest value, or one step) while
+        raising one of the next three choices (libhegel's
+        `lower_and_bump`): one, two or four steps up; failing that, to the
+        small indices 2^k - 1 and 2^k (k < 8); or to its least simple value.
+
+        Couplings like `a * k >= 1000` stall the other passes: `a` can't
+        be lowered unless `k` rises, often far, and
+        redistribute_numeric_pairs keeps only sums. The least simple value
+        is the one surest to keep the property; the other passes then
+        lower `k` to the smallest value that does. libhegel's pass also
+        tries the lowering alone and with everything after it zeroed;
+        minimize_individual_choices and try_trivial_spans already do that
+        here."""
+        var nodes = self.nodes()
+        if i >= len(nodes):
+            return
+        if not self._indexed(nodes[i]):
+            return
+        var c = nodes[i].constraints.copy()
+        var idx = simple_index(nodes[i].value, c)
+        if idx == 0:
+            return
+        var lowered = List[ChoiceValue]()
+        if idx > 1:
+            lowered.append(choice_simplest(c))
+        try:
+            var prev = choice_from_index(idx - 1, c)
+            if choice_permitted(prev, c):
+                lowered.append(prev^)
+        except:
+            pass
+        for gap in range(1, 4):
+            var j = i + gap
+            if j >= len(nodes):
+                return
+            if not self._indexed(nodes[j]):
+                continue
+            var cj = nodes[j].constraints.copy()
+            var jidx = simple_index(nodes[j].value, cj)
+            var bumps = List[UInt128]()
+            for b in [1, 2, 4]:
+                bumps.append(jidx + UInt128(b))
+            var most = self._max_index(nodes[j])
+            var p = UInt128(1)
+            for _ in range(8):
+                if most and p > most.value():
+                    break
+                bumps.append(p - 1)
+                bumps.append(p)
+                p *= 2
+            if most:
+                bumps.append(most.value())
+            for low in lowered:
+                for k in range(len(bumps)):
+                    var v: ChoiceValue
+                    try:
+                        v = choice_from_index(bumps[k], cj)
+                    except:
+                        continue
+                    if not choice_permitted(v, cj) or v == nodes[j].value:
+                        continue
+                    var attempt = nodes.copy()
+                    attempt[i] = attempt[i].with_value(low.copy())
+                    attempt[j] = attempt[j].with_value(v^)
+                    if self.consider(attempt^):
+                        return
+
+    def _indexed(self, node: ChoiceNode) -> Bool:
+        """Whether lower_and_bump can move `node`: an integer, float or
+        boolean that wasn't forced."""
+        var kind = node.kind()
+        return not node.was_forced and (
+            kind == INTEGER or kind == FLOAT or kind == BOOLEAN
+        )
+
+    def _max_index(self, node: ChoiceNode) -> Optional[UInt128]:
+        """The largest index of a bounded integer or a boolean."""
+        ref c = node.constraints
+        if node.kind() == INTEGER and c.has_min and c.has_max:
+            return max(
+                integer_index(c.min_value, c), integer_index(c.max_value, c)
+            )
+        if node.kind() == BOOLEAN:
+            return UInt128(1)
+        return None
+
+    def mutate_and_shrink_sweep(mut self) raises:
+        """Move each integer, float or boolean choice up to five steps
+        either way, and where that changes the test's path, try random
+        continuations of it (libhegel's `mutate_and_shrink`). Stops at the
+        first shrink.
+
+        The other passes change values on a fixed path, or delete a few
+        choices; a switch to another path that needs several later
+        choices to change at once is out of their reach. A mutated choice
+        is first replayed with the rest of the target: if the test then
+        draws the same number of choices but a different kind (or under
+        different constraints) somewhere after it, it switched path, and
+        `MUTATION_ATTEMPTS` random continuations of it are run, with room
+        for as many choices as the target has (abandoned after
+        `MAX_CONSECUTIVE_OVERRUNS` overruns in a row), then
+        `MUTATION_PAIR_ATTEMPTS` with each of the next two choices set to
+        its second simplest value and those between to their simplest.
+        A path change that alters the length is left to the deletion
+        passes."""
+        var before = self.target[].id
+        var start = self.calls()
+        var i = 0
+        while i < self.num_nodes():
+            var snapshot = self.nodes()
+            ref node = snapshot[i]
+            if not self._indexed(node):
+                i += 1
+                continue
+            var c = node.constraints.copy()
+            var idx = simple_index(node.value, c)
+            var candidates = List[ChoiceValue]()
+            for delta in range(1, 6):
+                for up in [True, False]:
+                    var t: UInt128
+                    if up:
+                        t = idx + UInt128(delta)
+                    elif idx >= UInt128(delta):
+                        t = idx - UInt128(delta)
+                    else:
+                        continue
+                    var v: ChoiceValue
+                    try:
+                        v = choice_from_index(t, c)
+                    except:
+                        continue
+                    if not choice_permitted(v, c) or v == node.value:
+                        continue
+                    var seen = False
+                    for w in candidates:
+                        if w == v:
+                            seen = True
+                            break
+                    if not seen:
+                        candidates.append(v^)
+            var size = len(snapshot)
+            for v in candidates:
+                if not self._mutation_budget(start):
+                    return
+                var diverged = self._replay_observing_divergence(snapshot, i, v)
+                if self.target[].id != before:
+                    return
+                if not diverged:
+                    continue
+                var prefix = _values(_slice(snapshot, 0, i))
+                prefix.append(v.copy())
+                var overruns = 0
+                for _ in range(MUTATION_ATTEMPTS):
+                    if not self._mutation_budget(start):
+                        return
+                    var r = self.run_reshaped(prefix, size - len(prefix))
+                    if self.target[].id != before:
+                        return
+                    if r[].status == Status.OVERRUN:
+                        overruns += 1
+                        if overruns >= MAX_CONSECUTIVE_OVERRUNS:
+                            break
+                    else:
+                        overruns = 0
+                if overruns >= MAX_CONSECUTIVE_OVERRUNS:
+                    continue
+                for j in range(i + 1, min(i + 3, size)):
+                    ref cj = snapshot[j].constraints
+                    var unit: ChoiceValue
+                    try:
+                        unit = choice_from_index(1, cj)
+                    except:
+                        continue
+                    if not choice_permitted(unit, cj):
+                        continue
+                    var pair = prefix.copy()
+                    for k in range(i + 1, j):
+                        pair.append(choice_simplest(snapshot[k].constraints))
+                    pair.append(unit^)
+                    for _ in range(MUTATION_PAIR_ATTEMPTS):
+                        if not self._mutation_budget(start):
+                            return
+                        _ = self.run_reshaped(pair, size - len(pair))
+                        if self.target[].id != before:
+                            return
+            i += 1
+
+    def _replay_observing_divergence(
+        mut self, snapshot: List[ChoiceNode], i: Int, value: ChoiceValue
+    ) raises -> Bool:
+        """Run `snapshot` with choice `i` set to `value`, and say whether
+        the test switched path: it drew as many choices, but one after `i`
+        of another kind or under other constraints."""
+        var attempt = snapshot.copy()
+        attempt[i] = attempt[i].with_value(value.copy())
+        var r = self.run_reshaped(_values(attempt), 0)
+        ref got = r[].nodes
+        if len(got) != len(snapshot):
+            return False
+        for k in range(i + 1, len(got)):
+            if not (got[k].constraints == snapshot[k].constraints):
+                return True
+        return False
+
+    def _mutation_budget(self, sweep_start: Int) -> Bool:
+        """Whether mutate_and_shrink, in a sweep that began after
+        `sweep_start` calls, may run another test case. It may make no
+        more calls than the other passes have made in this shrink, so it
+        at most doubles the cost of shrinking: its random runs are the
+        bulk of the calls on a small test case, and many are spent on
+        changes that only look like a new path, such as a state machine's
+        feature-flag probability. And like libhegel's stall guard, it
+        skips its runs rather than reach the stall limit, which would end
+        shrinking."""
+        var now = self.calls()
+        var spent = self.pass_calls[MUTATE_AND_SHRINK] + (now - sweep_start)
+        var others = now - self.initial_calls - spent
+        return (
+            spent < others
+            and now - self.calls_at_last_shrink < self.max_stall - 1
+        )
 
     def shorten_via_increment_at(mut self, i: Int) raises:
         """Raise choice `i` one step in simplicity order, then to its
