@@ -5,7 +5,8 @@
 # Files run in parallel, PROPTEST_JOBS at a time (default 2). Each file's
 # output is printed in one piece when it finishes.
 #
-# Compiling a test file takes up to ~7 GB, so each file runs in its own
+# Compiling a test file takes up to ~1.5 GB (7.6 GB before the engine
+# erased the test function's type), so each file runs in its own
 # systemd scope capped at PROPTEST_MEM_MAX (default 8G; "none" to turn the
 # cap off) when `systemd-run --user` works: a file over the cap is killed
 # and reported, instead of the OOM killer taking down the desktop. The

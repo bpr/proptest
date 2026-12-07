@@ -87,8 +87,12 @@ and RapidCheck (see `docs/ideas.md`).
   `At file:line:col: Kind` prefix (`engine.interesting_origin`).
 
 ### Engine and ownership
-- `ConjectureRunner[F]` is generic over the test closure type and owns it.
-- `Shrinker[F]` takes the runner by move and returns it with `release()`.
+- `ConjectureRunner` owns the test closure as a `TestFunction`, which
+  erases its type (as `BoxedStrategy` does), so the engine compiles once
+  per file, not once per test. Keep the runner, the shrinker and the fuzz
+  loop free of type parameters: each one multiplies the engine's code
+  by the number of tests.
+- `Shrinker` takes the runner by move and returns it with `release()`.
 - Results are shared as `Result = ArcPointer[ConjectureResult]`; identity is `result[].id`.
 - Mojo has no globals, so per-run state (constants pools, RNG, tree) lives on the
   runner and is passed down.
@@ -140,12 +144,18 @@ and RapidCheck (see `docs/ideas.md`).
 - `tests/run_all.sh` sets `PROPTEST_DATABASE=none` and runs the files in
   parallel, `PROPTEST_JOBS` at a time (default 2), each in a systemd scope
   capped at `PROPTEST_MEM_MAX` (default 8G) when `systemd-run --user` works.
-- Compiling a test file takes about a minute (generic instantiation) and up to
-  ~6.5 GB; tests run in seconds. Raise `PROPTEST_JOBS` only if
-  `PROPTEST_JOBS` x 8 GB fits in free memory. Keep test files small: memory
-  grows with the generic instantiations in a file, and `test_strategies.mojo`
-  took 14 GB to compile before it was split into it, `test_combinators.mojo`,
-  `test_text.mojo` and `test_from_type.mojo` (now 6.0, 5.2, 2.6 and 3.4 GB).
+- Compiling a test file takes 30 s to 2 minutes and 1.0 to 1.5 GB (measured
+  2026-12-06 with an empty compile cache); tests run in seconds. Raise
+  `PROPTEST_JOBS` only if `PROPTEST_JOBS` x `PROPTEST_MEM_MAX` fits in free
+  memory. Memory grows with the generic instantiations in a file. Before the
+  engine erased the test function's type (`TestFunction`), each test
+  compiled its own copy of the runner and the shrinker, and files took up
+  to 7.6 GB; `test_strategies.mojo` took 14 GB before it was split.
+- Mojo caches compiled code by content in
+  `.pixi/envs/default/share/max/cache/.mojo_cache`, so a file that hasn't
+  changed recompiles in seconds. To measure compile time or memory, point
+  `MODULAR_HOME` at a directory holding a copy of
+  `.pixi/envs/default/share/max/modular.cfg`, with its `cache/` emptied.
 - `TestSuite`'s per-test timings overstate run time. Use `time` on a built
   binary when measuring performance.
 

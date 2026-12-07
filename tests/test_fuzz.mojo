@@ -415,9 +415,9 @@ def _nested(mut data: ConjectureData) raises:
     data.note(String(len(a), " ", s, " ", b))
 
 
-def _replay_by_key[
-    F: def(mut ConjectureData) raises
-](mut runner: ConjectureRunner[F], values: Dict[UInt64, ChoiceValue]) -> Result:
+def _replay_by_key(
+    mut runner: ConjectureRunner, values: Dict[UInt64, ChoiceValue]
+) -> Result:
     var data = runner.new_data(List[ChoiceValue]())
     data.exec_index = ExecIndex(values.copy())
     return runner.test_function(data)

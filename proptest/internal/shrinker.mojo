@@ -231,11 +231,11 @@ def _simpler_case_chars(
     return out^
 
 
-struct Shrinker[F: def(mut ConjectureData) raises](Movable):
+struct Shrinker(Movable):
     """Shrinks one failing example. Owns the runner while it works; take it
     back with `release()`."""
 
-    var runner: ConjectureRunner[Self.F]
+    var runner: ConjectureRunner
     var target: Result
     var origin: String
     var any_origin: Bool
@@ -291,7 +291,7 @@ struct Shrinker[F: def(mut ConjectureData) raises](Movable):
 
     def __init__(
         out self,
-        var runner: ConjectureRunner[Self.F],
+        var runner: ConjectureRunner,
         target: Result,
         *,
         pareto: Bool = False,
@@ -333,7 +333,7 @@ struct Shrinker[F: def(mut ConjectureData) raises](Movable):
         self.other_log = 0
         self.kept_log = 0
 
-    def release(deinit self) -> ConjectureRunner[Self.F]:
+    def release(deinit self) -> ConjectureRunner:
         return self.runner^
 
     # ===------------------------------------------------------------------=== #

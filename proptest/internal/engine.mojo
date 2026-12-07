@@ -21,6 +21,7 @@ no alternative backends.
 """
 
 from std.memory import ArcPointer
+from std.memory.alloc import unsafe_alloc
 from std.collections import Dict, Set
 from std.time import perf_counter_ns
 from std.hash import hash
@@ -166,10 +167,49 @@ struct RunReport(Copyable):
         self.coverage_error = String()
 
 
-struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
+comptime _ErasedPtr = MutOpaquePointer[MutUntrackedOrigin]
+
+
+struct TestFunction(Movable):
+    """A test function, `def(mut ConjectureData) raises`, whose closure type
+    has been erased (as `BoxedStrategy` erases a strategy's). The runner
+    and the shrinker hold one, so they compile once rather than once for
+    each test closure.
+
+    It owns the closure on the heap, which hides the closure's origins from
+    the compiler: what the closure captures by reference must outlive it.
+    """
+
+    var _ptr: _ErasedPtr
+    var _call: def(_ErasedPtr, mut ConjectureData) thin raises
+    var _free: def(_ErasedPtr) thin
+
+    def __init__[F: def(mut ConjectureData) raises](out self, var test_fn: F):
+        def call_(p: _ErasedPtr, mut data: ConjectureData) raises:
+            p.unsafe_bitcast[F]()[](data)
+
+        def free_(p: _ErasedPtr):
+            var q = p.unsafe_bitcast[F]()
+            _ = q.unsafe_take_pointee()
+            q.unsafe_free()
+
+        var q = unsafe_alloc[F](1)
+        q.unsafe_write(test_fn^)
+        self._ptr = q.unsafe_bitcast[NoneType]()
+        self._call = call_
+        self._free = free_
+
+    def __deinit__(deinit self):
+        self._free(self._ptr)
+
+    def __call__(self, mut data: ConjectureData) raises:
+        self._call(self._ptr, data)
+
+
+struct ConjectureRunner(Movable):
     """Runs a test function repeatedly, looking for and minimizing failures."""
 
-    var test_fn: Self.F
+    var test_fn: TestFunction
     var settings: Settings
     var random: Random
     var seed: UInt64
@@ -259,7 +299,12 @@ struct ConjectureRunner[F: def(mut ConjectureData) raises](Movable):
     var call_log_id: Int
     """The id of the test case logged at `call_log`."""
 
-    def __init__(out self, var test_fn: Self.F, settings: Settings):
+    def __init__[
+        F: def(mut ConjectureData) raises
+    ](out self, var test_fn: F, settings: Settings):
+        self = Self(TestFunction(test_fn^), settings)
+
+    def __init__(out self, var test_fn: TestFunction, settings: Settings):
         self.test_fn = test_fn^
         self.settings = settings.copy()
         var seed: UInt64

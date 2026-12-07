@@ -67,6 +67,7 @@ from proptest.internal.provider import Constants, _boundary_byte
 from proptest.internal.datatree import DataTree
 from proptest.internal.engine import (
     ConjectureRunner,
+    TestFunction,
     RunReport,
     MORE_BUGS_SECONDS,
 )
@@ -81,14 +82,10 @@ from proptest.internal.random import Random
 from proptest.settings import Settings, Verbosity
 from proptest.strategies.strategy import Strategy, format_value
 
-comptime _ErasedPtr = MutOpaquePointer[MutUntrackedOrigin]
 
-
-def _fuzz_one[
-    F: def(mut ConjectureData) raises
-](mut runner: ConjectureRunner[F], buffer: List[UInt8]) raises -> Optional[
-    List[UInt8]
-]:
+def _fuzz_one(
+    mut runner: ConjectureRunner, buffer: List[UInt8]
+) raises -> Optional[List[UInt8]]:
     var data = runner.new_data(List[ChoiceValue]())
     var n = min(len(buffer), BUFFER_SIZE)
     data.byte_reader = ByteReader(List[UInt8](buffer[:n]))
@@ -670,10 +667,8 @@ def _geometric(mut rnd: Random, mean: Float64) -> Int:
     return max(1, Int(ceil(log(1.0 - u) / log(1.0 - 1.0 / mean))))
 
 
-def _seq_run[
-    F: def(mut ConjectureData) raises
-](
-    mut runner: ConjectureRunner[F], c: Constraints, v: ChoiceValue, zero: Bool
+def _seq_run(
+    mut runner: ConjectureRunner, c: Constraints, v: ChoiceValue, zero: Bool
 ) -> ChoiceValue:
     """`v`, a string or byte string, with a run of its elements overwritten:
     with zeros (byte strings, when `zero`) or with elements of a fresh
@@ -699,10 +694,8 @@ def _seq_run[
     return out^
 
 
-def _havoc[
-    F: def(mut ConjectureData) raises
-](
-    mut runner: ConjectureRunner[F],
+def _havoc(
+    mut runner: ConjectureRunner,
     p: ConjectureResult,
     free: List[Int],
     mut choices: List[ChoiceValue],
@@ -737,10 +730,8 @@ def _havoc[
                 choices[k] = _seq_run(runner, c, choices[k], False)
 
 
-def _mutate[
-    F: def(mut ConjectureData) raises
-](
-    mut runner: ConjectureRunner[F],
+def _mutate(
+    mut runner: ConjectureRunner,
     corpus: _Corpus,
     parent: Result,
     mut by_key: Bool,
@@ -815,9 +806,7 @@ def _mutate[
     return out^
 
 
-def _keep_looking[
-    F: def(mut ConjectureData) raises
-](runner: ConjectureRunner[F]) -> Bool:
+def _keep_looking(runner: ConjectureRunner) -> Bool:
     """Whether to go on after a failure, looking for other bugs (as the
     generate phase does)."""
     if len(runner.interesting) == 0:
@@ -879,12 +868,12 @@ struct FuzzReport(Copyable, Writable):
             writer.write("; highest count ", self.max_count)
 
 
-struct _Fuzzer[F: def(mut ConjectureData) raises](Movable):
+struct _Fuzzer(Movable):
     """A fuzz target's runner and its corpus, kept between calls so that
     fuzzing resumes where it stopped (`fuzz` again, or `fuzz_all`'s
     slices)."""
 
-    var runner: ConjectureRunner[Self.F]
+    var runner: ConjectureRunner
     var corpus: _Corpus
     var started: Bool
     var done: Bool
@@ -896,8 +885,8 @@ struct _Fuzzer[F: def(mut ConjectureData) raises](Movable):
     var last_new: Int
     """`runner.call_count` when the corpus last covered a new feature."""
 
-    def __init__(out self, var test_fn: Self.F, settings: Settings):
-        self.runner = ConjectureRunner[Self.F](test_fn^, settings)
+    def __init__(out self, var test_fn: TestFunction, settings: Settings):
+        self.runner = ConjectureRunner(test_fn^, settings)
         self.corpus = _Corpus()
         self.started = False
         self.done = False
@@ -1028,6 +1017,10 @@ struct _Fuzzer[F: def(mut ConjectureData) raises](Movable):
         """Test cases run since the corpus last covered a new feature."""
         return self.runner.call_count - self.last_new
 
+    def finished(self) -> Bool:
+        """Whether the target has failed or has nothing more to try."""
+        return self.done or len(self.runner.interesting) > 0
+
     def raise_failures(mut self, name: String) raises:
         """Shrink and raise the failures found, if any, as `given` does."""
         if len(self.runner.interesting) == 0:
@@ -1046,36 +1039,19 @@ trait _Fuzzable:
         ...
 
 
-struct _Handle(Copyable):
-    """A fuzz target's type-erased state and operations, for `fuzz_all`
-    (valid while the target is)."""
+comptime _FuzzerPtr = Pointer[_Fuzzer, MutUntrackedOrigin]
 
-    var ptr: _ErasedPtr
-    var step: def(_ErasedPtr, Int, Int, Bool) thin raises
-    var report: def(_ErasedPtr) thin -> FuzzReport
-    var since_new: def(_ErasedPtr) thin -> Int
-    var done: def(_ErasedPtr) thin -> Bool
-    var raise_: def(_ErasedPtr, String) thin raises
+
+struct _Handle(Copyable):
+    """A fuzz target's state, for `fuzz_all` (valid while the target
+    is)."""
+
+    var fuzzer: _FuzzerPtr
     var quiet: Bool
     var name: String
 
-    def __init__(
-        out self,
-        ptr: _ErasedPtr,
-        step: def(_ErasedPtr, Int, Int, Bool) thin raises,
-        report: def(_ErasedPtr) thin -> FuzzReport,
-        since_new: def(_ErasedPtr) thin -> Int,
-        done: def(_ErasedPtr) thin -> Bool,
-        raise_: def(_ErasedPtr, String) thin raises,
-        quiet: Bool,
-        name: String,
-    ):
-        self.ptr = ptr
-        self.step = step
-        self.report = report
-        self.since_new = since_new
-        self.done = done
-        self.raise_ = raise_
+    def __init__(out self, fuzzer: _FuzzerPtr, quiet: Bool, name: String):
+        self.fuzzer = fuzzer
         self.quiet = quiet
         self.name = name
 
@@ -1090,17 +1066,11 @@ struct FuzzTarget[P: Movable & Deinitable](Movable, _Fuzzable):
     """
 
     var _parts: Pointer[Self.P, MutUntrackedOrigin]
-    var _ptr: _ErasedPtr
-    var _run: def(_ErasedPtr, List[UInt8]) thin raises -> Optional[List[UInt8]]
-    var _step: def(_ErasedPtr, Int, Int, Bool) thin raises
-    var _report: def(_ErasedPtr) thin -> FuzzReport
-    var _since_new: def(_ErasedPtr) thin -> Int
-    var _done: def(_ErasedPtr) thin -> Bool
-    """Whether the target has failed or has nothing more to try."""
-    var _raise: def(_ErasedPtr, String) thin raises
+    var _fuzzer: _FuzzerPtr
+    """The runner and corpus, on the heap so that `fuzz_all`'s handles
+    stay valid."""
     var _verbose: Bool
     var _quiet: Bool
-    var _free: def(_ErasedPtr) thin
     var _name: String
 
     def __init__[
@@ -1114,72 +1084,26 @@ struct FuzzTarget[P: Movable & Deinitable](Movable, _Fuzzable):
     ):
         """Take ownership of `parts` (a heap allocation), and run
         `test_fn`, which reads them through its pointer."""
-        comptime R = _Fuzzer[F]
-
-        def run_(
-            p: _ErasedPtr, buffer: List[UInt8]
-        ) raises -> Optional[List[UInt8]]:
-            return _fuzz_one(p.unsafe_bitcast[R]()[].runner, buffer)
-
-        def step_(
-            p: _ErasedPtr, stop_at: Int, max_inputs: Int, guided: Bool
-        ) raises:
-            p.unsafe_bitcast[R]()[].run(stop_at, max_inputs, guided)
-
-        def report_(p: _ErasedPtr) -> FuzzReport:
-            return p.unsafe_bitcast[R]()[].report()
-
-        def since_new_(p: _ErasedPtr) -> Int:
-            return p.unsafe_bitcast[R]()[].since_new()
-
-        def done_(p: _ErasedPtr) -> Bool:
-            ref f = p.unsafe_bitcast[R]()[]
-            return f.done or len(f.runner.interesting) > 0
-
-        def raise_(p: _ErasedPtr, name: String) raises:
-            p.unsafe_bitcast[R]()[].raise_failures(name)
-
-        def free_(p: _ErasedPtr):
-            var q = p.unsafe_bitcast[R]()
-            _ = q.unsafe_take_pointee()
-            q.unsafe_free()
-
-        var q = unsafe_alloc[R](1)
-        q.unsafe_write(R(test_fn^, settings))
+        self._fuzzer = unsafe_alloc[_Fuzzer](1)
+        self._fuzzer.unsafe_write(_Fuzzer(TestFunction(test_fn^), settings))
         self._parts = parts
-        self._ptr = q.unsafe_bitcast[NoneType]()
-        self._run = run_
-        self._step = step_
-        self._report = report_
-        self._since_new = since_new_
-        self._done = done_
-        self._raise = raise_
         self._verbose = settings.verbosity >= Verbosity.verbose
         self._quiet = settings.verbosity == Verbosity.quiet
-        self._free = free_
         self._name = name
 
     def __deinit__(deinit self):
-        self._free(self._ptr)
+        _ = self._fuzzer.unsafe_take_pointee()
+        self._fuzzer.unsafe_free()
         _ = self._parts.unsafe_take_pointee()
         self._parts.unsafe_free()
 
     def totals(self) -> FuzzReport:
         """What fuzzing this target has done so far, over every `fuzz` and
         `fuzz_all` call."""
-        return self._report(self._ptr)
+        return self._fuzzer[].report()
 
     def _handle(self) -> _Handle:
-        return _Handle(
-            self._ptr,
-            self._step,
-            self._report,
-            self._since_new,
-            self._done,
-            self._raise,
-            self._quiet,
-            self._name,
-        )
+        return _Handle(self._fuzzer, self._quiet, self._name)
 
     def name(self) -> String:
         """The target's name: its call site, or `Settings.database_key`."""
@@ -1199,7 +1123,7 @@ struct FuzzTarget[P: Movable & Deinitable](Movable, _Fuzzable):
         example to the database (if it's the simplest seen so far for that
         error).
         """
-        return self._run(self._ptr, List[UInt8](buffer))
+        return _fuzz_one(self._fuzzer[].runner, List[UInt8](buffer))
 
     def fuzz(
         mut self,
@@ -1248,11 +1172,12 @@ struct FuzzTarget[P: Movable & Deinitable](Movable, _Fuzzable):
         next run starts where this one stopped too. Raises the shrunk failures if it found any; returns
         what it did otherwise.
         """
-        var before = self._report(self._ptr)
+        ref f = self._fuzzer[]
+        var before = f.report()
         var stop_at = perf_counter_ns() + Int(seconds * 1e9)
-        self._step(self._ptr, stop_at, max_inputs.or_else(Int.max), guided)
-        self._raise(self._ptr, self._name)
-        var r = self._report(self._ptr)
+        f.run(stop_at, max_inputs.or_else(Int.max), guided)
+        f.raise_failures(self._name)
+        var r = f.report()
         r.inputs -= before.inputs
         r.valid -= before.valid
         r.seconds -= before.seconds
@@ -1341,7 +1266,7 @@ def fuzz_all[
     var busy_ns = List[Int](length=n, fill=0)
     var ran = List[Int](length=n, fill=0)
     for i in range(n):
-        before.append(hs[i].report(hs[i].ptr))
+        before.append(hs[i].fuzzer[].report())
         stopped.append(False)
         tried.append(False)
     var failures = List[String]()
@@ -1364,9 +1289,8 @@ def fuzz_all[
             else:
                 var best = -1.0
                 for i in live:
-                    ref h = hs[i]
                     var rate = _discovery_rate(
-                        h.since_new(h.ptr), busy_ns[i], ran[i]
+                        hs[i].fuzzer[].since_new(), busy_ns[i], ran[i]
                     )
                     if rate > best:
                         best = rate
@@ -1374,24 +1298,24 @@ def fuzz_all[
         var slice = _SLICE_INPUTS if tried[pick] else _FIRST_SLICE_INPUTS
         tried[pick] = True
         ref h = hs[pick]
-        var calls0 = h.report(h.ptr).inputs
+        ref f = h.fuzzer[]
+        var calls0 = f.report().inputs
         var t0 = perf_counter_ns()
         var waited0 = _run_delay_ns()
-        h.step(
-            h.ptr,
+        f.run(
             min(stop_at, perf_counter_ns() + _SLICE_NS),
             min(slice, budget - used),
             True,
         )
         var waited = _run_delay_ns() - waited0
         busy_ns[pick] += max(perf_counter_ns() - t0 - waited, 0)
-        var calls = h.report(h.ptr).inputs - calls0
+        var calls = f.report().inputs - calls0
         ran[pick] += calls
         used += calls
-        if h.done(h.ptr):
+        if f.finished():
             stopped[pick] = True
             try:
-                h.raise_(h.ptr, h.name)
+                f.raise_failures(h.name)
             except e:
                 var msg = String(e)
                 failures.append(msg)
@@ -1406,7 +1330,7 @@ def fuzz_all[
     var out = List[FuzzReport]()
     for i in range(n):
         ref h = hs[i]
-        var r = h.report(h.ptr)
+        var r = h.fuzzer[].report()
         r.inputs -= before[i].inputs
         r.valid -= before[i].valid
         r.seconds -= before[i].seconds

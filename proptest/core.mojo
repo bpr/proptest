@@ -35,6 +35,7 @@ from proptest.internal.data import (
 )
 from proptest.internal.engine import (
     ConjectureRunner,
+    TestFunction,
     RunReport,
     MAX_SHRINKING_SECONDS,
 )
@@ -109,7 +110,7 @@ def run_test[
     """Run a test function under the engine: generate, shrink, and replay
     the shrunk failures. Returns the report without raising for failures
     (`given` turns failures into errors)."""
-    var runner = ConjectureRunner[F](test_fn^, settings)
+    var runner = ConjectureRunner(TestFunction(test_fn^), settings)
     var report = RunReport()
     report.seed = runner.seed
     if settings.reproduce:
@@ -182,7 +183,7 @@ def run_test[
                 continue
             if settings.verbosity >= Verbosity.debug:
                 print("  pareto: shrinking member", i, "of", n)
-            var sh = Shrinker[F](runner^, target, pareto=True)
+            var sh = Shrinker(runner^, target, pareto=True)
             sh.call_limit = call_limit
             sh.shrink()
             seen.add(sh.target[].choices())
@@ -193,10 +194,8 @@ def run_test[
     return report^
 
 
-def shrink_and_replay[
-    F: def(mut ConjectureData) raises
-](
-    mut runner: ConjectureRunner[F],
+def shrink_and_replay(
+    mut runner: ConjectureRunner,
     mut report: RunReport,
     settings: Settings,
     name: String,
@@ -236,7 +235,7 @@ def shrink_and_replay[
         while k < len(runner.origins):
             var origin = runner.origins[k]
             var target = runner.interesting[origin]
-            var sh = Shrinker[F](runner^, target)
+            var sh = Shrinker(runner^, target)
             sh.any_origin = not settings.report_multiple_bugs
             try:
                 # an exact replay from the database was shrunk by an

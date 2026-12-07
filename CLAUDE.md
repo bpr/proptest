@@ -24,7 +24,7 @@ pixi run book-test                              # compile and run the book's exa
 ## Workflow
 
 - Prefer running a single test file over `pixi run test` while iterating;
-  each file takes about a minute to compile.
+  each file takes 30 s to 2 minutes to compile.
 - Run `pixi run format` before considering a change done.
 - When you need a Mojo API, check the stdlib sources and changelog listed in
   AGENTS.md rather than guessing; Mojo 1.3 differs from older Mojo.
