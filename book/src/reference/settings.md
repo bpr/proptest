@@ -25,6 +25,7 @@ Settings(
     timeout: Optional[Float64] = None,
     dictionary: Dictionary = Dictionary(),
     workers: Int = 1,
+    max_test_case_size: Optional[Int] = 8192,
 )
 ```
 
@@ -49,6 +50,7 @@ Settings(
 | `timeout` | Kill a test case that runs longer than this many milliseconds, and fail it with `Timeout`. Implies `fork`. |
 | `dictionary` | Tokens the inputs are likely to need: generation occasionally returns one whole, and `fuzz` inserts them into strings and byte strings. A list of strings converts to a `Dictionary`. See [Use a dictionary](../how-to/fuzzing.md#use-a-dictionary). |
 | `workers` | Run the generate phase in this many `fork()`ed processes at once, each with its own seed and a share of `max_examples`; 0 means one per physical core. The main process shrinks the failure, trying this many shrink steps, and explain-phase variations, at once (in `fork()`ed processes) when test cases take 5 ms or more. See [Run slow tests in parallel](../how-to/parallel.md). |
+| `max_test_case_size` | The most a test case may draw, by Hypothesis's measure: about one unit per byte of the values drawn (a boolean takes 1, a float 9, an integer 2 to 18, a string about its length in UTF-8 bytes). A test case that reaches it is abandoned as an overrun. The default, 8192, is Hypothesis's fixed limit, about 900 floats. Raise it for tests that need larger inputs, such as big arrays; `None` removes the limit. |
 | `check_coverage` | Check `cover` requirements statistically, generating past `max_examples` until they're settled, and fail if one isn't met (QuickCheck's `checkCoverage`). |
 
 ## Environment variables
@@ -141,7 +143,7 @@ Phases(*, explicit=True, reuse=True, generate=True, target=True, shrink=True, ex
 | Value | Fails when |
 |---|---|
 | `HealthCheck.filter_too_much` | Most test cases are rejected. |
-| `HealthCheck.data_too_large` | Many test cases exceed the choice limit (8,192 choices). |
+| `HealthCheck.data_too_large` | Many test cases exceed `max_test_case_size`. |
 | `HealthCheck.too_slow` | Generating data is too slow. |
 | `HealthCheck.large_base_example` | The simplest input is very large. |
 

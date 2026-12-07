@@ -64,6 +64,7 @@ from proptest.internal.comparisons import (
     ComparisonLog,
     MAX_COMPARISONS,
 )
+from proptest.settings import BUFFER_SIZE as _DEFAULT_SIZE
 from proptest.strategies.strategy import Strategy, format_value
 
 
@@ -72,8 +73,9 @@ comptime STOP_TEST = "proptest.StopTest"
 comptime UNSATISFIED_ASSUMPTION = "proptest.UnsatisfiedAssumption"
 """Message of the `Error` raised by a failed `assume()`."""
 
-comptime BUFFER_SIZE = 8 * 1024
-"""Maximum serialized size of one test case (Hypothesis's BUFFER_SIZE)."""
+comptime BUFFER_SIZE = _DEFAULT_SIZE
+"""The default maximum serialized size of one test case (Hypothesis's
+BUFFER_SIZE); `Settings.max_test_case_size` sets it for a run."""
 comptime MAX_DEPTH = 100
 """Maximum nesting of strategy draws before a test case is invalid."""
 

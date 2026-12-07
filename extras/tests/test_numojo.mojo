@@ -92,6 +92,24 @@ def test_array_failures_shrink() raises:
     assert_true("101" in msg, msg)
 
 
+def test_large_arrays_need_a_larger_size_limit() raises:
+    # 1600 floats take about 14,400 units, over the default limit of 8192
+    def prop(a: NDArray[DType.float64]) raises:
+        assert_equal(a.size, 1600)
+
+    var msg = String()
+    try:
+        given(arrays[DType.float64]([40, 40], floats(-1.0, 1.0)), prop, fast())
+    except e:
+        msg = String(e)
+    assert_true("FailedHealthCheck" in msg, msg)
+    given(
+        arrays[DType.float64]([40, 40], floats(-1.0, 1.0)),
+        prop,
+        Settings(database=None, max_examples=10, max_test_case_size=50_000),
+    )
+
+
 def test_broadcastable_shapes() raises:
     var base: List[Int] = [3, 1, 4]
 

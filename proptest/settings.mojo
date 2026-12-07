@@ -14,7 +14,8 @@ given(integers(), test, settings=Settings(max_examples=1000))
 Supported: `max_examples`, `seed`/`derandomize`, `database`, `phases`,
 `verbosity`, `report_multiple_bugs`, `suppress_health_check`,
 `stateful_step_count`, `max_shrinks`, `deadline`, `reproduce`,
-`show_statistics` and `check_coverage` (from QuickCheck). Not
+`show_statistics`, `check_coverage` (from QuickCheck) and
+`max_test_case_size` (Hypothesis's fixed `BUFFER_SIZE`). Not
 supported: `backend`. Settings left at their defaults can be changed through
 environment variables (like a Hypothesis settings profile):
 `PROPTEST_MAX_EXAMPLES`, `PROPTEST_SEED`, `PROPTEST_VERBOSITY`
@@ -170,6 +171,8 @@ struct Confidence(Copyable, TrivialRegisterPassable, Writable):
 
 
 comptime DEFAULT_DATABASE = ".proptest/examples"
+comptime BUFFER_SIZE = 8 * 1024
+"""The default `Settings.max_test_case_size` (Hypothesis's `BUFFER_SIZE`)."""
 
 
 comptime _UNSET = "\x00unset"
@@ -300,6 +303,17 @@ struct Settings(Copyable, Writable):
     are slow (milliseconds or more each): see
     `docs/differences-from-hypothesis.md`. Not used with
     `check_coverage`, `reproduce=`, or by the fuzz loop. POSIX only."""
+    var max_test_case_size: Optional[Int]
+    """The most a test case may draw, measured as Hypothesis measures it:
+    about one unit per byte of the values drawn (a boolean takes 1, a
+    float 9, an integer 2 to 18 by its magnitude, a string or byte string
+    1 to 3 plus its length in UTF-8 bytes). A test case that reaches it is
+    abandoned as an overrun, and many overruns fail the `data_too_large`
+    health check. The default, 8192, is Hypothesis's `BUFFER_SIZE`: about
+    900 floats. Raise it for tests that need bigger inputs (arrays,
+    generated programs); `None` removes the limit (as libhegel's
+    `unbounded_choices` does), at the cost of the memory to record every
+    choice."""
     var dictionary: Dictionary
     """Tokens the inputs are likely to need (keywords, magic bytes,
     numbers): generation occasionally returns one, and `fuzz` inserts them
@@ -329,6 +343,7 @@ struct Settings(Copyable, Writable):
         timeout: Optional[Float64] = None,
         var dictionary: Dictionary = Dictionary(),
         workers: Int = 1,
+        max_test_case_size: Optional[Int] = BUFFER_SIZE,
     ):
         self.max_examples = max_examples
         self.seed = seed
@@ -350,6 +365,7 @@ struct Settings(Copyable, Writable):
         self.timeout = timeout
         self.dictionary = dictionary^
         self.workers = workers
+        self.max_test_case_size = max_test_case_size
 
     def forks(self) -> Bool:
         """Whether test cases run in child processes."""
@@ -462,6 +478,12 @@ struct Settings(Copyable, Writable):
         self.print_blob = True
         if not self.suppressed(HealthCheck.too_slow):
             self.suppress_health_check.append(HealthCheck.too_slow)
+
+    def max_length(self) -> Int:
+        """`max_test_case_size`, with `Int.max` for no limit."""
+        if self.max_test_case_size:
+            return self.max_test_case_size.value()
+        return Int.max
 
     def deadline_ns(self) -> Int:
         """The deadline in nanoseconds, or -1 if there is none."""

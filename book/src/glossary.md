@@ -44,7 +44,9 @@ shrinking.
 **Model.** A simple value describing the state a system under test should
 be in, used to check the system's behavior.
 
-**Overrun.** A test case abandoned because it made too many choices.
+**Overrun.** A test case abandoned because it drew too much: past
+`Settings.max_test_case_size`, or past a smaller limit the engine set
+for it (early in a run, or while shrinking).
 
 **Property.** A statement that should hold for every input in a domain,
 written as a test function.

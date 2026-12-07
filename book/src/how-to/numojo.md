@@ -59,3 +59,13 @@ array as your code would.
 Arrays shrink like other proptest values: towards smaller shapes, and
 towards simple element values (zeros). A failure prints the array as
 NuMojo writes it.
+
+## Large arrays
+
+Every element of an array is drawn, and a test case's size is limited
+(`Settings.max_test_case_size`, 8,192 by default: about 900 `float64`
+elements, or a few thousand small integers). Larger arrays overrun and fail the
+`data_too_large` or `large_base_example` health check. If the test needs
+them, raise the limit, for example
+`Settings(max_test_case_size=100_000)`, or pass `None` to remove it.
+Larger test cases are slower to generate and to shrink.

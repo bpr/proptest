@@ -430,6 +430,20 @@ heap.
     ends the whole run at once.
   - The Pareto front's shrinking (below) keeps a 300-second limit of
     its own.
+- **The test case size limit is a setting**, `max_test_case_size`
+  (after libhegel's `unbounded_choices`). Hypothesis's `BUFFER_SIZE`
+  (8192, in the units of its `choice_size`: about 900 floats) is a
+  constant. proptest keeps it as the default and the same measure, but a
+  test can raise it, or remove it with `None`: NuMojo arrays and program
+  generators need more. Everything that depended on the constant follows
+  the setting: the `large_base_example` check (half the limit), the
+  state machine's rule that stops a program at 80% of it, the replays of
+  a counterexample outside the runner, and how many bytes
+  `fuzz_one_input` reads. libhegel counts choices instead (2^20 by
+  default), and also lifts its limit when `TestCasesTooLarge` is
+  suppressed; proptest keeps the two apart, so suppressing
+  `data_too_large` only silences the check. A value below 1 is an
+  `InvalidArgument`.
 - **The early "small examples" phase is ported.** For its first examples
   (up to a tenth of `max_examples`, at most 50) the engine runs the
   simplest completion of a novel prefix, then a random completion limited
@@ -866,7 +880,9 @@ min_side=, max_side=)` and `from_dtype[dtype]()`, for NuMojo's `NDArray`.
   of its type, so a test's parameter type fixes it.
 - **Every element is drawn.** Hypothesis draws only some elements of large
   arrays and fills the rest with a fill value, which is faster; proptest
-  draws all of them, which is simpler and shrinks the same.
+  draws all of them, which is simpler and shrinks the same. So an array
+  of more than about 900 floats needs a larger `max_test_case_size`
+  (2.5).
 - `broadcastable_shapes`, `mutually_broadcastable_shapes`, `basic_indices`
   and `integer_array_indices` are ported, with three differences:
   `mutually_broadcastable_shapes` takes `num_shapes` but not a gufunc

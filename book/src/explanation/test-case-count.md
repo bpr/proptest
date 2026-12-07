@@ -59,8 +59,10 @@ were none, it fails with `Unsatisfiable`.
 
 ## Test cases that are too large
 
-There's a limit on the number of choices in a test case (8,192). A test
-case that hits it is *overrun*: abandoned, and not counted. Early in a run,
+There's a limit on the size of a test case, about one unit per byte of
+the values drawn: 8,192 by default, or about 900 floats, set with
+`Settings(max_test_case_size=...)`. A test case that hits it is
+*overrun*: abandoned, and not counted. Early in a run,
 proptest also keeps test cases deliberately small, so that simple bugs are
 found with simple inputs, and abandons those that grow too large. Many
 overruns fail the `data_too_large` health check.

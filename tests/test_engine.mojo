@@ -648,5 +648,84 @@ def test_pareto_front_is_saved_and_reused() raises:
     assert_true(len(ExampleDatabase(db).fetch(key + ".pareto")) > 0)
 
 
+# --- Settings.max_test_case_size (upstream R1) ------------------------------
+
+
+def _big_lists() raises -> Lists[Integers]:
+    # 5000 integers take at least 10,000 units, over the default 8192
+    return lists(integers(0, 9), min_size=5000, max_size=5000)
+
+
+def test_default_size_limit_rejects_large_inputs() raises:
+    def prop(xs: List[Int]) raises:
+        pass
+
+    var msg = String()
+    try:
+        given(_big_lists(), prop, Settings(database=None))
+    except e:
+        msg = String(e)
+    assert_true("FailedHealthCheck" in msg, msg)
+    assert_true("max_test_case_size" in msg, msg)
+
+
+def test_raised_size_limit_allows_large_inputs() raises:
+    var calls = 0
+
+    def prop(xs: List[Int]) raises {mut calls}:
+        calls += 1
+        assert_equal(len(xs), 5000)
+
+    given(
+        _big_lists(),
+        prop,
+        Settings(database=None, max_examples=10, max_test_case_size=100_000),
+    )
+    assert_true(calls >= 10, String(calls))
+    # and with no limit
+    calls = 0
+    given(
+        _big_lists(),
+        prop,
+        Settings(database=None, max_examples=10, max_test_case_size=None),
+    )
+    assert_true(calls >= 10, String(calls))
+
+
+def test_large_counterexamples_replay_under_the_raised_limit() raises:
+    # the counterexample is drawn again outside the runner, which must use
+    # the run's limit too (shrinking is off: it would only be slow here)
+    def prop(xs: List[Int]) raises:
+        fail("always")
+
+    var settings = Settings(
+        database=None,
+        max_test_case_size=100_000,
+        phases=Phases(shrink=False, explain=False),
+    )
+    var r = run_property(_big_lists(), prop, settings)
+    assert_false(r.passed())
+    assert_equal(len(r.counterexample.value()), 5000)
+
+    def anything(xs: List[Int]) -> Bool:
+        return True
+
+    var found = find(_big_lists(), anything, settings)
+    assert_equal(len(found), 5000)
+
+
+def test_size_limit_must_be_positive() raises:
+    def prop(x: Int) raises:
+        pass
+
+    var msg = String()
+    try:
+        given(integers(), prop, Settings(database=None, max_test_case_size=0))
+    except e:
+        msg = String(e)
+    assert_true("InvalidArgument" in msg, msg)
+    assert_true("max_test_case_size" in msg, msg)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

@@ -56,7 +56,6 @@ from proptest.internal.choice import (
     sort_key_less,
 )
 from proptest.internal.data import (
-    BUFFER_SIZE,
     ConjectureData,
     ConjectureResult,
     Result,
@@ -87,7 +86,7 @@ def _fuzz_one(
     mut runner: ConjectureRunner, buffer: List[UInt8]
 ) raises -> Optional[List[UInt8]]:
     var data = runner.new_data(List[ChoiceValue]())
-    var n = min(len(buffer), BUFFER_SIZE)
+    var n = min(len(buffer), runner.settings.max_length())
     data.byte_reader = ByteReader(List[UInt8](buffer[:n]))
     var msg = runner.execute(data)
     if data.status == Status.INTERESTING:
@@ -1113,7 +1112,7 @@ struct FuzzTarget[P: Movable & Deinitable](Movable, _Fuzzable):
         mut self, buffer: Span[UInt8, _]
     ) raises -> Optional[List[UInt8]]:
         """Run the test once, reading its inputs from `buffer` (at most
-        `BUFFER_SIZE` bytes of it).
+        `Settings.max_test_case_size` bytes of it).
 
         Returns None if `buffer` doesn't make a valid test case (it ran
         out, or `assume` or a filter rejected it). Returns the canonical

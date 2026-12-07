@@ -88,6 +88,14 @@ def _resolve_settings(
     settings: Settings, location: SourceLocation
 ) raises -> Settings:
     var s = settings.with_env_overrides()
+    if s.max_test_case_size and s.max_test_case_size.value() < 1:
+        raise Error(
+            String(
+                "InvalidArgument: Settings.max_test_case_size must be",
+                " positive (or None for no limit), not ",
+                s.max_test_case_size.value(),
+            )
+        )
     if s.database_key.byte_length() == 0:
         s.database_key = String(location)
     return s^
@@ -1552,7 +1560,9 @@ def run_property[
         var choices = report.failures[0][].choices()
         result.blob = encode_blob(choices)
         var data = ConjectureData(
-            choices^, Provider(Random(0), ArcPointer(Constants()))
+            choices^,
+            Provider(Random(0), ArcPointer(Constants())),
+            max_length=s.max_length(),
         )
         result.counterexample = data.draw(strategy)
     elif report.coverage_error.byte_length() > 0:
@@ -1598,6 +1608,7 @@ def find[
     var data = ConjectureData(
         report.failures[0][].choices(),
         Provider(Random(0), ArcPointer(Constants())),
+        max_length=s.max_length(),
     )
     return data.draw(strategy)
 

@@ -44,7 +44,6 @@ from proptest.internal.data import (
     Status,
     is_stop_test,
     is_unsatisfied_assumption,
-    BUFFER_SIZE,
 )
 from proptest.internal.provider import Provider, Constants
 from proptest.internal.random import Random
@@ -404,6 +403,7 @@ struct ConjectureRunner(Movable):
             id=self.next_id,
             max_choices=max_choices,
             extend_simplest=extend_simplest,
+            max_length=self.settings.max_length(),
         )
         self.next_id += 1
         return d^
@@ -961,7 +961,10 @@ struct ConjectureRunner(Movable):
                     " too large: ",
                     self.health_overruns,
                     " of them exceeded the maximum size. Try decreasing the",
-                    " size of the data being generated (e.g. with max_size).",
+                    " size of the data being generated (e.g. with max_size),",
+                    " or raise Settings.max_test_case_size (",
+                    self.settings.max_length(),
+                    ").",
                     " (suppress with HealthCheck.data_too_large)",
                 )
             )
@@ -996,14 +999,15 @@ struct ConjectureRunner(Movable):
             zero[].status == Status.OVERRUN
             or (
                 zero[].status == Status.VALID
-                and zero[].length * 2 > BUFFER_SIZE
+                and zero[].length > self.settings.max_length() // 2
             )
         ) and not self.settings.suppressed(HealthCheck.large_base_example):
             raise Error(
                 "FailedHealthCheck: The smallest natural input for this test"
                 " is very large. This makes it difficult to generate good"
-                " inputs and to shrink failing ones. (suppress with"
-                " HealthCheck.large_base_example)"
+                " inputs and to shrink failing ones. If the test needs inputs"
+                " this large, raise Settings.max_test_case_size. (suppress"
+                " with HealthCheck.large_base_example)"
             )
         # Hypothesis's "small examples first": early test cases are limited
         # to a few times the size of the simplest completion of their prefix,

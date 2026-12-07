@@ -61,7 +61,6 @@ from std.collections import Dict, Set
 from proptest.internal.data import (
     FILTER_LABEL,
     ConjectureData,
-    BUFFER_SIZE,
     calc_label_from_name,
 )
 from proptest.core import (
@@ -424,7 +423,7 @@ def run_state_machine[
                 must_stop = True
             elif steps < 1:
                 must_stop = False
-            elif data.length > (BUFFER_SIZE * 8) // 10:
+            elif data.length > (data.max_length // 10) * 8:
                 must_stop = True
             if len(pending) > 0:
                 must_stop = False
@@ -542,7 +541,7 @@ def run_typed_state_machine[
                 must_stop = True
             elif steps < 1:
                 must_stop = False
-            elif data.length > (BUFFER_SIZE * 8) // 10:
+            elif data.length > (data.max_length // 10) * 8:
                 must_stop = True
             if data.draw_boolean(_NEVER_STOP_P, forced=must_stop):
                 data.stop_span()

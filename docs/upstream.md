@@ -244,7 +244,8 @@ motivating example for most.
 
 ### R. Run loop, database, settings (from Hegel)
 
-- **R1. A settable choice limit.** proptest overruns at 8 KiB of choices
+- **R1. A settable choice limit.** *Done 2026-12-06* as
+  `Settings.max_test_case_size` (differences 2.5). proptest overran at 8 KiB of choices
   (`internal/data.mojo:75`), about 900 floats, with no way to change it;
   NuMojo arrays and program generators hit it. libhegel's limit is 2^20
   choices, removable (`native/core/mod.rs:22-25`, `settings.rs:396-425`).
