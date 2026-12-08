@@ -57,12 +57,14 @@ once, first, in a random order (`@initialize`).
 from std.reflection import call_location, SourceLocation, reflect
 
 from std.collections import Dict, Set
+from std.memory import ArcPointer
 
 from proptest.internal.data import (
     FILTER_LABEL,
     ConjectureData,
-    calc_label_from_name,
+    is_unsatisfied_assumption,
 )
+from proptest.internal.choice import ChoiceValue, Constraints
 from proptest.core import (
     run_test,
     _resolve_settings,
@@ -209,60 +211,124 @@ trait TypedStateMachine(Deinitable, Movable):
         return
 
 
+comptime BUNDLE_LABEL: UInt64 = 0x62756E646C65
+comptime BUNDLE_ID_LABEL: UInt64 = 0x62756E646C655F6964
+
+
 struct Bundle[T: Copyable & Drawable](Copyable, Sized):
     """A named collection of values produced by earlier steps, for later
     steps to use (Hypothesis's `Bundle`). Keep bundles as fields of the
-    state machine."""
+    state machine.
+
+    Each value gets an id when it is added, and a step that uses a value
+    records its id, not its position (after libhegel). Both are choices
+    recorded by value, so when the shrinker deletes an earlier step, later
+    steps still add and use the same values; with positions, every later
+    reference would shift.
+    """
 
     var name: String
     var values: List[Self.T]
+    var ids: List[Int]
+    """The id of each value in `values`."""
+    var used: Set[Int]
+    """Every id given out in this test case, consumed values' included."""
+    var max_id: Int
+    """The largest id given out (-1 before the first)."""
 
     def __init__(out self, name: String):
         self.name = name
         self.values = List[Self.T]()
+        self.ids = List[Int]()
+        self.used = Set[Int]()
+        self.max_id = -1
 
     def __len__(self) -> Int:
         return len(self.values)
 
-    def add(mut self, var value: Self.T):
-        """Add a value (Hypothesis's `target=bundle`)."""
+    def add(mut self, mut data: ConjectureData, var value: Self.T) raises:
+        """Add a value (Hypothesis's `target=bundle`), drawing its id.
+
+        A new test case gives out the smallest unused id. A replayed id is
+        kept unless it is already in use, when it becomes the smallest
+        unused one. The choice ranges over `[0, max_id + 2]`, so an id
+        stays in range when one earlier addition is deleted.
+        """
+        var fallback = 0
+        while fallback in self.used:
+            fallback += 1
+        var hi = self.max_id + 2
+        var w = List[Float64](length=hi + 1, fill=0.0)
+        w[fallback] = 1.0
+        data.start_span(BUNDLE_ID_LABEL)
+        var c = Constraints.integer(
+            Int128(0), Int128(hi), weights=ArcPointer(w^)
+        )
+        var raw = Int(data._choose(c, None).i)
+        var id = fallback if raw in self.used else raw
+        # record the id, not the choice: lowering a choice that repairs to
+        # the same id then changes nothing, so the shrinker can't make ids
+        # depend on position again
+        data._record(ChoiceValue(integer=Int128(id)), c^, False)
+        data.stop_span()
+        self.used.add(id)
+        self.max_id = max(self.max_id, id)
+        self.ids.append(id)
         self.values.append(value^)
 
-    def draw(self, mut data: ConjectureData) raises -> Self.T:
-        """One of the values, shrinking towards the most recently added.
-        The rule's precondition must ensure the bundle is non-empty."""
+    def _draw_index(self, mut data: ConjectureData) raises -> Int:
+        """The position of a value drawn by id: uniformly among the values
+        in a new test case; a replayed id that is gone becomes the largest
+        id below it (or the smallest id), so references shrink towards
+        earlier values."""
         var n = len(self.values)
         if n == 0:
             data.mark_invalid(String("empty bundle ", self.name))
-        data.start_span(calc_label_from_name("bundle"))
-        var i = data.draw_integer(
-            Int128(0), Int128(n - 1), shrink_towards=Int128(n - 1)
+        var hi = self.max_id + 1
+        var w = List[Float64](length=hi + 1, fill=0.0)
+        for id in self.ids:
+            w[id] = 1.0 / Float64(n)
+        data.start_span(BUNDLE_LABEL)
+        var c = Constraints.integer(
+            Int128(0), Int128(hi), weights=ArcPointer(w^)
         )
+        var raw = Int(data._choose(c, None).i)
+        var best = -1
+        var best_id = -1
+        var lowest = 0
+        for i in range(n):
+            var id = self.ids[i]
+            if id <= raw and id > best_id:
+                best = i
+                best_id = id
+            if id < self.ids[lowest]:
+                lowest = i
+        if best < 0:
+            best = lowest
+        data._record(ChoiceValue(integer=Int128(self.ids[best])), c^, False)
         data.stop_span()
-        var v = self.values[Int(i)].copy()
+        return best
+
+    def draw(self, mut data: ConjectureData) raises -> Self.T:
+        """One of the values, shrinking towards the earliest added. The
+        rule's precondition must ensure the bundle is non-empty."""
+        var i = self._draw_index(data)
+        var v = self.values[i].copy()
         if (
             data.is_final
             and data.collect_step_draws
             and data.depth == data.report_depth
         ):
             data.step_draws.append(
-                String(self.name, "[", i, "]=", format_value(v))
+                String(self.name, "[", self.ids[i], "]=", format_value(v))
             )
         return v^
 
     def consume(mut self, mut data: ConjectureData) raises -> Self.T:
         """Like `draw`, but also removes the value (Hypothesis's
-        `consumes(bundle)`)."""
-        var n = len(self.values)
-        if n == 0:
-            data.mark_invalid(String("empty bundle ", self.name))
-        data.start_span(calc_label_from_name("bundle"))
-        var i = Int(
-            data.draw_integer(
-                Int128(0), Int128(n - 1), shrink_towards=Int128(n - 1)
-            )
-        )
-        data.stop_span()
+        `consumes(bundle)`). Its id isn't given out again."""
+        var i = self._draw_index(data)
+        var id = self.ids.pop(i)
         var v = self.values.pop(i)
         if (
             data.is_final
@@ -270,7 +336,7 @@ struct Bundle[T: Copyable & Drawable](Copyable, Sized):
             and data.depth == data.report_depth
         ):
             data.step_draws.append(
-                String("consumes(", self.name, ")=", format_value(v))
+                String("consumes(", self.name, "[", id, "])=", format_value(v))
             )
         return v^
 
@@ -387,6 +453,42 @@ def _choose_rule[
     return rule
 
 
+comptime _ATTEMPT_MULTIPLIER = 10
+"""Up to `_ATTEMPT_MULTIPLIER * max_steps` steps are tried, counting those
+an `assume` rejects (libhegel's `ATTEMPT_MULTIPLIER`)."""
+comptime _MIN_ATTEMPTS_WITHOUT_SUCCESS = 1000
+"""Until a step succeeds, at least this many are tried (libhegel's
+`MIN_ATTEMPTS_WITHOUT_SUCCESS`)."""
+
+
+def _must_stop(
+    data: ConjectureData, steps: Int, attempts: Int, max_steps: Int
+) -> Optional[Bool]:
+    """Whether the program must stop before step `attempts + 1`, having
+    completed `steps` (None: draw it)."""
+    var cap = max_steps * _ATTEMPT_MULTIPLIER
+    if steps == 0:
+        cap = max(cap, _MIN_ATTEMPTS_WITHOUT_SUCCESS)
+    if steps >= max_steps or attempts >= cap:
+        return True
+    if steps < 1:
+        return False
+    if data.length > (data.max_length // 10) * 8:
+        return True
+    return None
+
+
+def _reject_step(mut data: ConjectureData, step_depth: Int):
+    """End the spans a step rejected by `assume` left open, and the step's
+    own span (at `step_depth`), marked discarded so that the shrinker
+    deletes it early."""
+    while data.depth > step_depth:
+        data.stop_span()
+    data.stop_span(discard=True)
+    data.collect_step_draws = False
+    data.report_depth = 0
+
+
 def _call_text(name: String, var args: List[String]) -> String:
     var s = String("state.", name, "(")
     for k in range(len(args)):
@@ -415,22 +517,18 @@ def run_state_machine[
         for i in range(machine.initialize_count()):
             pending.append(i)
         var steps = 0
+        var attempts = 0
         var flags: Optional[FeatureFlags] = None
         while True:
             data.start_span(STATE_MACHINE_RUN_LABEL)
-            var must_stop: Optional[Bool] = None
-            if steps >= max_steps:
-                must_stop = True
-            elif steps < 1:
-                must_stop = False
-            elif data.length > (data.max_length // 10) * 8:
-                must_stop = True
+            var step_depth = data.depth
+            var must_stop = _must_stop(data, steps, attempts, max_steps)
             if len(pending) > 0:
                 must_stop = False
             if data.draw_boolean(_NEVER_STOP_P, forced=must_stop):
                 data.stop_span()
                 break
-            steps += 1
+            attempts += 1
             data.report_depth = data.depth
             data.collect_step_draws = data.is_final
             data.step_draws = List[String]()
@@ -466,11 +564,17 @@ def run_state_machine[
                 try:
                     machine.run_rule(rule, data)
                 except e:
+                    if is_unsatisfied_assumption(e) and not data.frozen:
+                        # an `assume` in a rule rejects the step, not the
+                        # test case (after libhegel)
+                        _reject_step(data, step_depth)
+                        continue
                     if data.is_final:
                         data.note(_call_text(name, data.step_draws.copy()))
                     data.collect_step_draws = False
                     data.report_depth = 0
                     raise e^
+            steps += 1
             if data.is_final:
                 data.note(_call_text(name, data.step_draws.copy()))
             data.collect_step_draws = False
@@ -534,41 +638,57 @@ def run_typed_state_machine[
     try:
         machine.check_invariants()
         var steps = 0
+        var attempts = 0
         while True:
             data.start_span(STATE_MACHINE_RUN_LABEL)
-            var must_stop: Optional[Bool] = None
-            if steps >= max_steps:
-                must_stop = True
-            elif steps < 1:
-                must_stop = False
-            elif data.length > (data.max_length // 10) * 8:
-                must_stop = True
+            var step_depth = data.depth
+            var must_stop = _must_stop(data, steps, attempts, max_steps)
             if data.draw_boolean(_NEVER_STOP_P, forced=must_stop):
                 data.stop_span()
                 break
-            steps += 1
+            attempts += 1
             # transition(...).filter(precondition), as Hypothesis's rules
             var chosen: Optional[M.Transition] = None
+            var rejected = False
             for _ in range(3):
                 data.start_span(FILTER_LABEL)
                 data.start_span(TRANSITION_LABEL)
-                var t = machine.transition(data)
+                var t: M.Transition
+                try:
+                    t = machine.transition(data)
+                except e:
+                    if is_unsatisfied_assumption(e) and not data.frozen:
+                        rejected = True
+                        break
+                    raise e^
                 data.stop_span()
                 if machine.precondition(t):
                     data.stop_span()
                     chosen = t^
                     break
                 data.stop_span(discard=True)
+            if rejected:
+                _reject_step(data, step_depth)
+                continue
             if not chosen:
                 # end the program here rather than discard the steps so far
                 data.stop_span()
                 break
             var t = chosen.take()
-            if data.is_final:
-                data.note(String("state.apply(", format_value(t), ")"))
             var step_start = perf_counter_ns()
             var drawn_before = data.draw_time_ns
-            machine.apply(t)
+            try:
+                machine.apply(t)
+            except e:
+                if is_unsatisfied_assumption(e) and not data.frozen:
+                    _reject_step(data, step_depth)
+                    continue
+                if data.is_final:
+                    data.note(String("state.apply(", format_value(t), ")"))
+                raise e^
+            steps += 1
+            if data.is_final:
+                data.note(String("state.apply(", format_value(t), ")"))
             machine.check_invariants()
             _check_deadline(
                 data,

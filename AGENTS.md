@@ -35,6 +35,7 @@ and RapidCheck (see `docs/ideas.md`).
 | `tests/` | `test_*.mojo` suites and `run_all.sh` |
 | `extras/` | NuMojo integration and its tests |
 | `tools/` | The Unicode table generator and the fuzz loop benchmark (`fuzz_bench.mojo`), in Mojo |
+| `tools/etna/` | ETNA-style benchmarks: BST, red-black tree and STLC workloads with mutants (see `docs/etna.md`) |
 | `docs/` | Design notes, including the differences doc |
 | `book/` | The mdbook user guide (`book/src/`); `book/check-examples.sh` runs its complete examples |
 

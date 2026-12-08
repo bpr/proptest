@@ -15,6 +15,10 @@ from proptest.stateful import (
     _choose_rule,
 )
 from proptest.internal.data import is_stop_test, Status
+from proptest.internal.choice import ChoiceValue
+from proptest.internal.provider import Provider, Constants
+from proptest.internal.random import Random
+from std.memory import ArcPointer
 
 
 # --- Die Hard: get exactly 4 gallons with a 3- and a 5-gallon jug ----------
@@ -248,7 +252,7 @@ struct BundleMachine(StateMachine):
 
     def run_rule(mut self, rule: Int, mut data: ConjectureData) raises:
         if rule == 0:
-            self.values.add(data.draw(integers(0, 1000), "v"))
+            self.values.add(data, data.draw(integers(0, 1000), "v"))
         else:
             var v = self.values.draw(data)
             if v >= 500:
@@ -264,6 +268,183 @@ def test_bundle_values_flow_between_steps() raises:
     assert_true("used a big value" in msg, msg)
     assert_true("state.make(v=500)" in msg, msg)
     assert_true("state.use(values[0]=500)" in msg, msg)
+
+
+def _replay(var prefix: List[ChoiceValue]) -> ConjectureData:
+    return ConjectureData(
+        prefix^, Provider(Random(UInt64(1)), ArcPointer(Constants()))
+    )
+
+
+def _ints(*values: Int) -> List[ChoiceValue]:
+    var out = List[ChoiceValue]()
+    for v in values:
+        out.append(ChoiceValue(integer=Int128(v)))
+    return out^
+
+
+def test_bundle_references_survive_deleting_an_earlier_value() raises:
+    # recorded: add (id 0), add (id 1), add (id 2), draw id 1. With the
+    # first add deleted, the draw still gets the value whose id is 1; by
+    # position it would get the next value along.
+    var b = Bundle[Int]("values")
+    var data = _replay(_ints(1, 2, 1))
+    b.add(data, 20)
+    b.add(data, 30)
+    assert_equal(b.draw(data), 20)
+    # an id that is gone becomes the largest below it, else the smallest
+    var b2 = Bundle[Int]("values")
+    var data2 = _replay(_ints(1, 2, 0, 3))
+    b2.add(data2, 20)
+    b2.add(data2, 30)
+    assert_equal(b2.draw(data2), 20)
+    assert_equal(b2.draw(data2), 30)
+
+
+def test_bundle_ids_in_use_are_not_given_out_again() raises:
+    var b = Bundle[Int]("values")
+    var data = _replay(_ints(0, 0, 1, 1))
+    b.add(data, 10)
+    b.add(data, 11)  # 0 is taken: the smallest unused id, 1
+    assert_equal(b.consume(data), 11)  # id 1
+    b.add(data, 12)  # 1 was consumed, so still taken: 2
+    assert_equal(b.ids, [0, 2])
+    # the repaired ids are recorded, not the choices replayed
+    assert_equal(data.nodes[1].value.i, 1)
+    assert_equal(data.nodes[3].value.i, 2)
+
+
+def test_new_bundle_ids_count_up() raises:
+    var b = Bundle[Int]("values")
+    var data = _replay(List[ChoiceValue]())
+    for i in range(5):
+        b.add(data, i)
+    assert_equal(b.ids, [0, 1, 2, 3, 4])
+
+
+struct PairMachine(StateMachine):
+    var values: Bundle[Int]
+
+    def __init__(out self):
+        self.values = Bundle[Int]("values")
+
+    def rule_count(self) -> Int:
+        return 2
+
+    def rule_name(self, rule: Int) -> String:
+        return "make" if rule == 0 else "pair"
+
+    def precondition(self, rule: Int) -> Bool:
+        return rule == 0 or len(self.values) > 0
+
+    def run_rule(mut self, rule: Int, mut data: ConjectureData) raises:
+        if rule == 0:
+            self.values.add(data, data.draw(integers(0, 100), "v"))
+        else:
+            var x = self.values.draw(data)
+            var y = self.values.draw(data)
+            if x > 50 and y > 50 and x != y:
+                fail("two big values")
+
+
+def test_steps_that_add_unused_values_are_deleted() raises:
+    # with references by position, seeds 4 and 5 kept 10 and 8 steps
+    for seed in range(1, 11):
+        var msg = String()
+        try:
+            run_state_machine_as_test[PairMachine](
+                Settings(database=None, seed=UInt64(seed), max_examples=300)
+            )
+        except e:
+            msg = String(e)
+        assert_true("two big values" in msg, msg)
+        assert_equal(msg.count("state.make(v=5"), 2, msg)
+        assert_equal(msg.count("state."), 4, msg)
+
+
+# --- assume in a rule ---------------------------------------------------------
+
+
+struct PickyMachine(StateMachine):
+    var bumps: Int
+
+    def __init__(out self):
+        self.bumps = 0
+
+    def rule_count(self) -> Int:
+        return 2
+
+    def rule_name(self, rule: Int) -> String:
+        return "reject" if rule == 0 else "bump"
+
+    def run_rule(mut self, rule: Int, mut data: ConjectureData) raises:
+        if rule == 0:
+            assume(False)
+        self.bumps += 1
+
+    def check_invariants(self) raises:
+        if self.bumps >= 3:
+            fail("three bumps")
+
+
+def test_assume_in_a_rule_rejects_only_the_step() raises:
+    var msg = String()
+    try:
+        run_state_machine_as_test[PickyMachine](Settings(database=None))
+    except e:
+        msg = String(e)
+    assert_true("three bumps" in msg, msg)
+    assert_equal(msg.count("state.bump()"), 3, msg)
+    assert_false("reject" in msg, msg)
+
+
+struct AlwaysRejects(StateMachine):
+    def __init__(out self):
+        pass
+
+    def rule_count(self) -> Int:
+        return 1
+
+    def run_rule(mut self, rule: Int, mut data: ConjectureData) raises:
+        assume(False)
+
+
+def test_a_machine_whose_rules_always_reject_still_ends() raises:
+    # every program ends after 1,000 rejected steps; none is invalid, so
+    # there is no health check failure
+    run_state_machine_as_test[AlwaysRejects](
+        Settings(database=None, max_examples=10)
+    )
+
+
+struct EvenSteps(TypedStateMachine):
+    comptime Transition = Int
+    var total: Int
+
+    def __init__(out self):
+        self.total = 0
+
+    def transition(self, mut data: ConjectureData) raises -> Self.Transition:
+        return data.draw(integers(0, 10))
+
+    def apply(mut self, t: Self.Transition) raises:
+        assume(t % 2 == 0)
+        self.total += t
+
+    def check_invariants(self) raises:
+        if self.total >= 10:
+            fail("total reached 10")
+
+
+def test_assume_in_apply_rejects_only_the_step() raises:
+    var msg = String()
+    try:
+        run_typed_state_machine_as_test[EvenSteps](Settings(database=None))
+    except e:
+        msg = String(e)
+    assert_true("total reached 10" in msg, msg)
+    assert_true("state.apply(10)" in msg, msg)
+    assert_equal(msg.count("state.apply"), 1, msg)
 
 
 # --- A passing machine, and initialize rules ----------------------------------

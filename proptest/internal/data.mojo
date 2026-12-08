@@ -461,6 +461,17 @@ struct ConjectureData(Movable):
     def _draw(
         mut self, var constraints: Constraints, forced: Optional[ChoiceValue]
     ) raises -> ChoiceValue:
+        var value = self._choose(constraints, forced)
+        self._record(value, constraints^, Bool(forced))
+        return value^
+
+    def _choose(
+        mut self, constraints: Constraints, forced: Optional[ChoiceValue]
+    ) raises -> ChoiceValue:
+        """The value of the next choice, not yet recorded: replayed, forced
+        or generated. `_record` records it, possibly repaired (as
+        `Bundle` does with ids, after libhegel's `resolve_choice`); the
+        repaired value must be permitted by `constraints`."""
         if self.frozen:
             raise Error("proptest: cannot draw from a frozen test case")
         if self.length >= self.max_length:
@@ -494,12 +505,21 @@ struct ConjectureData(Movable):
             value = self.provider.draw(constraints)
         if value.kind == FLOAT and isnan(value.f):
             value = ChoiceValue(float=int_to_float(float_to_int(value.f)))
+        return value^
+
+    def _record(
+        mut self,
+        value: ChoiceValue,
+        var constraints: Constraints,
+        was_forced: Bool,
+    ) raises:
+        """Record a choice made by `_choose`."""
         var size = choice_size(value)
         if self.length + size > self.max_length:
             self.mark_overrun()
         self.nodes.append(
             ChoiceNode(
-                value.copy(), constraints^, Bool(forced), index=len(self.nodes)
+                value.copy(), constraints^, was_forced, index=len(self.nodes)
             )
         )
         self.length += size
@@ -511,7 +531,6 @@ struct ConjectureData(Movable):
             log.constraints(node.constraints)
             log.bool(node.was_forced)
             log.commit()
-        return value^
 
     def _pop_choice(mut self, constraints: Constraints) raises -> ChoiceValue:
         var value = self.prefix[self.index].copy()

@@ -21,6 +21,8 @@ book-test = "bash book/check-examples.sh"
 # `pixi run fuzz-bench [guided|blind] [TARGET|all] [FIRST_SEED] [SEEDS]`:
 # benchmark the fuzz loop (see tools/fuzz_bench.mojo)
 fuzz-bench = "mkdir -p build && mojo build -O3 -I . -o build/fuzz_bench tools/fuzz_bench.mojo && build/fuzz_bench"
+# `pixi run etna check|run ...`: ETNA-style benchmarks (see tools/etna/etna.mojo)
+etna = "mkdir -p build && mojo build -O3 -I . -I tools/etna -o build/etna tools/etna/etna.mojo && build/etna"
 
 # Regenerate the Unicode tables in proptest/internal/ (see tools/gen_unicode.mojo)
 [tasks.gen-unicode]

@@ -104,6 +104,39 @@ draws the chosen rule again, forced, as a first try that found it would
 have. So once the shrinker deletes the discarded spans, the step reads
 as if the first try had found the rule, and nothing is misaligned.
 
+**Bundles hold values by id** (after libhegel's `draw_fresh_id` and
+`draw_from_set`, `core/state.rs`). Hypothesis records a reference to a
+bundle value as its position, shrinking towards the most recent. When
+the shrinker deletes an earlier step that added a value, every later
+position shifts, the steps use other values, and the shrink usually
+fails. Here `Bundle.add(data, value)` draws an id: in a new test case
+the smallest unused one, and on replay the recorded id, unless it is
+already in use, when it becomes the smallest unused one. The choice
+ranges over `[0, max + 2]` (`max`: the largest id given out so far), so
+that ids stay in range after one deletion. `draw` and `consume` record
+the id they pick over `[0, max + 1]`, uniform among the values in a new
+test case. A replayed id that is gone becomes the largest id below it,
+or the smallest id. So references shrink towards the earliest value,
+not the latest: positions counted from the end, which Hypothesis's
+order needs, would not survive deletions. Ids are per bundle (libhegel's
+are per test case, shared by every pool). As in libhegel, the repaired
+id is recorded, not the choice that led to it. Otherwise the shrinker
+lowers every recorded id to 0 (each still repairs to the same id, so the
+test case looks simpler), after which ids depend on position again. `add` takes `data`, which Hypothesis's `target=` doesn't need.
+
+**An `assume` in a rule rejects the step** (after libhegel's
+`rule_rejected`, `core/state_machine.rs`). In Hypothesis an `assume`
+that fails inside a rule rejects the whole test case. Here the step's
+span is marked discarded, so the shrinker deletes it early, the step
+doesn't count towards `stateful_step_count`, and the program goes on.
+Up to 10 x `stateful_step_count` steps are tried, and at least 1,000
+until one succeeds, so a machine whose rules mostly reject still ends.
+Whatever the rule did before the `assume` stays done (a consumed bundle
+value stays consumed), as in libhegel, so call `assume` before changing
+the machine. An `assume` in an initialize rule or an invariant still
+rejects the test case. `TypedStateMachine` treats an `assume` in
+`transition` or `apply` the same way.
+
 **What a fix would allow.** With method reflection (even just "all methods
 whose name starts with `rule_`"), `run_state_machine_as_test` could
 generate the dispatch itself. Decorators would allow the Hypothesis API

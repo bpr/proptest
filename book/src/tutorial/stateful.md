@@ -178,7 +178,7 @@ struct HandleMachine(StateMachine):
 
     def run_rule(mut self, rule: Int, mut data: ConjectureData) raises:
         if rule == 0:
-            self.handles.add(self.system.open())
+            self.handles.add(data, self.system.open())
         else:
             var h = self.handles.consume(data)   # draw(data) would keep it
             self.system.close(h)
@@ -187,10 +187,14 @@ struct HandleMachine(StateMachine):
 ~    run_state_machine_as_test[HandleMachine](Settings(database=None))
 ```
 
-`draw` picks one of the values, shrinking towards the most recently added;
+`add` gives each value an id, `draw` picks one of the values, and
 `consume` also removes it. The rule's precondition must make sure the
 bundle isn't empty. In reports, a drawn value is printed with the bundle's
-name, such as `state.use(values[0]=500)`.
+name and the value's id, such as `state.use(values[0]=500)`.
+
+The ids, unlike positions, survive shrinking: when the shrinker deletes
+a step that added a value, later steps still use the values they used
+before. References shrink towards the earliest value added.
 
 ## Initialize rules and teardown
 

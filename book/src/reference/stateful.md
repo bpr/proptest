@@ -24,6 +24,10 @@ are numbered from 0. Each program:
 3. runs up to `stateful_step_count` steps, each choosing a rule whose
    precondition holds (from a random subset of the rules: *swarm
    testing*), running it, and checking the invariants;
+   an `assume` that fails in a rule rejects that step, not the whole
+   program (up to 10 x `stateful_step_count` steps are tried, and at
+   least 1,000 until one succeeds), but whatever the rule changed before
+   the `assume` stays changed;
 4. calls `teardown`, even if a step failed.
 
 Rule arguments are the labeled draws a rule makes; a failure prints each
@@ -51,15 +55,18 @@ Runs one program inside a test, for use with `given_data` or `run_test`.
 
 ```mojo-sig
 Bundle[T](name: String)
-bundle.add(value)
-bundle.draw(data) -> T          # shrinks towards the most recently added
+bundle.add(data, value)         # draws the value's id
+bundle.draw(data) -> T          # shrinks towards the earliest added
 bundle.consume(data) -> T       # also removes the value
 len(bundle)
 ```
 
 Values produced by earlier steps for later steps (Hypothesis's `Bundle`).
 `draw` and `consume` need a non-empty bundle; check it in the rule's
-precondition. `T` must be `Copyable`.
+precondition. `T` must be `Copyable`. `add` draws an id for the value,
+and `draw` and `consume` record the id they pick, so deleting an earlier
+step while shrinking doesn't change which value a later step uses (after
+libhegel). A consumed value's id isn't given out again.
 
 ## `TypedStateMachine`
 
@@ -77,8 +84,9 @@ trait TypedStateMachine(Deinitable, Movable):
 A state machine whose steps are values (Rust's proptest-state-machine).
 Each step draws a transition from the current state and applies it. A
 transition that fails its precondition is redrawn; after three rejections
-in a row, the program ends at that step. Failures print as
-`state.apply(<transition>)`. No swarm testing.
+in a row, the program ends at that step. An `assume` that fails in
+`transition` or `apply` rejects the step, as in a `StateMachine`.
+Failures print as `state.apply(<transition>)`. No swarm testing.
 
 ### `run_typed_state_machine_as_test`, `run_typed_state_machine`
 

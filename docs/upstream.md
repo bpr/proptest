@@ -271,12 +271,18 @@ motivating example for most.
 
 ### M. Stateful testing (from Hegel)
 
-- **M1. Bundle references by id, not position.** libhegel records the
+- **M1. Bundle references by id, not position.** *Done 2026-12-07*
+  (differences 1.2). libhegel records the
   id of the variable chosen; a missing id on replay becomes the largest
   one below it (`core/state.rs:3072-3168`). With positions
   (`stateful.mojo:232-276`), deleting an earlier step changes what every
   later reference means, so many shrinks fail. Small to medium.
+  Measured on a machine that needs two distinct values above 50 (40
+  seeds): 35 shrank to the minimal 3 steps by position (worst 13), 40
+  by id. Recording the drawn rather than the repaired id got 39 (the
+  shrinker lowered every id choice to 0, so ids followed position).
 - **M2. An `assume` in a rule rejects the step, not the test case**
+  *Done 2026-12-07* (differences 1.2; also `TypedStateMachine`)
   (`core/state_machine.rs:441-470`, `595-620`), with a cap on rounds.
   proptest lets it reject the test case (`stateful.mojo:417`). Small.
 - **M3. Sampled invariants**: an invariant not marked `always_check`
