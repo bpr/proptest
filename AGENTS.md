@@ -30,7 +30,8 @@ and RapidCheck (see `docs/ideas.md`).
 | `strategies/types.mojo` | `from_type`, `Arbitrary`, and extensions giving the standard types strategies |
 | `strategies/constraints.mojo` | Constraint types (`Positive`, `NonEmpty`, `Via`, ...) implementing `Arbitrary` |
 | `commands.mojo` | Model-based testing: `Command`, `Commands`, `commands()` (after RapidCheck) |
-| `runners.mojo` | The runner kit: `Session`, `TestCase`, `Mutation` (see `docs/runner-kit.md`) |
+| `runners.mojo` | The runner kit: `Session`, `TestCase`, `Mutation`, and the steps as functions over a `ConjectureRunner` (see `docs/runner-kit.md`) |
+| `pools.mojo` | Seed pools for the kit: `SeedPool`, `HeapPool`, `QueuePool`, `SingletonPool`, and `CoveragePool` (the fuzz loop's corpus) |
 | `internal/` | Engine internals (e.g. `pareto.mojo`) |
 | `internal/charmap_data.mojo`, `internal/decomposition_data.mojo` | **Generated** by `tools/gen_unicode.mojo` (`pixi run gen-unicode`) |
 | `tests/` | `test_*.mojo` suites and `run_all.sh` |
@@ -70,7 +71,8 @@ and RapidCheck (see `docs/ideas.md`).
 - The fuzz loop replays value-only mutations by key, not position
   (`internal/exec_index.mojo`, after Zest): `ConjectureData.exec_index`
   tracks keys in `start_span` and `_draw`, and `choice_keys`
-  (`internal/mutate.mojo`, with the fuzz loop's mutator) computes the same keys from a finished result. Keep the two in step
+  (`internal/mutate.mojo`, with the fuzz loop's mutator) computes the same keys from a finished result
+  (cached in `ConjectureResult.exec_keys` by `runners.run_mutation`). Keep the two in step
   (`test_replaying_by_key_reproduces_the_test_case` checks it).
 
 ### Forked test cases
@@ -158,8 +160,9 @@ and RapidCheck (see `docs/ideas.md`).
   changed recompiles in seconds. To measure compile time or memory, point
   `MODULAR_HOME` at a directory holding a copy of
   `.pixi/envs/default/share/max/modular.cfg`, with its `cache/` emptied.
-- `TestSuite`'s per-test timings overstate run time. Use `time` on a built
-  binary when measuring performance.
+- `TestSuite` prints its per-test timings in milliseconds, without a
+  unit (`pass [ 13.712 ]` is 13.7 ms). Use `time` on a built binary when
+  measuring performance.
 
 ## Mojo 1.3 gotchas
 

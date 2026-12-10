@@ -2,7 +2,7 @@
 # proptest: property-based testing for Mojo.
 # Inspired by Hypothesis (https://github.com/HypothesisWorks/hypothesis). MIT License; see LICENSE.
 # ===----------------------------------------------------------------------=== #
-"""Tests for the runner kit (`proptest/runners.mojo`)."""
+"""Tests for the runner kit (`proptest/runners.mojo`, `proptest/pools.mojo`)."""
 
 from std.os import getenv
 from std.testing import (
@@ -17,8 +17,13 @@ from proptest import (
     ChoiceValue,
     Choices,
     ConjectureData,
+    CoveragePool,
     ExampleDatabase,
+    HeapPool,
+    QueuePool,
+    SeedPool,
     Session,
+    SingletonPool,
     Settings,
     Status,
     TestCase,
@@ -268,6 +273,167 @@ def test_reuse_replays_saved_failures() raises:
     assert_true(second.failures()[0].choices() == _ints(400))
     for c in db.fetch(key):
         db.delete(key, c)
+
+
+# ===----------------------------------------------------------------------=== #
+# Seed pools
+# ===----------------------------------------------------------------------=== #
+
+
+def _sum_score(tc: TestCase) -> Float64:
+    return tc.score("sum").or_else(0.0)
+
+
+def _unkept_mutation[
+    P: SeedPool
+](mut pool: P, mut s: Session, parent: TestCase) raises -> Bool:
+    """Offer `pool` a test case no better than `parent`, as a mutation of
+    it."""
+    return pool.offer(s.run(_list(0)), parent)
+
+
+def test_a_heap_pool_mutates_its_best_until_its_energy_runs_out() raises:
+    var s = Session(_sums, _quiet())
+    var pool = HeapPool(_sum_score, energy=2)
+    assert_false(Bool(pool.sample(s.random)))  # empty: generate
+    var a = s.run(_list(10))
+    var b = s.run(_list(30))
+    assert_true(pool.offer(a, None))
+    assert_true(pool.offer(b, None))
+    # only an improvement on the best is kept
+    assert_false(pool.offer(s.run(_list(20)), None))
+    assert_equal(len(pool), 2)
+    var parent = pool.sample(s.random).value()
+    assert_equal(parent.choices(), b.choices())
+    assert_false(_unkept_mutation(pool, s, parent))
+    assert_equal(pool.sample(s.random).value().choices(), b.choices())
+    assert_false(_unkept_mutation(pool, s, parent))
+    # two unkept mutations: b is dropped, a is next
+    assert_equal(len(pool), 1)
+    assert_equal(pool.sample(s.random).value().choices(), a.choices())
+    assert_equal(pool.best().value().choices(), a.choices())
+
+
+def test_an_invalid_test_case_is_not_kept_and_spends_energy() raises:
+    def small(mut data: ConjectureData) raises:
+        var x = data.draw(integers(0, 100))
+        if x > 50:
+            data.mark_invalid()
+        data.target(Float64(x), "x")
+
+    def score(tc: TestCase) -> Float64:
+        return tc.score("x").or_else(0.0)
+
+    var s = Session(small, _quiet())
+    var pool = HeapPool(score, energy=1)
+    var a = s.run(_ints(5))
+    assert_true(pool.offer(a, None))
+    var invalid = s.run(_ints(80))
+    assert_equal(invalid.status(), Status.INVALID)
+    assert_false(pool.offer(invalid, a))
+    assert_equal(len(pool), 0)
+
+
+def test_a_fifo_queue_pool_takes_turns() raises:
+    var s = Session(_sums, _quiet())
+    var pool = QueuePool(_sum_score, energy=2)
+    var a = s.run(_list(10))
+    var b = s.run(_list(30))
+    assert_true(pool.offer(a, None))
+    assert_true(pool.offer(b, None))
+    assert_equal(pool.sample(s.random).value().choices(), a.choices())
+    assert_false(_unkept_mutation(pool, s, a))
+    assert_equal(pool.sample(s.random).value().choices(), b.choices())
+    assert_false(_unkept_mutation(pool, s, b))
+    assert_false(_unkept_mutation(pool, s, a))
+    assert_equal(len(pool), 1)
+    assert_equal(pool.best().value().choices(), b.choices())
+
+
+def test_a_lifo_queue_pool_mutates_the_newest() raises:
+    var s = Session(_sums, _quiet())
+    var pool = QueuePool(_sum_score, energy=2, lifo=True)
+    var a = s.run(_list(10))
+    var b = s.run(_list(30))
+    _ = pool.offer(a, None)
+    _ = pool.offer(b, None)
+    assert_equal(pool.sample(s.random).value().choices(), b.choices())
+    assert_false(_unkept_mutation(pool, s, b))
+    assert_equal(pool.sample(s.random).value().choices(), b.choices())
+    assert_false(_unkept_mutation(pool, s, b))
+    assert_equal(pool.sample(s.random).value().choices(), a.choices())
+    # with b gone, a test case need only beat a
+    assert_true(pool.offer(s.run(_list(20)), None))
+
+
+def test_singleton_pools() raises:
+    var s = Session(_sums, _quiet())
+    var a = s.run(_list(10))
+    # static: mutated for ever
+    var static = SingletonPool(_sum_score)
+    assert_true(static.offer(a, None))
+    for _ in range(5):
+        assert_false(_unkept_mutation(static, s, a))
+    assert_equal(static.sample(s.random).value().choices(), a.choices())
+    # monotonic: generates once the energy runs out, keeps the best
+    var monotonic = SingletonPool(_sum_score, energy=1)
+    _ = monotonic.offer(a, None)
+    assert_false(_unkept_mutation(monotonic, s, a))
+    assert_false(Bool(monotonic.sample(s.random)))
+    assert_equal(monotonic.best().value().choices(), a.choices())
+    assert_false(monotonic.offer(s.run(_list(5)), None))
+    # resetting: starts over
+    var resetting = SingletonPool(_sum_score, energy=1, resetting=True)
+    _ = resetting.offer(a, None)
+    assert_false(_unkept_mutation(resetting, s, a))
+    assert_false(Bool(resetting.best()))
+    assert_true(resetting.offer(s.run(_list(5)), None))
+
+
+def test_energy_must_be_positive() raises:
+    with assert_raises(contains="energy"):
+        _ = HeapPool(_sum_score, energy=0)
+    with assert_raises(contains="energy"):
+        _ = QueuePool(_sum_score, energy=-2)
+
+
+def test_the_coverage_pool_keeps_new_coverage() raises:
+    var s = Session(_sums, _quiet())
+    var pool = CoveragePool()
+    assert_true(pool.offer(s.run(_list(10)), None))
+    # the same test case covers nothing new
+    assert_false(pool.offer(s.run(_list(10)), None))
+    assert_true(Bool(pool.best()))
+
+
+def _pool_runner[
+    P: SeedPool, F: def(mut ConjectureData) raises
+](var test: F, var pool: P, max_calls: Int) raises -> Int:
+    """The paper's targeted runner: the calls it took to fail, or -1."""
+    var s = Session(test^, _quiet())
+    while s.calls() < max_calls:
+        var parent = pool.sample(s.random)
+        var tc = s.run(s.mutate(parent.value())) if parent else s.generate()
+        if tc.failed():
+            return s.calls()
+        _ = pool.offer(tc, parent)
+    return -1
+
+
+def test_a_heap_pool_runner_climbs_to_a_failure() raises:
+    def big_sum(mut data: ConjectureData) raises:
+        var xs = data.draw(lists(integers(0, 100), max_size=40), "xs")
+        var total = 0
+        for x in xs:
+            total += x
+        data.target(Float64(total), "sum")
+        if total > 3000:
+            raise Error("sum too big")
+
+    # it takes about 250 test cases; generating alone doesn't fail in
+    # 20_000 (measured with seeds 1 to 5)
+    var calls = _pool_runner(big_sum, HeapPool(_sum_score, energy=20), 2000)
+    assert_true(calls > 0, String(calls))
 
 
 def main() raises:

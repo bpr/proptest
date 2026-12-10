@@ -267,6 +267,9 @@ struct ConjectureResult(Copyable):
     """Overran because of a limit on the number of choices (a prefix that
     ran out, or a size limit set by the engine), not because the data was
     too large."""
+    var exec_keys: List[UInt64]
+    """Its choices' execution-index keys, once a by-key mutation of it has
+    run (a cache for `runners.run_mutation`; see `choice_keys`)."""
 
     def __init__(out self, *, id: Int, status: Status):
         self.id = id
@@ -289,6 +292,7 @@ struct ConjectureResult(Copyable):
         self.draw_time_ns = 0
         self.hit_max_choices = False
         self.arg_spans = List[Int]()
+        self.exec_keys = List[UInt64]()
 
     def choices(self) -> List[ChoiceValue]:
         var out = List[ChoiceValue](capacity=len(self.nodes))

@@ -1,8 +1,9 @@
 # A runner kit over choice sequences
 
-Status: step 1 (`Session`, `TestCase`, `Mutation`) is done, in
-`proptest/runners.mojo` with tests in `tests/test_runners.mojo`
-(2026-12-09). Steps 2 to 4 are still a draft.
+Status: steps 1 and 2 are done (2026-12-09): `Session`, `TestCase` and
+`Mutation` in `proptest/runners.mojo`, the seed pools in
+`proptest/pools.mojo`, and the fuzz loop moved onto them, with tests in
+`tests/test_runners.mojo`. Steps 3 and 4 are still a draft.
 
 This is direction 2 of the plan taken from "Programmable Property-Based
 Testing" (Keles, Frank, Mert, Goldstein, Lampropoulos; ICFP 2026). The
@@ -45,8 +46,10 @@ compiles once per file because the test function is type-erased). The
 kit keeps that rule. The engine inside a `Session` holds the test as a
 type-erased `TestFunction`. `Session[F]` is generic over the test's type
 only to own the test, so that what the test captures by reference stays
-alive as long as the session (as `FuzzTarget` does); its methods are
-thin wrappers.
+alive as long as the session (as `FuzzTarget` does). Its methods are
+thin wrappers over functions that take the `ConjectureRunner`
+(`generate_case`, `run_mutation`, `mutate_case`, ...), which the fuzz
+loop calls too: it owns its runner without a `Session`.
 
 ## The API
 
@@ -90,35 +93,41 @@ apply to each test case, since they live in `ConjectureRunner.execute`.
 
 ### Seed pools
 
-```mojo
-trait SeedPool:
-    """Which test cases to mutate, and when to generate afresh instead
-    (the paper's `SeedPool`). Runners are generic over the pool; the pool
-    never sees the test function."""
+`proptest/pools.mojo`, re-exported from `proptest`:
 
+```mojo
+trait SeedPool(Deinitable, Movable, Sized):
     def sample(mut self, mut random: Random) -> Optional[TestCase]
         """A parent to mutate, or None to generate a test case afresh."""
     def offer(mut self, tc: TestCase, parent: Optional[TestCase]) -> Bool
-        """Consider a test case just run (mutated from `parent`, or
-        generated if None). Returns whether it was kept. A pool that
-        doesn't keep it may spend the parent's energy (the paper's
-        `revise`)."""
+        """Consider a test case that has run (mutated from `parent`, or
+        generated afresh if None). Returns whether it was kept. A pool
+        that doesn't keep it may spend the parent's energy."""
     def best(self) -> Optional[TestCase]
 ```
 
-The pools come from the paper's study. Each one takes a feedback
-function, `def(TestCase) -> Float64` (the paper's `Utility`); a test case
-is kept if its feedback beats some measure of the pool:
+`offer` folds the paper's `useful`, `invest` and `revise` into one call.
+The pools come from the paper's study (its Rocq library,
+`etna-rocq-lib/seedpool`). Each takes a utility function,
+`def(TestCase) -> Float64`, and keeps a valid test case whose utility
+beats the best in the pool (the library's `HillClimbingUtility`). A
+kept test case gets `energy`: the number of mutations of it in a row
+that may go unkept before the pool gives up on it.
 
-| Pool | Paper | Notes |
+| Pool | Paper | Behavior |
 |---|---|---|
-| `HeapPool(utility, energy=...)` | Heap seed pool | The best in the paper's study: seeds in a max-heap by utility, each mutated until its energy runs out |
-| `QueuePool(utility, energy=..., lifo=False)` | FIFO / FILO queues | FuzzChick's default |
-| `SingletonPool(utility, energy=...)` | Static / dynamic singleton | Targeted PBT's hill climbing; `energy=-1` never resets |
-| `CoveragePool()` | — | The fuzz loop's corpus (`_Corpus`): the simplest test case per feature, picks weighted by feature rarity |
+| `HeapPool(utility, energy=100)` | Heap seed pool | Mutates the best until its energy runs out, then drops it; the best pool in the paper's study |
+| `QueuePool(utility, energy=100)` | FIFO queue (FuzzChick's default) | Mutates the oldest, which then goes to the back; drops it when its energy runs out |
+| `QueuePool(utility, energy=..., lifo=True)` | FILO queue | Mutates the newest until its energy runs out |
+| `SingletonPool(utility)` | Static singleton | Hill climbing (Targeted PBT): one test case, mutated for ever, replaced by any better one |
+| `SingletonPool(utility, energy=n)` | Dynamic monotonic singleton | Generates afresh once the energy runs out, until a better test case comes |
+| `SingletonPool(utility, energy=n, resetting=True)` | Dynamic resetting singleton | Drops the test case once the energy runs out, and starts over |
+| `CoveragePool()` | — | The fuzz loop's corpus (formerly `_Corpus`): the simplest test case per feature; picks by feature rarity, and generates afresh one time in ten |
 
-`CoveragePool` is the existing `_Corpus` behind the trait. It needs no
-utility function: its feedback is `TestCase.features()`.
+The heap, queue and singleton pools generate afresh only while they
+have nothing to mutate. An invalid test case is never kept, and spends
+its parent's energy. The differences from the Rocq library are listed
+in `docs/differences-from-hypothesis.md` §3.12.
 
 ### Two runners written with the kit
 
@@ -165,12 +174,19 @@ pool_runner(test, settings, HeapPool(nearly_red_black, energy=100), 10.0)
 
 ## How the existing loops move onto it
 
-- **The fuzz loop** (`_Fuzzer.run`) becomes a `Session` and a
-  `CoveragePool`:
-  - Its `_mutate` takes a donor instead of the corpus.
-  - Its by-key replay moves into `Session.run(Mutation)`.
+- **The fuzz loop** (`_Fuzzer.run`), done in step 2, runs on the kit's
+  steps with a `CoveragePool`:
+  - It calls `generate_case`, `mutate_case` (with the whole corpus as
+    donors) and `run_mutation` on its runner, and `sample` and `offer`
+    on its pool.
+  - The by-key replay is `run_mutation`'s; the parent's execution-index
+    keys are cached on its result (`ConjectureResult.exec_keys`), as
+    the corpus entries cached them before.
   - What stays in `_Fuzzer` is the database corpus, the progress lines
     and the time slicing for `fuzz_all`.
+  - `pixi run fuzz-bench guided all 1 30` gives the same counts for
+    every seed as before, in 2 min 5 s against 2 min 1 s (about 3%
+    longer; without the key cache it was 9% longer).
 - **`run_test` and `given`** keep `ConjectureRunner.run`. Its phases
   depend on one another and on the runner's private state: health
   checks, small examples first, targeting passes interleaved with
@@ -207,10 +223,14 @@ pool_runner(test, settings, HeapPool(nearly_red_black, energy=100), 10.0)
    a call limit), reports, mutations (including by-key replay), flaky
    tests, exhaustion, database reuse, and the lifetime of what a test
    captures.
-2. Add `SeedPool`, `HeapPool`, `QueuePool` and `SingletonPool`. Put
-   `_Corpus` behind `CoveragePool`, and move `_Fuzzer.run` onto the
-   kit. The fuzz tests must pass unchanged, and `pixi run fuzz-bench`
-   must match its earlier numbers.
+2. *Done 2026-12-09.* `SeedPool`, `HeapPool`, `QueuePool` and
+   `SingletonPool` added, after the paper's Rocq library. `_Corpus` is
+   now `CoveragePool`, and `_Fuzzer.run` runs on the kit's steps. The
+   fuzz tests pass unchanged, and `fuzz-bench` gives the same counts.
+   `TestCase` is now implicitly copyable (it is a shared pointer and a
+   string). Tests cover each pool's choices and energy, and a heap-pool
+   runner that finds in about 250 test cases a failure that generation
+   alone misses in 20_000.
 3. Add ETNA strategies on the kit: `quick` (the QuickCheck loop),
    `heap`, `queue` and `singleton` over the typed generators, with
    simple utilities. Compare them with `typed-fuzz` in `docs/etna.md`:

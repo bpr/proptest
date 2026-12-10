@@ -62,7 +62,7 @@ comptime Choices = List[ChoiceValue]
 """A choice sequence: the values a test case drew, in order."""
 
 
-struct TestCase(Copyable, Writable):
+struct TestCase(ImplicitlyCopyable, Writable):
     """A test case that has run: its choices and what happened. Cheap to
     copy (the result is shared)."""
 
@@ -208,42 +208,16 @@ struct Session[F: def(mut ConjectureData) raises](Movable):
     # Running test cases
     # ===------------------------------------------------------------------=== #
 
-    def _case(mut self, result: Result, calls_before: Int) raises -> TestCase:
-        self._runner.check_flaky()
-        var error = String()
-        if result[].status == Status.INTERESTING:
-            if self._runner.call_count > calls_before:
-                error = self._runner.last_error
-            else:
-                error = self._runner.interesting_errors.get(
-                    result[].interesting_origin, String()
-                )
-        return TestCase(result, error)
-
     def generate(mut self) raises -> TestCase:
         """Run a test case drawn afresh: random choices, after a prefix no
         earlier test case started with (the data tree's novel prefix).
         Once every test case has been tried (`exhausted`), the choices
         are all random, and may repeat."""
-        if len(self._runner.tree.nodes) > CLEAR_TREE_AT:
-            self._runner.tree = DataTree()
-        var prefix = Choices()
-        if not self._runner.tree.is_exhausted():
-            prefix = self._runner.tree.generate_novel_prefix(
-                self._runner.tree_provider
-            )
-        var calls = self._runner.call_count
-        var data = self._runner.new_data(prefix^)
-        var result = self._runner.test_function(data)
-        return self._case(result, calls)
+        return generate_case(self._runner)
 
     def simplest(mut self) raises -> TestCase:
         """Run the test case made of the simplest choices."""
-        var calls = self._runner.call_count
-        var result = self._runner.cached_test_function(
-            Choices(), extend_simplest=True
-        )
-        return self._case(result, calls)
+        return simplest_case(self._runner)
 
     def run(mut self, choices: Choices, *, extend: Int = 0) raises -> TestCase:
         """Run the test on `choices`, or answer from the cache. A choice
@@ -251,28 +225,13 @@ struct Session[F: def(mut ConjectureData) raises](Movable):
         (clamped); if the test draws more than `choices` holds, it
         overruns. With `extend > 0`, up to that many random choices are
         drawn past the end instead; with `extend < 0`, any number."""
-        var calls = self._runner.call_count
-        var result = self._runner.cached_test_function(choices, extend=extend)
-        return self._case(result, calls)
+        return run_choices(self._runner, choices, extend)
 
     def run(mut self, mutation: Mutation) raises -> TestCase:
         """Run a mutation: by execution index if it changed only values
         (`Mutation.by_key`), otherwise as `run(choices)` with random
         choices drawn past the end, if the test asks for more."""
-        var calls = self._runner.call_count
-        if not mutation.by_key:
-            var result = self._runner.cached_test_function(
-                mutation.choices, extend=-1
-            )
-            return self._case(result, calls)
-        var keys = choice_keys(mutation.parent.result[])
-        var values = Dict[UInt64, ChoiceValue]()
-        for k in range(min(len(keys), len(mutation.choices))):
-            values[keys[k]] = mutation.choices[k].copy()
-        var data = self._runner.new_data(Choices())
-        data.exec_index = ExecIndex(values^)
-        var result = self._runner.test_function(data)
-        return self._case(result, calls)
+        return run_mutation(self._runner, mutation)
 
     # ===------------------------------------------------------------------=== #
     # Making candidates
@@ -287,16 +246,12 @@ struct Session[F: def(mut ConjectureData) raises](Movable):
         substituted, then maybe a span deleted, duplicated, cut off (the
         rest is drawn at random), or replaced by a span with the same
         label from `donor` (from `parent` itself by default)."""
-        var by_key = False
         var from_result = donor.value().result if donor else parent.result
 
         def give(k: Int) {from_result} -> Result:
             return from_result
 
-        var choices = _mutate_choices(
-            self._runner, parent.result, by_key, 1, give
-        )
-        return Mutation(choices^, by_key, parent)
+        return mutate_case(self._runner, parent, 1, give)
 
     # ===------------------------------------------------------------------=== #
     # Failures
@@ -308,42 +263,12 @@ struct Session[F: def(mut ConjectureData) raises](Movable):
         """Shrink a failing test case with the integrated shrinker, to the
         simplest failure of the same origin it can find (in at most
         `max_calls` test cases, if not negative)."""
-        if not failure.failed():
-            raise Error(
-                "InvalidArgument: Session.shrink takes a failing test case"
-            )
-        var sh = Shrinker(self._runner^, failure.result)
-        if max_calls >= 0:
-            sh.call_limit = sh.runner.call_count + max_calls
-        try:
-            sh.shrink()
-        except e:
-            self._runner = sh^.release()
-            raise e^
-        var best = sh.target
-        self._runner = sh^.release()
-        self._runner.check_flaky()
-        return TestCase(
-            best,
-            self._runner.interesting_errors.get(
-                best[].interesting_origin, String()
-            ),
-        )
+        return shrink_case(self._runner, failure, max_calls)
 
     def failures(self) -> List[TestCase]:
         """The simplest failure found so far for each origin, in the order
         the origins were found."""
-        var out = List[TestCase]()
-        for origin in self._runner.origins:
-            var r = self._runner.interesting.get(origin)
-            if r:
-                out.append(
-                    TestCase(
-                        r.value(),
-                        self._runner.interesting_errors.get(origin, String()),
-                    )
-                )
-        return out^
+        return failure_cases(self._runner)
 
     def report(mut self) raises -> RunReport:
         """Shrink the failures found (as `Settings.phases` and
@@ -391,3 +316,135 @@ struct Session[F: def(mut ConjectureData) raises](Movable):
         """Whether every test case the test can tell apart has been
         run."""
         return self._runner.tree.is_exhausted()
+
+
+# ===----------------------------------------------------------------------=== #
+# The steps, over the engine
+# ===----------------------------------------------------------------------=== #
+# `Session`'s methods call these, and so does the fuzz loop, which owns its
+# runner without a `Session`. They take no type parameters (but
+# `mutate_case`'s donor), so a file compiles them once, however many
+# sessions it has.
+
+
+def _before(mut runner: ConjectureRunner):
+    if len(runner.tree.nodes) > CLEAR_TREE_AT:
+        runner.tree = DataTree()
+
+
+def _case(
+    mut runner: ConjectureRunner, result: Result, calls_before: Int
+) raises -> TestCase:
+    runner.check_flaky()
+    var error = String()
+    if result[].status == Status.INTERESTING:
+        if runner.call_count > calls_before:
+            error = runner.last_error
+        else:
+            error = runner.interesting_errors.get(
+                result[].interesting_origin, String()
+            )
+    return TestCase(result, error)
+
+
+def generate_case(mut runner: ConjectureRunner) raises -> TestCase:
+    """`Session.generate`."""
+    _before(runner)
+    var prefix = Choices()
+    if not runner.tree.is_exhausted():
+        prefix = runner.tree.generate_novel_prefix(runner.tree_provider)
+    var calls = runner.call_count
+    var data = runner.new_data(prefix^)
+    var result = runner.test_function(data)
+    return _case(runner, result, calls)
+
+
+def simplest_case(mut runner: ConjectureRunner) raises -> TestCase:
+    """`Session.simplest`."""
+    _before(runner)
+    var calls = runner.call_count
+    var result = runner.cached_test_function(Choices(), extend_simplest=True)
+    return _case(runner, result, calls)
+
+
+def run_choices(
+    mut runner: ConjectureRunner, choices: Choices, extend: Int
+) raises -> TestCase:
+    """`Session.run(choices)`."""
+    _before(runner)
+    var calls = runner.call_count
+    var result = runner.cached_test_function(choices, extend=extend)
+    return _case(runner, result, calls)
+
+
+def run_mutation(
+    mut runner: ConjectureRunner, mutation: Mutation
+) raises -> TestCase:
+    """`Session.run(mutation)`."""
+    _before(runner)
+    var calls = runner.call_count
+    if not mutation.by_key:
+        var result = runner.cached_test_function(mutation.choices, extend=-1)
+        return _case(runner, result, calls)
+    # the parent's keys are computed once, and kept on its result
+    ref parent = mutation.parent.result[]
+    if len(parent.exec_keys) != len(parent.nodes):
+        var computed = choice_keys(parent)
+        parent.exec_keys = computed^
+    ref keys = parent.exec_keys
+    var values = Dict[UInt64, ChoiceValue]()
+    for k in range(min(len(keys), len(mutation.choices))):
+        values[keys[k]] = mutation.choices[k].copy()
+    var data = runner.new_data(Choices())
+    data.exec_index = ExecIndex(values^)
+    var result = runner.test_function(data)
+    return _case(runner, result, calls)
+
+
+def mutate_case[
+    D: def(Int) -> Result
+](
+    mut runner: ConjectureRunner, parent: TestCase, donors: Int, donor: D
+) -> Mutation:
+    """`Session.mutate`, splicing from one of `donor(0)` to
+    `donor(donors - 1)` (picked only if the mutation splices)."""
+    var by_key = False
+    var choices = _mutate_choices(runner, parent.result, by_key, donors, donor)
+    return Mutation(choices^, by_key, parent)
+
+
+def shrink_case(
+    mut runner: ConjectureRunner, failure: TestCase, max_calls: Int
+) raises -> TestCase:
+    """`Session.shrink`."""
+    if not failure.failed():
+        raise Error("InvalidArgument: Session.shrink takes a failing test case")
+    var sh = Shrinker(runner^, failure.result)
+    if max_calls >= 0:
+        sh.call_limit = sh.runner.call_count + max_calls
+    try:
+        sh.shrink()
+    except e:
+        runner = sh^.release()
+        raise e^
+    var best = sh.target
+    runner = sh^.release()
+    runner.check_flaky()
+    return TestCase(
+        best,
+        runner.interesting_errors.get(best[].interesting_origin, String()),
+    )
+
+
+def failure_cases(runner: ConjectureRunner) -> List[TestCase]:
+    """`Session.failures`."""
+    var out = List[TestCase]()
+    for origin in runner.origins:
+        var r = runner.interesting.get(origin)
+        if r:
+            out.append(
+                TestCase(
+                    r.value(), runner.interesting_errors.get(origin, String())
+                )
+            )
+    return out^

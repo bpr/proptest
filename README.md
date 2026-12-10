@@ -706,6 +706,7 @@ The engine is a port of Hypothesis's Conjecture
 | `core.mojo`, `settings.mojo`, `database.mojo`, `stateful.mojo` | `core.py`, `_settings.py`, `database.py`, `stateful.py` | the public API |
 | `commands.mojo` | (RapidCheck's `rc::state`) | model-based testing with `Command` structs |
 | `runners.mojo` | (none; after "Programmable Property-Based Testing", ICFP 2026) | the runner kit: `Session`, `TestCase` |
+| `pools.mojo` | (none; the paper's seed pools, and HypoFuzz's corpus) | `SeedPool`, `HeapPool`, `QueuePool`, `SingletonPool`, `CoveragePool` |
 
 A test case is a sequence of choices (integers, floats, booleans, byte
 strings and strings), each drawn under constraints. Every choice type has

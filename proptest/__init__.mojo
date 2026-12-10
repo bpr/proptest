@@ -49,6 +49,13 @@ from proptest.fuzz import (
     fuzz_target_data,
 )
 from proptest.runners import Session, TestCase, Mutation, Choices
+from proptest.pools import (
+    SeedPool,
+    HeapPool,
+    QueuePool,
+    SingletonPool,
+    CoveragePool,
+)
 from proptest.internal.choice import ChoiceValue
 from proptest.internal.random import Random
 from proptest.settings import (

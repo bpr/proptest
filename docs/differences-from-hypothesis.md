@@ -1237,6 +1237,19 @@ works on those and needs no typed property object. `Session[F]` is
 generic over the test's type only to own the test; the engine inside it
 stays type-erased. See `docs/runner-kit.md`.
 
+Seed pools (`pools.mojo`) choose which test case such a runner mutates
+next: the paper's heap, queue and singleton pools, kept by a utility
+function, and `CoveragePool`, the fuzz loop's corpus. The fuzz loop
+itself now runs on the kit's steps, with `CoveragePool` as its pool.
+Where the pools differ from the paper's Rocq library:
+- A seed's energy is the number of unkept mutations it gets (the
+  library's revise drops a seed at energy 0, so it gets one more).
+- An invalid test case (rejected by `assume` or a filter) is never kept,
+  and spends its parent's energy. The library's runner spends it only if
+  the discard's feedback isn't useful.
+- A FIFO queue drops a seed whose energy runs out. The library's FIFO
+  pool keeps it at the front and generates afresh from then on.
+
 ## 4. What is practical to port
 
 Grouped by what stands in the way.
