@@ -695,6 +695,7 @@ The engine is a port of Hypothesis's Conjecture
 | `internal/pareto.mojo` | `pareto.py` | the Pareto front of targeted examples |
 | `internal/fork.mojo` | (none; Rust proptest's `fork`) | running test cases in child processes |
 | `internal/bytestring.mojo`, `fuzz.mojo` | `providers.py` (`BytestringProvider`), `core.py` (`fuzz_one_input`) | choices read from bytes; fuzz targets |
+| `internal/mutate.mojo` | (none; Zest's havoc, AFL++'s and libFuzzer's mutations) | the fuzz loop's mutator, and the features its corpus keys on |
 | `internal/exec_index.mojo` | (none; JQF's Zest `ExecutionIndexingGuidance`) | replaying the fuzz loop's mutations by execution index |
 | `dictionary.mojo` | (none; AFL++'s and libFuzzer's dictionaries) | `Dictionary`, `load_dictionary` |
 | `internal/comparisons.mojo`, `strategies/traced.mojo` | (none; AFL++'s CmpLog, libFuzzer's value profile) | `traced` values and the comparisons they record |
@@ -704,6 +705,7 @@ The engine is a port of Hypothesis's Conjecture
 | `strategies/` | `strategies/_internal/` | strategies |
 | `core.mojo`, `settings.mojo`, `database.mojo`, `stateful.mojo` | `core.py`, `_settings.py`, `database.py`, `stateful.py` | the public API |
 | `commands.mojo` | (RapidCheck's `rc::state`) | model-based testing with `Command` structs |
+| `runners.mojo` | (none; after "Programmable Property-Based Testing", ICFP 2026) | the runner kit: `Session`, `TestCase` |
 
 A test case is a sequence of choices (integers, floats, booleans, byte
 strings and strings), each drawn under constraints. Every choice type has

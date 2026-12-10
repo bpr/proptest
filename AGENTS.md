@@ -30,6 +30,7 @@ and RapidCheck (see `docs/ideas.md`).
 | `strategies/types.mojo` | `from_type`, `Arbitrary`, and extensions giving the standard types strategies |
 | `strategies/constraints.mojo` | Constraint types (`Positive`, `NonEmpty`, `Via`, ...) implementing `Arbitrary` |
 | `commands.mojo` | Model-based testing: `Command`, `Commands`, `commands()` (after RapidCheck) |
+| `runners.mojo` | The runner kit: `Session`, `TestCase`, `Mutation` (see `docs/runner-kit.md`) |
 | `internal/` | Engine internals (e.g. `pareto.mojo`) |
 | `internal/charmap_data.mojo`, `internal/decomposition_data.mojo` | **Generated** by `tools/gen_unicode.mojo` (`pixi run gen-unicode`) |
 | `tests/` | `test_*.mojo` suites and `run_all.sh` |
@@ -68,8 +69,8 @@ and RapidCheck (see `docs/ideas.md`).
 ### Execution indexing
 - The fuzz loop replays value-only mutations by key, not position
   (`internal/exec_index.mojo`, after Zest): `ConjectureData.exec_index`
-  tracks keys in `start_span` and `_draw`, and `fuzz._choice_keys`
-  computes the same keys from a finished result. Keep the two in step
+  tracks keys in `start_span` and `_draw`, and `choice_keys`
+  (`internal/mutate.mojo`, with the fuzz loop's mutator) computes the same keys from a finished result. Keep the two in step
   (`test_replaying_by_key_reproduces_the_test_case` checks it).
 
 ### Forked test cases
@@ -162,7 +163,16 @@ and RapidCheck (see `docs/ideas.md`).
 
 ## Mojo 1.3 gotchas
 
-- Closure capture lists go after `raises`: `def f(x: Int) raises {mut self} -> Bool:`
+- Closure capture lists go after `raises`, or after the arguments if it
+  doesn't raise: `def f(x: Int) raises {mut self} -> Bool:`,
+  `def g(k: Int) {xs} -> Int:`.
+- A closure kept past the function that builds it (in a `TestFunction`,
+  say) must capture by value (`{var x}`; `{var f^}` moves a closure in):
+  a default capture is a reference, and the type erasure hides the
+  dangling. For the same reason, whatever owns such a closure must carry
+  its type (`FuzzTarget[P]`, `Session[F]`), or the variables the test
+  captures by reference are destroyed after their last visible use.
+- `case` is a keyword (`match`); don't name a variable `case`.
 - No negative list indexing.
 - No `len(String)`.
 - `Float64.max` is infinity; use `max_finite`. (`MAX`, `MIN`, `MAX_FINITE` and

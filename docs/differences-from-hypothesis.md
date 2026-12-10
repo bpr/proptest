@@ -1220,6 +1220,23 @@ special values are ignored. The differences:
 
 ---
 
+### 3.12 A runner kit (not in Hypothesis)
+
+Hypothesis's runners (`given`'s engine, HypoFuzz) are fixed loops.
+`Session` (`runners.mojo`) exposes their steps so that a runner can be
+written in user code, after "Programmable Property-Based Testing"
+(Keles et al., ICFP 2026):
+- generate a test case afresh, or replay a choice sequence;
+- mutate a test case as the fuzz loop does;
+- shrink a failure with the integrated shrinker;
+- report as `given` does.
+
+The paper reifies properties as data so that runners can handle inputs
+of any type. Here every input is already a choice sequence, so the kit
+works on those and needs no typed property object. `Session[F]` is
+generic over the test's type only to own the test; the engine inside it
+stays type-erased. See `docs/runner-kit.md`.
+
 ## 4. What is practical to port
 
 Grouped by what stands in the way.

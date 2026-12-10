@@ -7,7 +7,7 @@ from std.os import abort, getenv
 from std.testing import TestSuite, assert_equal, assert_true, assert_false
 
 from proptest import *
-from proptest.fuzz import _choice_keys
+from proptest.internal.mutate import choice_keys
 from proptest.internal.choice import BOOLEAN, ChoiceValue
 from proptest.internal.data import Result
 from proptest.internal.engine import ConjectureRunner
@@ -432,7 +432,7 @@ def test_replaying_by_key_reproduces_the_test_case() raises:
     for _ in range(50):
         var data = runner.new_data(List[ChoiceValue]())
         var r = runner.test_function(data)
-        var keys = _choice_keys(r[])
+        var keys = choice_keys(r[])
         assert_equal(len(keys), len(r[].nodes))
         var values = Dict[UInt64, ChoiceValue]()
         for k in range(len(keys)):
@@ -455,7 +455,7 @@ def test_replaying_by_key_keeps_later_draws_in_place() raises:
         ref nodes = r[].nodes
         if nodes[0].constraints.kind != BOOLEAN or nodes[0].value.i == 0:
             continue  # the list is empty already
-        var keys = _choice_keys(r[])
+        var keys = choice_keys(r[])
         var values = Dict[UInt64, ChoiceValue]()
         for k in range(len(keys)):
             values[keys[k]] = nodes[k].value.copy()

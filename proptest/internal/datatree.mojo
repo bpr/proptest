@@ -103,6 +103,11 @@ the rest of a test case's choices aren't recorded, as if it had been cut
 short. Hypothesis's tree has no bound."""
 
 
+comptime CLEAR_TREE_AT = 200_000
+"""The fuzz loop and `Session.generate` clear the DataTree when it grows
+past this many nodes: a long run records every test case in it."""
+
+
 struct TreeNode(Copyable):
     var constraints: Optional[Constraints]
     """The constraints of the choice made at this node, once known."""

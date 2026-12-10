@@ -297,6 +297,9 @@ struct ConjectureRunner(Movable):
     logged to, as by a forked one (for `Shrinker.parallel_step`)."""
     var call_log_id: Int
     """The id of the test case logged at `call_log`."""
+    var last_error: String
+    """The error message of the last test case `test_function` ran (empty
+    if it didn't fail)."""
 
     def __init__[
         F: def(mut ConjectureData) raises
@@ -380,6 +383,7 @@ struct ConjectureRunner(Movable):
         self.stop_seen_at = -1
         self.call_log = 0
         self.call_log_id = -1
+        self.last_error = String()
 
     # ===------------------------------------------------------------------=== #
     # Running test cases
@@ -552,6 +556,7 @@ struct ConjectureRunner(Movable):
     def test_function(mut self, mut data: ConjectureData) -> Result:
         """Run `data` through the test and record the outcome."""
         var msg = self.execute(data)
+        self.last_error = msg
         var result = Result(data.as_result())
         if self.settings.verbosity >= Verbosity.debug:
             var line = String("  ", result[].status, " [")
