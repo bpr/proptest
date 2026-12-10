@@ -1250,6 +1250,12 @@ Where the pools differ from the paper's Rocq library:
 - A FIFO queue drops a seed whose energy runs out. The library's FIFO
   pool keeps it at the front and generates afresh from then on.
 
+`CoveragePool(energy=n)` (and `fuzz(energy=n)`) mutates each corpus
+entry it picks `n` times in a row, after the paper's energy schedules.
+Neither HypoFuzz nor libFuzzer does this. The default, 1, picks for every
+mutation, as before: on `fuzz-bench` and ETNA, no other energy did
+better on both (`docs/etna.md`).
+
 ## 4. What is practical to port
 
 Grouped by what stands in the way.

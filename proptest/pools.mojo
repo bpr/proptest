@@ -362,6 +362,11 @@ struct CoveragePool(SeedPool):
     simplified): an entry's weight is the sum over its features of
     1 / (the number of test cases that covered the feature), so entries
     that reach rarely covered features are mutated more often.
+
+    With `energy=n`, each entry picked is mutated `n` times in a row
+    before the next pick (the energy schedules of the paper's pools).
+    The default, 1, picks for every mutation. Either way, one sample in
+    ten generates afresh instead, without spending the energy.
     """
 
     var entries: List[_Entry]
@@ -384,8 +389,22 @@ struct CoveragePool(SeedPool):
     var dropped: List[Result]
     """Entries dropped since the caller last cleared this (to delete from
     the database)."""
+    var energy: Int
+    """Mutations of each entry picked, in a row."""
     var _cumulative: List[Float64]
     var _picks: Int
+    var _current: Int
+    """The entry being mutated (an index into `entries`), or -1."""
+    var _left: Int
+    """Mutations of it left."""
+
+    def __init__(out self, *, energy: Int) raises:
+        """A pool that mutates each entry it picks `energy` times in a
+        row."""
+        if energy < 1:
+            raise Error("InvalidArgument: energy must be positive")
+        self = Self()
+        self.energy = energy
 
     def __init__(out self):
         self.entries = List[_Entry]()
@@ -399,18 +418,27 @@ struct CoveragePool(SeedPool):
         self.count_owner = Dict[UInt64, Int]()
         self.raised = 0
         self.dropped = List[Result]()
+        self.energy = 1
         self._cumulative = List[Float64]()
         self._picks = 0
+        self._current = -1
+        self._left = 0
 
     def __len__(self) -> Int:
         return len(self.entries)
 
     def sample(mut self, mut random: Random) -> Optional[TestCase]:
-        """A parent picked by the rarity of its features, or None (to
-        generate afresh) one time in ten, or while the pool is empty."""
+        """A parent picked by the rarity of its features (or the last one
+        picked, while its energy lasts), or None (to generate afresh) one
+        time in ten, or while the pool is empty."""
         if len(self.entries) == 0 or random.below(_GENERATE_ONE_IN) == 0:
             return None
-        return TestCase(self.entries[self.pick(random)].result, String())
+        if self._current >= 0 and self._left > 0:
+            self._left -= 1
+        else:
+            self._current = self.pick(random)
+            self._left = self.energy - 1
+        return TestCase(self.entries[self._current].result, String())
 
     def offer(mut self, tc: TestCase, parent: Optional[TestCase]) -> Bool:
         """`add(tc)`: keep `tc` if it covers a new feature, is simpler than
@@ -530,6 +558,10 @@ struct CoveragePool(SeedPool):
         """Drop entry `k`, moving the last entry into its place."""
         self.dropped.append(self.entries[k].result)
         var last = len(self.entries) - 1
+        if self._current == k:
+            self._current = -1
+        elif self._current == last:
+            self._current = k
         if k != last:
             self.entries[k] = self.entries[last].copy()
             for f in self.entries[k].features:

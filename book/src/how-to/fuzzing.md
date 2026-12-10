@@ -230,6 +230,11 @@ generated afresh, as `given` generates them, and the report still counts
 the features covered. Comparing the two shows how much the guidance
 helps a given test.
 
+`fuzz(..., energy=n)` mutates each corpus entry it picks `n` times in a
+row before picking again (a fuzzer's "energy" or power schedule). The
+default, 1, picks for every mutation. On proptest's benchmarks, 10 and
+100 did better on some tests and worse on others, and 1000 did worse.
+
 ## Get past magic values
 
 Some checks are all but impossible to pass by chance: `x == 20261114`

@@ -432,6 +432,7 @@ struct FuzzTarget[P: Movable & Deinitable](Movable, _Fuzzable):
         *,
         max_inputs: Optional[Int] = None,
         guided: Bool = True,
+        energy: Int = 1,
     ) raises -> FuzzReport:
         """Fuzz the test for `seconds` (or `max_inputs` test cases, if
         that comes first), then shrink and report any failures as `given`
@@ -458,7 +459,9 @@ struct FuzzTarget[P: Movable & Deinitable](Movable, _Fuzzable):
 
         With `guided=False`, every test case is generated afresh and the
         corpus only counts features: a baseline for how much the guidance
-        helps.
+        helps. With `energy=n`, each entry picked is mutated `n` times in
+        a row before the next pick (`CoveragePool`'s energy); the default
+        picks for every mutation.
 
         Values drawn with `traced(...)` record what they're compared
         with: the loop tries setting a choice to the value its traced
@@ -473,7 +476,10 @@ struct FuzzTarget[P: Movable & Deinitable](Movable, _Fuzzable):
         next run starts where this one stopped too. Raises the shrunk failures if it found any; returns
         what it did otherwise.
         """
+        if energy < 1:
+            raise Error("InvalidArgument: energy must be positive")
         ref f = self._fuzzer[]
+        f.corpus.energy = energy
         var before = f.report()
         var stop_at = perf_counter_ns() + Int(seconds * 1e9)
         f.run(stop_at, max_inputs.or_else(Int.max), guided)

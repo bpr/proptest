@@ -406,6 +406,29 @@ def test_the_coverage_pool_keeps_new_coverage() raises:
     assert_true(Bool(pool.best()))
 
 
+def test_the_coverage_pool_mutates_each_pick_energy_times() raises:
+    var s = Session(_sums, _quiet())
+    var pool = CoveragePool(energy=3)
+    for n in range(1, 6):
+        var xs = Choices()
+        for _ in range(n):
+            xs.append(ChoiceValue(boolean=True))
+            xs.append(ChoiceValue(integer=Int128(n)))
+        xs.append(ChoiceValue(boolean=False))
+        _ = pool.offer(s.run(xs), None)
+    assert_true(len(pool) > 1)
+    var picks = List[Int]()
+    while len(picks) < 30:
+        var p = pool.sample(s.random)
+        if p:  # None: generate afresh, which spends no energy
+            picks.append(p.value().result[].id)
+    for i in range(0, 30, 3):
+        assert_equal(picks[i + 1], picks[i])
+        assert_equal(picks[i + 2], picks[i])
+    with assert_raises(contains="energy"):
+        _ = CoveragePool(energy=0)
+
+
 def _pool_runner[
     P: SeedPool, F: def(mut ConjectureData) raises
 ](var test: F, var pool: P, max_calls: Int) raises -> Int:

@@ -18,7 +18,7 @@ test-numojo = "bash extras/run_tests.sh"
 book = "mdbook build book"
 book-serve = "mdbook serve book --open"
 book-test = "bash book/check-examples.sh"
-# `pixi run fuzz-bench [guided|blind] [TARGET|all] [FIRST_SEED] [SEEDS]`:
+# `pixi run fuzz-bench [guided|blind] [TARGET|all] [FIRST_SEED] [SEEDS] [ENERGY]`:
 # benchmark the fuzz loop (see tools/fuzz_bench.mojo)
 fuzz-bench = "mkdir -p build && mojo build -O3 -I . -o build/fuzz_bench tools/fuzz_bench.mojo && build/fuzz_bench"
 # `pixi run etna check|run ...`: ETNA-style benchmarks (see tools/etna/etna.mojo)

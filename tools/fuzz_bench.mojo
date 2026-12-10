@@ -6,10 +6,11 @@
 it takes to find each target's bug (at most 100_000), or how many
 features it covers in 20_000, over a range of seeds.
 
-    pixi run fuzz-bench [guided|blind] [TARGET|all] [FIRST_SEED] [SEEDS]
+    pixi run fuzz-bench [guided|blind] [TARGET|all] [FIRST_SEED] [SEEDS] [ENERGY]
 
-The defaults are `guided all 1 10`. `blind` fuzzes with `guided=False`,
-the baseline. Each target prints its per-seed results (-1: not found)
+The defaults are `guided all 1 10 1`. `blind` fuzzes with `guided=False`,
+the baseline. `ENERGY` is how many times in a row the corpus mutates
+each entry it picks (`fuzz(energy=...)`). Each target prints its per-seed results (-1: not found)
 and a summary. To compare two versions of the fuzz loop, build this file
 against each (`mojo build -O3 -I <checkout>`) with the same seeds.
 """
@@ -203,10 +204,10 @@ def two_sorts_target(mut data: ConjectureData) raises:
 
 def find[
     F: def(mut ConjectureData) raises
-](var f: F, seed: Int, cap: Int, guided: Bool) raises -> Int:
+](var f: F, seed: Int, cap: Int, guided: Bool, energy: Int) raises -> Int:
     var t = fuzz_target_data(f^, settings(seed))
     try:
-        _ = t.fuzz(1e9, max_inputs=cap, guided=guided)
+        _ = t.fuzz(1e9, max_inputs=cap, guided=guided, energy=energy)
     except:
         return t.totals().inputs
     return -1
@@ -214,9 +215,9 @@ def find[
 
 def features[
     F: def(mut ConjectureData) raises
-](var f: F, seed: Int, n: Int, guided: Bool) raises -> Int:
+](var f: F, seed: Int, n: Int, guided: Bool, energy: Int) raises -> Int:
     var t = fuzz_target_data(f^, settings(seed))
-    _ = t.fuzz(1e9, max_inputs=n, guided=guided)
+    _ = t.fuzz(1e9, max_inputs=n, guided=guided, energy=energy)
     return t.totals().features
 
 
@@ -253,6 +254,7 @@ def main() raises:
     var only = String(a[2]) if len(a) > 2 else String("all")
     var first = Int(a[3]) if len(a) > 3 else 1
     var seeds = Int(a[4]) if len(a) > 4 else 10
+    var energy = Int(a[5]) if len(a) > 5 else 1
     comptime CAP = 100_000
     comptime FEATURE_INPUTS = 20_000
     var names: List[String] = [
@@ -276,27 +278,31 @@ def main() raises:
         var finds = not name.startswith("parser")
         for s in range(first, first + seeds):
             if name == "chain":
-                results.append(find(chain, s, CAP, guided))
+                results.append(find(chain, s, CAP, guided, energy))
             elif name == "rare":
-                results.append(find(rare, s, CAP, guided))
+                results.append(find(rare, s, CAP, guided, energy))
             elif name == "shifted":
-                results.append(find(shifted, s, CAP, guided))
+                results.append(find(shifted, s, CAP, guided, energy))
             elif name == "checksum":
-                results.append(find(checksum, s, CAP, guided))
+                results.append(find(checksum, s, CAP, guided, energy))
             elif name == "closeness":
-                results.append(find(closeness, s, CAP, guided))
+                results.append(find(closeness, s, CAP, guided, energy))
             elif name == "sort_none":
-                results.append(find(sort_none, s, CAP, guided))
+                results.append(find(sort_none, s, CAP, guided, energy))
             elif name == "sort_count":
-                results.append(find(sort_count, s, CAP, guided))
+                results.append(find(sort_count, s, CAP, guided, energy))
             elif name == "sort_target":
-                results.append(find(sort_target, s, CAP, guided))
+                results.append(find(sort_target, s, CAP, guided, energy))
             elif name == "two_sorts_count":
-                results.append(find(two_sorts_count, s, CAP, guided))
+                results.append(find(two_sorts_count, s, CAP, guided, energy))
             elif name == "two_sorts_target":
-                results.append(find(two_sorts_target, s, CAP, guided))
+                results.append(find(two_sorts_target, s, CAP, guided, energy))
             elif name == "parser":
-                results.append(features(parser, s, FEATURE_INPUTS, guided))
+                results.append(
+                    features(parser, s, FEATURE_INPUTS, guided, energy)
+                )
             else:
-                results.append(features(parser_nock, s, FEATURE_INPUTS, guided))
+                results.append(
+                    features(parser_nock, s, FEATURE_INPUTS, guided, energy)
+                )
         print(summary(name, results, finds))

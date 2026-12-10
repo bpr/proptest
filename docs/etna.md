@@ -9,8 +9,10 @@ Property-Based Testing" (Keles et al., ICFP 2026).
 
 ```sh
 pixi run etna check                    # every witness fails with its mutant
-pixi run etna run all all 5 10 1       # WORKLOAD STRATEGY TRIALS BUDGET FIRST_SEED
+pixi run etna run all all 5 10 1       # WORKLOAD STRATEGIES TRIALS BUDGET FIRST_SEED
 pixi run etna run rbt typed 10 60 1    # one workload and strategy, ETNA's 60 s budget
+pixi run etna run all kit 5 10 1       # the runners written with the kit
+pixi run etna run rbt typed-heap:10,typed-fuzz:100 5 10 1
 ```
 
 ## Workloads
@@ -61,15 +63,33 @@ Each workload draws a property's inputs in two ways:
   span. Inputs that break the precondition (not a search tree, not a
   red-black tree, not well typed) are rejected with `assume`.
 
-A strategy name with `-fuzz` runs the same generator under the fuzz loop
-(`FuzzTarget.fuzz`) in place of `run_test`.
+A strategy is `GENERATOR[-RUNNER][:ENERGY[:UTILITY]]`; `STRATEGIES` is
+a comma-separated list of them, `all` (`bespoke`, `typed`,
+`bespoke-fuzz`, `typed-fuzz`) or `kit` (`typed-quick` and the six pools
+over `typed`). The runners:
+
+| Runner | What it is |
+|---|---|
+| (none) | `run_test`, 1000 test cases at a time |
+| `fuzz` | the fuzz loop (`FuzzTarget.fuzz`); `ENERGY` (default 1) is how many times in a row its corpus mutates each entry it picks (`fuzz(energy=...)`) |
+| `quick` | a QuickCheck loop written with the runner kit: `Session.generate` until a failure (the paper's Fig. 12) |
+| `heap`, `fifo`, `filo` | `HeapPool`, `QueuePool`, `QueuePool(lifo=True)`, run by the paper's feedback-guided loop written with the kit (its Fig. 14) |
+| `static`, `monotonic`, `resetting` | `SingletonPool`: static, dynamic monotonic and dynamic resetting |
+
+The pools' `ENERGY` defaults to 100, and their `UTILITY` is `size`
+(the number of choices: the pool climbs toward larger valid inputs) or
+`features` (how many distinct features the test case covered). The
+kit's runners are in `tools/etna/etna.mojo` (`pool_loop`, `run_kit`),
+about 60 lines; `quick` is `pool_loop` with a pool that keeps nothing.
 
 Every trial runs with targeting, shrinking, explaining and the database
 turned off, since only time to the first failure counts. `run_test` runs
-are 1000 test cases each. The budget is checked between runs, never in
-the test: a test whose outcome depends on the clock is flaky, and the
-engine reports it. Runs restart with a new seed until the budget is
-spent. The fuzz loop gets the remaining budget in one call.
+are 1000 test cases each. The budget is checked between runs (in the
+kit's runners, between test cases), never in the test: a test whose
+outcome depends on the clock is flaky, and the engine reports it. Runs
+restart with a new seed until the budget is spent. The fuzz loop gets
+the remaining budget in one call, and a kit runner one session, which
+ends early only if it has tried every test case.
 
 ## Output
 
@@ -107,5 +127,90 @@ What stands out:
   (`SinglePreserve`) and 2.7-3.2 s (`MultiPreserve`). Under the fuzz
   loop, the bespoke generator takes 3.1 s on all four.
 
-The raw output is in `build/etna-baseline.txt` after a run that
-redirects to it; it isn't kept in the repository.
+### Runners written with the kit, and energy schedules
+
+On 2026-12-09, `pixi run etna run all S 5 10 1` was run for each
+strategy `S` below, 10 at a time on the 16-core laptop. The load slows
+every strategy. For example, `bespoke` now leaves two STLC tasks
+unsolved in some trials, which it solved in under 10 s in the run above.
+So compare the rows with one another, not with the table above. Each
+cell gives the tasks solved in under 0.1 s / 1 s / 10 s and the tasks
+left unsolved. The pools use the `size` utility.
+
+| Strategy | `bst` (53) | `rbt` (58) | `stlc` (20) |
+|---|---|---|---|
+| `typed` (`run_test`) | 47 / 5 / 1 / 0 | 25 / 2 / 2 / 29 | 16 / 4 / 0 / 0 |
+| `typed-quick` | 41 / 8 / 2 / 2 | 23 / 4 / 2 / 29 | 16 / 0 / 4 / 0 |
+| `typed-heap` | 52 / 1 / 0 / 0 | 30 / 3 / 0 / 25 | 16 / 4 / 0 / 0 |
+| `typed-heap:1` | 43 / 8 / 2 / 0 | 25 / 2 / 3 / 28 | 16 / 4 / 0 / 0 |
+| `typed-heap:10` | 48 / 5 / 0 / 0 | 29 / 0 / 2 / 27 | 16 / 4 / 0 / 0 |
+| `typed-heap:1000` | 50 / 2 / 1 / 0 | 30 / 4 / 3 / **21** | 16 / 4 / 0 / 0 |
+| `typed-fifo` | 52 / 1 / 0 / 0 | 30 / 3 / 0 / 25 | 16 / 4 / 0 / 0 |
+| `typed-filo` | 52 / 1 / 0 / 0 | 30 / 3 / 0 / 25 | 16 / 4 / 0 / 0 |
+| `typed-static` | 50 / 2 / 1 / 0 | 29 / 4 / 1 / 24 | 16 / 0 / 0 / 4 |
+| `typed-monotonic` | 46 / 4 / 3 / 0 | 23 / 5 / 1 / 29 | 16 / 4 / 0 / 0 |
+| `typed-resetting` | **53** / 0 / 0 / 0 | 32 / 1 / 0 / 25 | 16 / 4 / 0 / 0 |
+| `typed-fuzz` (energy 1) | 49 / 4 / 0 / 0 | 27 / 4 / 0 / 27 | 16 / 4 / 0 / 0 |
+| `typed-fuzz:10` | 49 / 4 / 0 / 0 | 27 / 4 / 0 / 27 | 16 / 4 / 0 / 0 |
+| `typed-fuzz:100` | 48 / 5 / 0 / 0 | 27 / 4 / 1 / 26 | 16 / 4 / 0 / 0 |
+| `typed-fuzz:1000` | 48 / 4 / 1 / 0 | 30 / 1 / 1 / 26 | 16 / 4 / 0 / 0 |
+| `bespoke` | 53 / 0 / 0 / 0 | 43 / 13 / 2 / 0 | 16 / 0 / 2 / 2 |
+| `bespoke-fuzz` (energy 1) | 53 / 0 / 0 / 0 | 45 / 11 / 1 / 1 | 16 / 0 / 4 / 0 |
+| `bespoke-fuzz:10` | 53 / 0 / 0 / 0 | 42 / 12 / 3 / 1 | 16 / 0 / 3 / 1 |
+| `bespoke-fuzz:100` | 53 / 0 / 0 / 0 | 45 / 8 / 4 / 1 | 16 / 0 / 2 / 2 |
+| `bespoke-fuzz:1000` | 53 / 0 / 0 / 0 | 45 / 11 / 1 / 1 | 16 / 0 / 4 / 0 |
+
+What stands out:
+
+- With typed generators, every pool at energy 100 but the monotonic
+  singleton beats `run_test` and the fuzz loop on RBT. The heap pool
+  gets better as its energy grows: 28, 27, 25 and 21 tasks unsolved at
+  energies 1, 10, 100 and 1000. At 1000 it is the only strategy to solve
+  `swap_cd` with `DeleteValid` and `DeleteModel` in every trial (3.1 s).
+  It also finds `swap_bc` in one trial of four properties
+  (`InsertValid`, `InsertModel`, `DeleteInsert`, `InsertDelete`). No
+  other typed strategy found the first three in any trial. This agrees with the paper's study, in which
+  the heap pool was the only consistent pool. At energy 100, though,
+  the resetting singleton and the queues do as well as the heap.
+- The pools climb in size among valid test cases only (an invalid test
+  case is never kept). On RBT, where almost every typed tree is
+  rejected, a long climb from a valid tree is what pays.
+- The static singleton never lets go of its seed, so it gets stuck on 4
+  STLC tasks.
+- `typed-quick`, generation alone, does worse than `run_test`, which
+  generates in the same way but also mutates the test cases it has seen
+  (Hypothesis's `generate_mutations_from`).
+- With a utility of `features` in place of `size`, a one-trial, 3 s run
+  of `rbt typed-heap` left the same 25 tasks unsolved, and solved fewer
+  of the others in under 0.1 s (26 against 31).
+
+The fuzz loop's energy, on `pixi run fuzz-bench guided all 1 30 E`
+(found / 30 and the median number of test cases; for the parsers, the
+median number of features covered in 20_000):
+
+| Target | E = 1 | 10 | 100 | 1000 |
+|---|---|---|---|---|
+| `chain` | 30, 1815 | 30, 1985 | 30, 2849 | 30, 5913 |
+| `rare` | 29, 62695 | 29, 37799 | 30, 35492 | 28, 36899 |
+| `shifted` | 30, 3242 | 30, 3247 | 30, 3791 | 30, 6903 |
+| `checksum` | 29, 20777 | 28, 14882 | 29, 20238 | 29, 32029 |
+| `closeness` | 25, 30087 | 24, 45212 | 24, 33812 | 23, 50732 |
+| `sort_count` | 30, 10886 | 30, 12500 | 30, 21429 | 7, - |
+| `sort_target` | 30, 14522 | 30, 12035 | 30, 15914 | 27, 51288 |
+| `two_sorts_count` | 30, 16556 | 30, 23735 | 30, 36330 | 14, - |
+| `two_sorts_target` | 30, 37147 | 30, 32731 | 30, 35219 | 26, 79594 |
+| `parser` | 41 | 39 | 42 | 16 |
+| `parser_nock` | 121 | 135 | 126 | 34 |
+| `sort_none` | 0 | 0 | 0 | 0 |
+
+No energy wins on both benchmarks. On ETNA, energies 100 and 1000 solve
+one more RBT task than the default, but on `fuzz-bench` 100 is slower on
+most targets and 1000 loses bugs and coverage. Energy 10 is mixed on
+both. So `fuzz(energy=...)` stays an option, with a default of 1: pick
+by feature rarity for every mutation. The corpus's picks already
+concentrate on the entries that reach rare features, which is what an
+energy schedule is for. The heap pool's case is different: it has no
+other way to keep at a seed.
+
+The raw output of these runs isn't kept in the repository; rerun the
+commands, redirecting to a file, to see each task's line.

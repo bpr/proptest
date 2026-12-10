@@ -14,18 +14,34 @@ as solved within 0.1, 1 or 10 seconds or the budget when every trial
 found the bug, by the mean time; otherwise it's unsolved.
 
     pixi run etna check [WORKLOAD|all]
-    pixi run etna run [WORKLOAD|all] [STRATEGY|all] [TRIALS] [BUDGET] [FIRST_SEED]
+    pixi run etna run [WORKLOAD|all] [STRATEGIES] [TRIALS] [BUDGET] [FIRST_SEED]
 
 `check` runs each property on its witness: it must fail with the task's
 mutant and hold (or be discarded) without one. The workloads are `bst`,
-`rbt` and `stlc`; the strategies:
+`rbt` and `stlc`.
 
-- `bespoke`: valid inputs by construction, generated afresh each time;
-- `typed`: any value of the type, invalid ones rejected with `assume`;
-- `bespoke-fuzz`, `typed-fuzz`: the same generators under the fuzz loop
-  (`FuzzTarget.fuzz`).
+A strategy is `GENERATOR[-RUNNER][:ENERGY[:UTILITY]]`. The generators:
 
-Defaults: `run all all 10 10 1`. ETNA's budget is 60 seconds.
+- `bespoke`: valid inputs by construction;
+- `typed`: any value of the type, invalid ones rejected with `assume`.
+
+The runners:
+
+- none: `run_test`, 1000 test cases at a time;
+- `fuzz`: the fuzz loop (`FuzzTarget.fuzz`), whose corpus mutates each
+  entry it picks `ENERGY` times in a row (default 1);
+- `quick`: a QuickCheck loop written with the kit (`Session.generate`
+  until a failure);
+- `heap`, `fifo`, `filo`, `static`, `monotonic`, `resetting`: the paper's
+  seed pools (`HeapPool`, `QueuePool`, `SingletonPool`), run by a loop
+  written with the kit, with `ENERGY` (default 100) and a `UTILITY`:
+  `size` (the number of choices, the default) or `features` (how many
+  distinct features the test case covered).
+
+`STRATEGIES` is a comma-separated list, `all` (`bespoke`, `typed`,
+`bespoke-fuzz`, `typed-fuzz`) or `kit` (`typed-quick` and the six pools
+over `typed`). Defaults: `run all all 10 10 1`. ETNA's budget is 60
+seconds.
 """
 
 from std.sys import argv
@@ -33,6 +49,13 @@ from std.time import perf_counter_ns
 
 from proptest import (
     ConjectureData,
+    HeapPool,
+    QueuePool,
+    Random,
+    SeedPool,
+    Session,
+    SingletonPool,
+    TestCase,
     Settings,
     Phases,
     Verbosity,
@@ -41,7 +64,7 @@ from proptest import (
     run_test,
     fuzz_target_data,
 )
-from workload import Task, Workload, GEN_BESPOKE, GEN_TYPED
+from workload import Task, Workload, GEN_BESPOKE, GEN_TYPED, index_of
 from bst import Bst
 from rbt import Rbt
 from stlc import Stlc
@@ -51,8 +74,99 @@ comptime ROUND = 1000
 """Test cases per run of the engine: the budget is checked between runs."""
 
 
-def strategy_names() -> List[String]:
-    return ["bespoke", "typed", "bespoke-fuzz", "typed-fuzz"]
+comptime RUN = 0
+comptime FUZZ = 1
+comptime QUICK = 2
+comptime HEAP = 3
+comptime FIFO = 4
+comptime FILO = 5
+comptime STATIC = 6
+comptime MONOTONIC = 7
+comptime RESETTING = 8
+
+
+def runner_names() -> List[String]:
+    return [
+        "",
+        "fuzz",
+        "quick",
+        "heap",
+        "fifo",
+        "filo",
+        "static",
+        "monotonic",
+        "resetting",
+    ]
+
+
+@fieldwise_init
+struct Strategy(Copyable):
+    var name: String
+    var generator: Int
+    var runner: Int
+    var energy: Int
+    var by_features: Bool
+    """The pools' utility: features covered, or else the number of
+    choices."""
+
+
+def parse_strategy(name: String) raises -> Strategy:
+    var parts = name.split(":")
+    var base = String(parts[0])
+    var generator: Int
+    var rest: String
+    if base.startswith("bespoke"):
+        generator = GEN_BESPOKE
+        rest = String(base[byte=7:])
+    elif base.startswith("typed"):
+        generator = GEN_TYPED
+        rest = String(base[byte=5:])
+    else:
+        raise Error(String("unknown generator: ", name))
+    var runner = RUN
+    if rest.byte_length() > 0:
+        if not rest.startswith("-"):
+            raise Error(String("unknown strategy: ", name))
+        runner = index_of(runner_names(), String(rest[byte=1:]))
+    var energy = 1 if runner == FUZZ else 100
+    if len(parts) > 1:
+        energy = atol(parts[1])
+        if energy < 1:
+            raise Error(String("energy must be positive: ", name))
+    var by_features = False
+    if len(parts) > 2:
+        if parts[2] == "features":
+            by_features = True
+        elif parts[2] != "size":
+            raise Error(String("unknown utility: ", name))
+    if len(parts) > 3:
+        raise Error(String("unknown strategy: ", name))
+    return Strategy(name, generator, runner, energy, by_features)
+
+
+def parse_strategies(arg: String) raises -> List[Strategy]:
+    var names = List[String]()
+    for part in arg.split(","):
+        if part == "all":
+            names.extend(["bespoke", "typed", "bespoke-fuzz", "typed-fuzz"])
+        elif part == "kit":
+            names.extend(
+                [
+                    "typed-quick",
+                    "typed-heap",
+                    "typed-fifo",
+                    "typed-filo",
+                    "typed-static",
+                    "typed-monotonic",
+                    "typed-resetting",
+                ]
+            )
+        else:
+            names.append(String(part))
+    var out = List[Strategy]()
+    for n in names:
+        out.append(parse_strategy(n))
+    return out^
 
 
 def settings(seed: UInt64) -> Settings:
@@ -88,9 +202,11 @@ struct Trial(Copyable):
 
 def run_trial[
     W: Workload
-](task: Task, strategy: Int, seed: UInt64, budget: Float64) raises -> Trial:
-    var generator = GEN_BESPOKE if strategy % 2 == 0 else GEN_TYPED
-    var fuzz = strategy >= 2
+](
+    task: Task, strategy: Strategy, seed: UInt64, budget: Float64
+) raises -> Trial:
+    var generator = strategy.generator
+    var runner = strategy.runner
     var p = task.property
     var m = task.mutant
     var start = perf_counter_ns()
@@ -109,29 +225,109 @@ def run_trial[
             if not r.value():
                 raise Error(FOUND)
 
-        # The budget is checked between runs, never inside the test, whose
-        # outcome must depend only on its choices. A run can also end
-        # without a failure (too many invalid test cases, or nothing left
-        # to generate); either way the next starts with the next seed.
+        # The budget is checked between test cases (or runs of the
+        # engine), never inside the test, whose outcome must depend only
+        # on its choices. A run can also end without a failure (too many
+        # invalid test cases, or nothing left to generate); either way
+        # the next starts with the next seed.
         var s = settings(seed * 1_000_003 + UInt64(restart))
         restart += 1
-        if fuzz:
+        if runner == FUZZ:
             var target = fuzz_target_data(test, s)
             try:
                 _ = target.fuzz(
-                    seconds=Float64(deadline - perf_counter_ns()) / 1e9
+                    seconds=Float64(deadline - perf_counter_ns()) / 1e9,
+                    energy=strategy.energy,
                 )
             except e:
                 if FOUND not in String(e):
                     raise e^
                 found = True
-        else:
+        elif runner == RUN:
             var report = run_test(test, s, "etna")
             for e in report.errors:
                 if FOUND not in e:
                     raise Error(e)
                 found = True
+        else:
+            found = run_kit(test, s, strategy, deadline)
     return Trial(found, Float64(perf_counter_ns() - start) / 1e9, calls)
+
+
+# ===----------------------------------------------------------------------=== #
+# Runners written with the kit
+# ===----------------------------------------------------------------------=== #
+
+
+struct Fresh(SeedPool):
+    """A pool that keeps nothing: every test case is generated afresh
+    (QuickCheck's loop)."""
+
+    def __init__(out self):
+        pass
+
+    def __len__(self) -> Int:
+        return 0
+
+    def sample(mut self, mut random: Random) -> Optional[TestCase]:
+        return None
+
+    def offer(mut self, tc: TestCase, parent: Optional[TestCase]) -> Bool:
+        return False
+
+    def best(self) -> Optional[TestCase]:
+        return None
+
+
+def pool_loop[
+    F: def(mut ConjectureData) raises, P: SeedPool
+](mut s: Session[F], var pool: P, deadline: Int) raises -> Bool:
+    """The paper's feedback-guided runner (its Fig. 14): mutate what the
+    pool samples, or generate afresh, until a failure (True), the
+    deadline or exhaustion."""
+    while perf_counter_ns() < deadline and not s.exhausted():
+        var parent = pool.sample(s.random)
+        var tc = s.run(s.mutate(parent.value())) if parent else s.generate()
+        if tc.failed():
+            if FOUND not in tc.error():
+                raise Error(tc.error())
+            return True
+        _ = pool.offer(tc, parent)
+    return False
+
+
+def run_kit[
+    F: def(mut ConjectureData) raises
+](
+    var test: F, settings: Settings, strategy: Strategy, deadline: Int
+) raises -> Bool:
+    var s = Session(test^, settings)
+    var by_features = strategy.by_features
+    var energy = strategy.energy
+
+    def utility(tc: TestCase) {var by_features} -> Float64:
+        if by_features:
+            return Float64(len(tc.features()))
+        return Float64(tc.size())
+
+    var r = strategy.runner
+    if r == QUICK:
+        return pool_loop(s, Fresh(), deadline)
+    if r == HEAP:
+        return pool_loop(s, HeapPool(utility, energy=energy), deadline)
+    if r == FIFO:
+        return pool_loop(s, QueuePool(utility, energy=energy), deadline)
+    if r == FILO:
+        return pool_loop(
+            s, QueuePool(utility, energy=energy, lifo=True), deadline
+        )
+    if r == STATIC:
+        return pool_loop(s, SingletonPool(utility), deadline)
+    if r == MONOTONIC:
+        return pool_loop(s, SingletonPool(utility, energy=energy), deadline)
+    return pool_loop(
+        s, SingletonPool(utility, energy=energy, resetting=True), deadline
+    )
 
 
 def check_witnesses[W: Workload]() raises -> Int:
@@ -180,7 +376,9 @@ def _outcome(r: Optional[Bool]) -> String:
 
 def run_workload[
     W: Workload
-](strategies: List[Int], trials: Int, budget: Float64, first_seed: Int) raises:
+](
+    strategies: List[Strategy], trials: Int, budget: Float64, first_seed: Int
+) raises:
     var ms = W.mutants()
     var ps = W.properties()
     var tasks = W.tasks()
@@ -210,7 +408,7 @@ def run_workload[
                 String(
                     W.name(),
                     "\t",
-                    strategy_names()[strategy],
+                    strategy.name,
                     "\t",
                     ms[task.mutant],
                     "\t",
@@ -231,7 +429,7 @@ def run_workload[
                 "== ",
                 W.name(),
                 " ",
-                strategy_names()[strategy],
+                strategy.name,
                 ": <0.1s ",
                 buckets[0],
                 ", <1s ",
@@ -277,17 +475,12 @@ def main() raises:
         return
     if cmd != "run":
         raise Error("usage: etna check|run ...")
-    var strategy = String(args[3]) if len(args) > 3 else "all"
+    var strategies = parse_strategies(
+        String(args[3]) if len(args) > 3 else "all"
+    )
     var trials = atol(args[4]) if len(args) > 4 else 10
     var budget = atof(args[5]) if len(args) > 5 else 10.0
     var first_seed = atol(args[6]) if len(args) > 6 else 1
-    var strategies = List[Int]()
-    var names = strategy_names()
-    for i in range(len(names)):
-        if strategy == "all" or strategy == names[i]:
-            strategies.append(i)
-    if len(strategies) == 0:
-        raise Error(String("unknown strategy: ", strategy))
     if workload == "all" or workload == "bst":
         run_workload[Bst](strategies, trials, budget, first_seed)
     if workload == "all" or workload == "rbt":

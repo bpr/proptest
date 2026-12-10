@@ -1,9 +1,11 @@
 # A runner kit over choice sequences
 
-Status: steps 1 and 2 are done (2026-12-09): `Session`, `TestCase` and
+Status: steps 1 to 3 are done (2026-12-09): `Session`, `TestCase` and
 `Mutation` in `proptest/runners.mojo`, the seed pools in
-`proptest/pools.mojo`, and the fuzz loop moved onto them, with tests in
-`tests/test_runners.mojo`. Steps 3 and 4 are still a draft.
+`proptest/pools.mojo`, the fuzz loop moved onto them (tests in
+`tests/test_runners.mojo`), and ETNA strategies written with the kit
+(`tools/etna/etna.mojo`, results in `docs/etna.md`). Step 4, the book,
+is still to do.
 
 This is direction 2 of the plan taken from "Programmable Property-Based
 Testing" (Keles, Frank, Mert, Goldstein, Lampropoulos; ICFP 2026). The
@@ -123,6 +125,7 @@ that may go unkept before the pool gives up on it.
 | `SingletonPool(utility, energy=n)` | Dynamic monotonic singleton | Generates afresh once the energy runs out, until a better test case comes |
 | `SingletonPool(utility, energy=n, resetting=True)` | Dynamic resetting singleton | Drops the test case once the energy runs out, and starts over |
 | `CoveragePool()` | — | The fuzz loop's corpus (formerly `_Corpus`): the simplest test case per feature; picks by feature rarity, and generates afresh one time in ten |
+| `CoveragePool(energy=n)` | Energy schedules | Mutates each entry it picks `n` times in a row (`fuzz(energy=n)`) |
 
 The heap, queue and singleton pools generate afresh only while they
 have nothing to mutate. An invalid test case is never kept, and spends
@@ -231,10 +234,21 @@ pool_runner(test, settings, HeapPool(nearly_red_black, energy=100), 10.0)
    string). Tests cover each pool's choices and energy, and a heap-pool
    runner that finds in about 250 test cases a failure that generation
    alone misses in 20_000.
-3. Add ETNA strategies on the kit: `quick` (the QuickCheck loop),
-   `heap`, `queue` and `singleton` over the typed generators, with
-   simple utilities. Compare them with `typed-fuzz` in `docs/etna.md`:
-   the paper's pool study on our workloads.
+3. *Done 2026-12-09.* ETNA strategies on the kit: `quick` (the
+   QuickCheck loop) and the six pools over the typed generators, with
+   an energy and a utility (`size` or `features`) in the strategy name,
+   and `CoveragePool(energy=n)` (`fuzz(energy=n)`, a `fuzz-bench`
+   argument). The kit's runners take about 60 lines in
+   `tools/etna/etna.mojo`. Results (`docs/etna.md`):
+   - On typed RBT, the pools leave 25 tasks unsolved, against 29 for
+     `run_test` and 27 for the fuzz loop. The heap pool at energy 1000
+     leaves 21.
+   - The coverage pool's energy won on neither benchmark, so its
+     default stays 1.
+   - Left to try: the heap pool's energy above 1000 (it was still
+     improving), and a utility that lets a pool keep a nearly valid
+     test case (the pools keep only valid ones, so on typed RBT they
+     climb only after a valid tree turns up).
 4. Document the kit in the book: a how-to ("Write your own runner") and
    a reference page.
 
@@ -249,6 +263,7 @@ Decided 2026-12-09:
   the paper's energy schedules (1, 10, 100, 1000 mutations per pick) on
   it, as an option, and compares them with the current behavior on ETNA
   and `fuzz-bench`. The default changes only if a schedule wins on both.
+  None did, so the default stays 1.
 - **No parallel runners in the first version.** The paper's
   QuickerCheck-style runner runs trials in processes, and
   `Settings.workers` already does that for `given`. A `session.fork(n)`
