@@ -218,16 +218,23 @@ pool_runner(test, settings, HeapPool(nearly_red_black, energy=100), 10.0)
 4. Document the kit in the book: a how-to ("Write your own runner") and
    a reference page.
 
-## Open questions
+## Decisions
 
-Decided 2026-12-09: the names `Session` and `TestCase`, and public,
-editable choice sequences (`Choices`, `ChoiceValue`).
+Decided 2026-12-09:
 
-1. **Pools and the fuzz loop.** `CoveragePool` doesn't use energy; it
-   picks parents by feature rarity on every sample. Should step 3 also
-   try the paper's energy schedules (1, 10, 100, 1000) on the coverage
-   pool, or keep it as it is?
-2. **Parallel runners.** The paper's QuickerCheck-style runner runs
-   trials in processes. `Settings.workers` does that for `given`
-   already. The kit could expose `session.fork(n)` later. Leave it out
-   of the first version?
+- The names `Session` and `TestCase`, and public, editable choice
+  sequences (`Choices`, `ChoiceValue`).
+- **Energy on the coverage pool.** `CoveragePool` picks parents by
+  feature rarity on every sample and has no energy. Step 3 also tries
+  the paper's energy schedules (1, 10, 100, 1000 mutations per pick) on
+  it, as an option, and compares them with the current behavior on ETNA
+  and `fuzz-bench`. The default changes only if a schedule wins on both.
+- **No parallel runners in the first version.** The paper's
+  QuickerCheck-style runner runs trials in processes, and
+  `Settings.workers` already does that for `given`. A `session.fork(n)`
+  can come later. Running test cases on a GPU (through MAX or Mojo's
+  `std.gpu`) doesn't fit the engine: a test case is arbitrary,
+  allocating, raising CPU code, and the engine's tree and shrinker are
+  pointer-chasing and branchy. The case where a GPU helps is testing a
+  GPU kernel, by batching many test cases' inputs into one launch; that
+  would be a batched test function in `extras/`, not part of the kit.
