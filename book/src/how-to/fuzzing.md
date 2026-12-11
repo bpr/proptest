@@ -235,6 +235,10 @@ row before picking again (a fuzzer's "energy" or power schedule). The
 default, 1, picks for every mutation. On proptest's benchmarks, 10 and
 100 did better on some tests and worse on others, and 1000 did worse.
 
+The fuzz loop is one runner among many. To write a loop of your own over
+the same steps (generate, mutate, run, shrink) with a different seed
+pool, see [Write your own runner](runners.md).
+
 ## Get past magic values
 
 Some checks are all but impossible to pass by chance: `x == 20261114`

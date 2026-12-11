@@ -51,6 +51,14 @@ for it (early in a run, or while shrinking).
 **Property.** A statement that should hold for every input in a domain,
 written as a test function.
 
+**Runner.** The loop that generates test cases, runs them, mutates the
+promising ones, and shrinks and reports failures: `given`'s engine, the
+fuzz loop, or one written with a `Session` (see [Write your own
+runner](how-to/runners.md)).
+
+**Seed pool.** The test cases a runner keeps to mutate, and its policy
+for choosing among them and for when to generate afresh (`SeedPool`).
+
 **Shrinking.** Searching for a simpler failing test case by simplifying the
 choice sequence of a failing one.
 

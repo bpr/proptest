@@ -1,11 +1,11 @@
 # A runner kit over choice sequences
 
-Status: steps 1 to 3 are done (2026-12-09): `Session`, `TestCase` and
-`Mutation` in `proptest/runners.mojo`, the seed pools in
-`proptest/pools.mojo`, the fuzz loop moved onto them (tests in
-`tests/test_runners.mojo`), and ETNA strategies written with the kit
-(`tools/etna/etna.mojo`, results in `docs/etna.md`). Step 4, the book,
-is still to do.
+Status: done (2026-12-10): `Session`, `TestCase` and `Mutation` in
+`proptest/runners.mojo`, the seed pools in `proptest/pools.mojo`, the
+fuzz loop moved onto them (tests in `tests/test_runners.mojo`), ETNA
+strategies written with the kit (`tools/etna/etna.mojo`, results in
+`docs/etna.md`), and the book's pages (`book/src/how-to/runners.md`,
+`book/src/reference/runners.md`).
 
 This is direction 2 of the plan taken from "Programmable Property-Based
 Testing" (Keles, Frank, Mert, Goldstein, Lampropoulos; ICFP 2026). The
@@ -249,8 +249,11 @@ pool_runner(test, settings, HeapPool(nearly_red_black, energy=100), 10.0)
      improving), and a utility that lets a pool keep a nearly valid
      test case (the pools keep only valid ones, so on typed RBT they
      climb only after a valid tree turns up).
-4. Document the kit in the book: a how-to ("Write your own runner") and
-   a reference page.
+4. *Done 2026-12-10.* The book has a how-to, "Write your own runner"
+   (a QuickCheck loop, editing choices, a heap-pool runner, choosing a
+   pool, writing a pool), a reference page, "The runner kit", and
+   glossary entries for runners and seed pools. Every example runs
+   under `pixi run book-test`.
 
 ## Decisions
 

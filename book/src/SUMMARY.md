@@ -30,6 +30,7 @@
 - [Test code that crashes](how-to/crashes.md)
 - [Run slow tests in parallel](how-to/parallel.md)
 - [Drive a test from a fuzzer](how-to/fuzzing.md)
+- [Write your own runner](how-to/runners.md)
 - [Generate NuMojo arrays](how-to/numojo.md)
 - [Run proptest in CI](how-to/ci.md)
 
@@ -49,5 +50,6 @@
 - [Strategies](reference/strategies.md)
 - [Types](reference/types.md)
 - [Stateful and model-based testing](reference/stateful.md)
+- [The runner kit](reference/runners.md)
 - [Writing strategies: the low-level API](reference/internals.md)
 - [Glossary](glossary.md)
