@@ -136,6 +136,7 @@ them.
 | `recursive(base, extend)` | recursive data, such as trees |
 | `shared(s, key=)` | one value per test case, shared by every draw |
 | `boxed(s)` | the same values, as a `BoxedStrategy[T]` |
+| `thinned(s)` | values from `s`, picked for new combinations of constructors |
 
 ## Types
 

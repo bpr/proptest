@@ -1256,6 +1256,26 @@ Neither HypoFuzz nor libFuzzer does this. The default, 1, picks for every
 mutation, as before: on `fuzz-bench` and ETNA, no other energy did
 better on both (`docs/etna.md`).
 
+### 3.13 Combinatorial thinning (not in Hypothesis)
+
+`thinned(s, candidates, strength)` draws each value from `candidates`
+values, picking the one that covers the most combinations not yet
+covered in the run. It follows QuickCover (Goldstein et al., ESOP 2021),
+by way of "Programmable Property-Based Testing" (Keles et al., ICFP
+2026), which makes it a runner. Here it is a strategy, and it differs
+from QuickCover:
+- The candidates are drawn on the side, into scratch test cases. The
+  test case draws only the value picked, by generating its choices in
+  place of random ones. A failure replays and shrinks as without
+  thinning, and replaying a test case doesn't thin.
+- QuickCover's constructors are a type's; here they are spans, with
+  their tag choices (booleans, and integers with at most 16 values). A
+  tag that is the only choice of a child span with another label counts
+  toward the parent.
+- A value's descriptions are its paths of 1 to `strength` constructors,
+  not only those of exactly `strength`.
+See `docs/thinning.md`.
+
 ## 4. What is practical to port
 
 Grouped by what stands in the way.

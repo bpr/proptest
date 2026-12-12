@@ -398,6 +398,11 @@ struct ConjectureData(Movable):
     var fork_log: Optional[ForkLog]
     """In a forked child (`Settings(fork=True)`), where to record the test
     case as it runs, for the parent to rebuild if the child crashes."""
+    var preferred: List[ChoiceValue]
+    """Values for the next choices generated afresh, in order, in place of
+    random ones (`thinned` sets these to the candidate it picked). A value
+    the draw doesn't permit drops the rest."""
+    var preferred_at: Int
 
     def __init__(
         out self,
@@ -453,6 +458,8 @@ struct ConjectureData(Movable):
         self.byte_reader = None
         self.exec_index = None
         self.fork_log = None
+        self.preferred = List[ChoiceValue]()
+        self.preferred_at = 0
         # the top span (depth 0)
         self.depth = 0
         self.span_stack.append(0)
@@ -505,11 +512,45 @@ struct ConjectureData(Movable):
             if not v:
                 self.mark_overrun()
             value = v.take()
+        elif self.preferred_at < len(self.preferred):
+            ref p = self.preferred[self.preferred_at]
+            if p.kind == constraints.kind and choice_permitted(p, constraints):
+                value = p.copy()
+                self.preferred_at += 1
+            else:
+                self.preferred_at = len(self.preferred)
+                value = self.provider.draw(constraints)
         else:
             value = self.provider.draw(constraints)
         if value.kind == FLOAT and isnan(value.f):
             value = ChoiceValue(float=int_to_float(float_to_int(value.f)))
         return value^
+
+    def can_prefer(self) -> Bool:
+        """Whether the choices this test case generates afresh (after its
+        prefix) can be given preferred values: they aren't replayed by
+        execution index or read from a fuzzer's bytes, they aren't the
+        simplest, and no preferred values are pending."""
+        return (
+            not self.frozen
+            and not self.exec_index
+            and not self.byte_reader
+            and not self.extend_simplest
+            and self.preferred_at >= len(self.preferred)
+        )
+
+    def remaining_prefix(self) -> List[ChoiceValue]:
+        """The prefix's choices not yet replayed."""
+        var out = List[ChoiceValue]()
+        for i in range(self.index, len(self.prefix)):
+            out.append(self.prefix[i].copy())
+        return out^
+
+    def prefer(mut self, var values: List[ChoiceValue]):
+        """Use `values` for the next choices generated afresh (see
+        `preferred`)."""
+        self.preferred = values^
+        self.preferred_at = 0
 
     def _record(
         mut self,

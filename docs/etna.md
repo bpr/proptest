@@ -13,6 +13,7 @@ pixi run etna run all all 5 10 1       # WORKLOAD STRATEGIES TRIALS BUDGET FIRST
 pixi run etna run rbt typed 10 60 1    # one workload and strategy, ETNA's 60 s budget
 pixi run etna run all kit 5 10 1       # the runners written with the kit
 pixi run etna run rbt typed-heap:10,typed-fuzz:100 5 10 1
+pixi run etna run all bespoke,bespoke+thin 5 10 1 1   # each test costs 1 ms more
 ```
 
 ## Workloads
@@ -63,8 +64,8 @@ Each workload draws a property's inputs in two ways:
   span. Inputs that break the precondition (not a search tree, not a
   red-black tree, not well typed) are rejected with `assume`.
 
-A strategy is `GENERATOR[-RUNNER][:ENERGY[:UTILITY]]`; `STRATEGIES` is
-a comma-separated list of them, `all` (`bespoke`, `typed`,
+A strategy is `GENERATOR[+thin[K][xT]][-RUNNER][:ENERGY[:UTILITY]]`;
+`STRATEGIES` is a comma-separated list of them, `all` (`bespoke`, `typed`,
 `bespoke-fuzz`, `typed-fuzz`) or `kit` (`typed-quick` and the six pools
 over `typed`). The runners:
 
@@ -81,6 +82,12 @@ The pools' `ENERGY` defaults to 100, and their `UTILITY` is `size`
 `features` (how many distinct features the test case covered). The
 kit's runners are in `tools/etna/etna.mojo` (`pool_loop`, `run_kit`),
 about 60 lines; `quick` is `pool_loop` with a pool that keeps nothing.
+
+`+thin` draws the inputs with `thinned` (see `docs/thinning.md`): `K`
+candidates (default 8) and strength `T` (default 2). Thinning is for
+expensive tests, and ETNA's properties take microseconds, so a sixth
+argument, `COST_MS`, makes each run of a property take that much longer
+(a busy wait after drawing the inputs, whatever the outcome).
 
 Every trial runs with targeting, shrinking, explaining and the database
 turned off, since only time to the first failure counts. `run_test` runs
@@ -211,6 +218,15 @@ by feature rarity for every mutation. The corpus's picks already
 concentrate on the entries that reach rare features, which is what an
 energy schedule is for. The heap pool's case is different: it has no
 other way to keep at a seed.
+
+### Thinning
+
+The `+thin` strategies, with each test made 1 ms longer, are compared in
+`docs/thinning.md`. In short: with the bespoke generators, thinning
+saves test cases, most on STLC (0.38 of them with 32 candidates). With
+the typed ones, whose inputs are mostly rejected, it helps only under
+`run_test` (BST 0.70; strength 3 solves all 20 STLC tasks), and costs
+1.4 to 2.4 times the test cases when every test case is thinned.
 
 The raw output of these runs isn't kept in the repository; rerun the
 commands, redirecting to a file, to see each task's line.

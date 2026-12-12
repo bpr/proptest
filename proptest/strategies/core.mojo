@@ -26,7 +26,10 @@ from proptest.internal.data import (
     ONE_OF_LABEL,
     UNIQUE_LABEL,
 )
-from proptest.internal.choice import COLLECTION_DEFAULT_MAX_SIZE
+from proptest.internal.choice import COLLECTION_DEFAULT_MAX_SIZE, ChoiceValue
+from proptest.internal.provider import Provider
+from proptest.internal.random import Random
+from proptest.internal.thinning import span_combinations
 from proptest.internal.floats import (
     next_up,
     next_down,
@@ -2114,6 +2117,119 @@ def shared[
         var loc = location.value() if location else call_location()
         k = String("shared@", loc)
     return Shared[S](base^, k)
+
+
+# ===----------------------------------------------------------------------=== #
+# thinned
+# ===----------------------------------------------------------------------=== #
+
+comptime THINNED_LABEL = calc_label_from_name("thinned")
+
+
+struct Thinned[S: Strategy](Copyable where conforms_to(S, Copyable), Strategy):
+    """Values from a strategy, picked for new combinations; see
+    `thinned()`."""
+
+    comptime Value = Self.S.Value
+    var inner: Self.S
+    var candidates: Int
+    var strength: Int
+
+    def __init__(out self, var inner: Self.S, candidates: Int, strength: Int):
+        self.inner = inner^
+        self.candidates = candidates
+        self.strength = strength
+
+    def label(self) -> UInt64:
+        return combine_labels(THINNED_LABEL, self.inner.label())
+
+    def do_draw(self, mut data: ConjectureData) raises -> Self.Value:
+        if self.candidates > 1 and data.can_prefer():
+            self._pick(data)
+        try:
+            var v = draw(data, self.inner)
+            data.prefer(List[ChoiceValue]())
+            return v^
+        except e:
+            data.prefer(List[ChoiceValue]())
+            raise e^
+
+    def _pick(self, mut data: ConjectureData) raises:
+        """Draw the candidates on the side, and have `data` generate the one
+        with the most combinations not yet covered (the first, on a tie).
+        The candidates start with what remains of `data`'s prefix, so only
+        the choices after it are thinned."""
+        var salt = self.label()
+        var prefix = data.remaining_prefix()
+        var replayed = len(prefix)
+        var best = List[ChoiceValue]()
+        var best_combos = Set[UInt64]()
+        var best_score = -1
+        for _ in range(self.candidates):
+            var scratch = ConjectureData(
+                prefix.copy(),
+                Provider(
+                    Random(data.provider.random.next_u64()),
+                    data.provider.constants,
+                ),
+                max_length=data.max_length - data.length,
+            )
+            try:
+                _ = draw(scratch, self.inner)
+            except:
+                continue  # overran, rejected or raised: not a candidate
+            if scratch.index < replayed or len(scratch.nodes) == replayed:
+                return  # the prefix makes the whole draw: nothing to thin
+            # span 0 is the scratch test case's top span; 1 is the draw's
+            var combos = span_combinations(
+                scratch.spans, scratch.nodes, 1, self.strength, salt
+            )
+            var score = 0
+            ref covered = data.provider.constants[].thinned
+            for c in combos:
+                if c not in covered:
+                    score += 1
+            if score > best_score:
+                best_score = score
+                best_combos = combos^
+                best.clear()
+                for i in range(replayed, len(scratch.nodes)):
+                    best.append(scratch.nodes[i].value.copy())
+        if best_score < 0:
+            return
+        ref covered = data.provider.constants[].thinned
+        for c in best_combos:
+            covered.add(c)
+        data.prefer(best^)
+
+
+def thinned[
+    S: Strategy
+](var strategy: S, *, candidates: Int = 8, strength: Int = 2) raises -> Thinned[
+    S
+]:
+    """Values from `strategy`, each picked from `candidates` values for
+    covering combinations no earlier value covered (QuickCover's
+    combinatorial thinning). Use it when running the test costs much more
+    than drawing its input: the test runs on fewer, more varied inputs.
+
+    A value's combinations are its constructors' paths: sequences of up to
+    `strength` strategies, each drawn inside the one before (not
+    necessarily directly), with the tags that pick each one's variant (a
+    boolean, or an integer with at most 16 values, such as a `one_of`
+    index or a tree node's color). For a tree of red and black nodes,
+    `strength=2` covers "a red node below a black one", "a red node below a
+    red one", and so on. Coverage is counted over the run.
+
+    Thinning only changes how values are generated afresh: the candidates
+    are drawn on the side (after any choices the test case replays, such
+    as the engine's novel prefix), and the test case draws the one picked,
+    so a failure replays and shrinks as it would without thinning."""
+    if candidates < 1:
+        raise Error("InvalidArgument: thinned: candidates must be at least 1")
+    if strength < 1:
+        raise Error("InvalidArgument: thinned: strength must be at least 1")
+    return Thinned[S](strategy^, candidates, strength)
 
 
 # ===----------------------------------------------------------------------=== #

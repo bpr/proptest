@@ -308,6 +308,24 @@ key returns the same value. Without a key, draws from the same `shared(...)`
 call (and copies of it) share; separate calls don't. Hypothesis shares by
 object identity instead.
 
+### `thinned`
+
+```mojo-sig
+thinned(strategy: S, *, candidates: Int = 8, strength: Int = 2) -> Thinned[S]
+```
+
+Values from `strategy`, each picked from `candidates` values for covering
+combinations no earlier value in the run covered (QuickCover's
+combinatorial thinning). Use it when running the test costs much more
+than drawing its input. A value's combinations are its constructors'
+paths: sequences of up to `strength` strategies, each drawn inside the
+one before (not necessarily directly), with the tags that pick each one's
+variant: a boolean, or an integer with at most 16 values. For a tree of
+red and black nodes, `strength=2` covers "a red node below a black one".
+Only generation changes: the test case draws just the value picked, so a
+failure replays and shrinks as it would without thinning. See [Test
+expensive code with fewer inputs](../how-to/thinning.md).
+
 ### `boxed`
 
 ```mojo-sig

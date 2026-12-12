@@ -186,9 +186,13 @@ struct Constants(Movable):
     """... all its tokens, as byte strings..."""
     var dict_ints: List[Int128]
     """... and the tokens that are integers (`42`, `-1`, `0x7f`)."""
+    var thinned: Set[UInt64]
+    """The combinations that `thinned` strategies have covered in this
+    run (`internal/thinning.mojo`)."""
 
     def __init__(out self):
         self.learned = Set[UInt64]()
+        self.thinned = Set[UInt64]()
         self.dict_texts = List[List[UInt32]]()
         self.dict_bytes = List[List[UInt32]]()
         self.dict_ints = List[Int128]()

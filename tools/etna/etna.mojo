@@ -14,16 +14,20 @@ as solved within 0.1, 1 or 10 seconds or the budget when every trial
 found the bug, by the mean time; otherwise it's unsolved.
 
     pixi run etna check [WORKLOAD|all]
-    pixi run etna run [WORKLOAD|all] [STRATEGIES] [TRIALS] [BUDGET] [FIRST_SEED]
+    pixi run etna run [WORKLOAD|all] [STRATEGIES] [TRIALS] [BUDGET] [FIRST_SEED] [COST_MS]
 
 `check` runs each property on its witness: it must fail with the task's
 mutant and hold (or be discarded) without one. The workloads are `bst`,
 `rbt` and `stlc`.
 
-A strategy is `GENERATOR[-RUNNER][:ENERGY[:UTILITY]]`. The generators:
+A strategy is `GENERATOR[+thin[K][xT]][-RUNNER][:ENERGY[:UTILITY]]`. The
+generators:
 
 - `bespoke`: valid inputs by construction;
 - `typed`: any value of the type, invalid ones rejected with `assume`.
+
+`+thin` draws the inputs with `thinned` (K candidates, default 8, and
+strength T, default 2).
 
 The runners:
 
@@ -40,8 +44,9 @@ The runners:
 
 `STRATEGIES` is a comma-separated list, `all` (`bespoke`, `typed`,
 `bespoke-fuzz`, `typed-fuzz`) or `kit` (`typed-quick` and the six pools
-over `typed`). Defaults: `run all all 10 10 1`. ETNA's budget is 60
-seconds.
+over `typed`). `COST_MS` makes each run of a property take that many
+milliseconds longer, as if it were expensive (default 0). Defaults:
+`run all all 10 10 1 0`. ETNA's budget is 60 seconds.
 """
 
 from std.sys import argv
@@ -51,6 +56,8 @@ from proptest import (
     ConjectureData,
     HeapPool,
     QueuePool,
+    Strategy as StrategyTrait,
+    thinned,
     Random,
     SeedPool,
     Session,
@@ -108,6 +115,10 @@ struct Strategy(Copyable):
     var by_features: Bool
     """The pools' utility: features covered, or else the number of
     choices."""
+    var thin: Int
+    """Candidates per input for `thinned` (0: no thinning)."""
+    var strength: Int
+    """`thinned`'s strength."""
 
 
 def parse_strategy(name: String) raises -> Strategy:
@@ -123,6 +134,25 @@ def parse_strategy(name: String) raises -> Strategy:
         rest = String(base[byte=5:])
     else:
         raise Error(String("unknown generator: ", name))
+    # `+thin[K][xT]`: the inputs drawn with `thinned`
+    var thin = 0
+    var strength = 2
+    if rest.startswith("+thin"):
+        var dash = rest.find("-")
+        var end = dash.value() if dash else rest.byte_length()
+        var spec = String(rest[byte=5:end])
+        var runner_part = String(rest[byte=end:])
+        rest = runner_part^
+        thin = 8
+        var x = spec.find("x")
+        if x:
+            strength = atol(spec[byte = x.value() + 1 :])
+            var count = String(spec[byte = : x.value()])
+            spec = count^
+        if spec.byte_length() > 0:
+            thin = atol(spec)
+        if thin < 1 or strength < 1:
+            raise Error(String("bad thinning: ", name))
     var runner = RUN
     if rest.byte_length() > 0:
         if not rest.startswith("-"):
@@ -141,7 +171,9 @@ def parse_strategy(name: String) raises -> Strategy:
             raise Error(String("unknown utility: ", name))
     if len(parts) > 3:
         raise Error(String("unknown strategy: ", name))
-    return Strategy(name, generator, runner, energy, by_features)
+    return Strategy(
+        name, generator, runner, energy, by_features, thin, strength
+    )
 
 
 def parse_strategies(arg: String) raises -> List[Strategy]:
@@ -203,10 +235,20 @@ struct Trial(Copyable):
 def run_trial[
     W: Workload
 ](
-    task: Task, strategy: Strategy, seed: UInt64, budget: Float64
+    task: Task,
+    strategy: Strategy,
+    seed: UInt64,
+    budget: Float64,
+    cost_ns: Int,
 ) raises -> Trial:
     var generator = strategy.generator
     var runner = strategy.runner
+    var thinning = strategy.thin > 0
+    var inputs = thinned(
+        Inputs[W](generator, task.property),
+        candidates=max(strategy.thin, 1),
+        strength=strategy.strength,
+    )
     var p = task.property
     var m = task.mutant
     var start = perf_counter_ns()
@@ -216,9 +258,21 @@ def run_trial[
     var restart = 0
     while not found and perf_counter_ns() < deadline:
 
-        def test(mut data: ConjectureData) raises {p, m, generator, mut calls}:
+        def test(
+            mut data: ConjectureData,
+        ) raises {p, m, generator, thinning, inputs, cost_ns, mut calls}:
             calls += 1
-            var args = W.draw(generator, p, data)
+            var args: W.Args
+            if thinning:
+                args = data.draw(inputs).args.copy()
+            else:
+                args = W.draw(generator, p, data)
+            if cost_ns > 0:
+                # an expensive test: running it costs `cost_ns`, whatever
+                # its outcome
+                var end = perf_counter_ns() + cost_ns
+                while perf_counter_ns() < end:
+                    pass
             var r = W.check(p, m, args)
             if not r:
                 assume(False)
@@ -252,6 +306,36 @@ def run_trial[
         else:
             found = run_kit(test, s, strategy, deadline)
     return Trial(found, Float64(perf_counter_ns() - start) / 1e9, calls)
+
+
+# ===----------------------------------------------------------------------=== #
+# Thinning
+# ===----------------------------------------------------------------------=== #
+
+
+struct Drawn[T: Copyable & Deinitable](Movable, Writable):
+    """A property's inputs, as a strategy's value."""
+
+    var args: Self.T
+
+    def __init__(out self, var args: Self.T):
+        self.args = args^
+
+    def write_to(self, mut writer: Some[Writer]):
+        writer.write("<inputs>")
+
+
+@fieldwise_init
+struct Inputs[W: Workload](Copyable, StrategyTrait):
+    """A property's inputs, from a workload's generator, as a strategy (for
+    `thinned`)."""
+
+    comptime Value = Drawn[Self.W.Args]
+    var generator: Int
+    var property: Int
+
+    def do_draw(self, mut data: ConjectureData) raises -> Self.Value:
+        return Drawn(Self.W.draw(self.generator, self.property, data))
 
 
 # ===----------------------------------------------------------------------=== #
@@ -377,7 +461,11 @@ def _outcome(r: Optional[Bool]) -> String:
 def run_workload[
     W: Workload
 ](
-    strategies: List[Strategy], trials: Int, budget: Float64, first_seed: Int
+    strategies: List[Strategy],
+    trials: Int,
+    budget: Float64,
+    first_seed: Int,
+    cost_ns: Int,
 ) raises:
     var ms = W.mutants()
     var ps = W.properties()
@@ -391,7 +479,7 @@ def run_workload[
             var tests = 0
             for t in range(trials):
                 var r = run_trial[W](
-                    task, strategy, UInt64(first_seed + t), budget
+                    task, strategy, UInt64(first_seed + t), budget, cost_ns
                 )
                 if r.found:
                     solved += 1
@@ -481,9 +569,10 @@ def main() raises:
     var trials = atol(args[4]) if len(args) > 4 else 10
     var budget = atof(args[5]) if len(args) > 5 else 10.0
     var first_seed = atol(args[6]) if len(args) > 6 else 1
+    var cost_ns = Int(atof(args[7]) * 1e6) if len(args) > 7 else 0
     if workload == "all" or workload == "bst":
-        run_workload[Bst](strategies, trials, budget, first_seed)
+        run_workload[Bst](strategies, trials, budget, first_seed, cost_ns)
     if workload == "all" or workload == "rbt":
-        run_workload[Rbt](strategies, trials, budget, first_seed)
+        run_workload[Rbt](strategies, trials, budget, first_seed, cost_ns)
     if workload == "all" or workload == "stlc":
-        run_workload[Stlc](strategies, trials, budget, first_seed)
+        run_workload[Stlc](strategies, trials, budget, first_seed, cost_ns)

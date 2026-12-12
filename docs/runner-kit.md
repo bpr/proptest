@@ -202,12 +202,10 @@ pool_runner(test, settings, HeapPool(nearly_red_black, energy=100), 10.0)
 
 ## Where directions 3 and 4 fit
 
-- **Combinatorial thinning:** a runner-level policy. Before running a
-  generated test case, skip it if its combination of span labels (or of
-  `event`s) has been covered N times. It needs `TestCase.features()` and
-  a way to generate without running: `session.draft()` → choices, or a
-  thinning `SeedPool` that rejects in `offer`. That part is to be
-  decided when direction 3 starts.
+- **Combinatorial thinning:** decided 2026-12-11 as a strategy,
+  `thinned(s, candidates, strength)`, not a runner-level policy, so that
+  every runner gets it; built (see `docs/thinning.md`). A kit runner
+  that only calls `generate()` thins every test case.
 - **Value-level shrinking:**
   `session.shrink(failure, candidates=f)`, where `f(failure) -> List[Choices]`
   proposes smaller choice sequences (the paper's external shrinker).
