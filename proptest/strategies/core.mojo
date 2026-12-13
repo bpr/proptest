@@ -10,7 +10,7 @@ Port of `hypothesis.strategies` (`numbers.py`, `collections.py`,
 `flatmapped.py`).
 """
 
-from std.memory import ArcPointer
+from std.memory import ArcPointer, MutOpaquePointer
 from std.memory.alloc import unsafe_alloc
 from std.collections import Dict, Set
 from std.math import isnan, isinf

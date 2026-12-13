@@ -61,9 +61,8 @@ def wilson(k: Int, n: Int, z: Float64) -> Float64:
 def _percent(k: Int, n: Int) -> String:
     var x = 100.0 * Float64(k) / Float64(max(n, 1))
     var hundredths = Int(x * 100 + 0.5)
-    var frac = String(hundredths % 100)
-    if hundredths % 100 < 10:
-        frac = "0" + frac
+    var cents = hundredths % 100
+    var frac = String(cents) if cents >= 10 else String("0", cents)
     return String(hundredths // 100, ".", frac, "%")
 
 

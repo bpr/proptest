@@ -347,7 +347,7 @@ def test_targeting_climbs_booleans() raises:
 
 def test_given_data_reports_labeled_draws() raises:
     def prop(mut data: ConjectureData) raises:
-        var flag = data.draw(booleans(), "flag")
+        _ = data.draw(booleans(), "flag")
         var xs = data.draw(lists(integers(0, 100)), "xs")
         data.note(String("note: len=", len(xs)))
         if len(xs) > 0 and xs[0] > 50:

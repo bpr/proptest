@@ -51,10 +51,9 @@ struct ListHead(Movable):
     var prev: Pointer[Self, MutUntrackedOrigin]
 
     def __init__(out self):
-        # unusable until _init_link points it at itself
-        self.next = Pointer[Self, MutUntrackedOrigin](
-            unsafe_from_address=Int(0)
-        )
+        # unusable until _init_link points it at itself (Pointer can't
+        # be null)
+        self.next = Pointer[Self, MutUntrackedOrigin].unsafe_dangling()
         self.prev = self.next
 
 

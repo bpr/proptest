@@ -5,7 +5,8 @@ proptest, write a test, and read its reports.
 
 ## Installing proptest
 
-proptest needs Mojo 1.3 or later; until Mojo 1.3.0 is released, that means
+proptest needs Mojo 1.3 or later (it is tested with the 1.3.0 release
+candidate and the 1.4 nightlies); until Mojo 1.3.0 is released, that means
 the nightly channel. The repository uses [pixi](https://pixi.sh):
 
 ```sh

@@ -160,7 +160,10 @@ struct Heap(Movable):
         and switch spaces."""
         var free = 0  # words copied so far
         for k in range(len(self.roots)):
-            self.roots[k] = self._forward(self.roots[k], free)
+            # not `self.roots[k] = self._forward(...)`: since Mojo 1.4 the
+            # target's reference is taken first, and _forward mutates self
+            var forwarded = self._forward(self.roots[k], free)
+            self.roots[k] = forwarded
         var scan = 0
         while scan < free:
             var addr = Int(self.other.unsafe_offset(scan))

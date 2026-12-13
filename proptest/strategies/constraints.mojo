@@ -35,7 +35,7 @@ The numeric constraints take integer scalars (`Int`, `UInt8`, ...),
 """
 
 from std.collections import Set, Dict
-from std.hash.hasher import default_hasher
+from std.hash import DefaultHashBuilder, DefaultHasher
 from std.iter import downcast
 
 from proptest.internal.data import ConjectureData
@@ -313,7 +313,7 @@ __extension Set(_Collection):
         Out: Movable & Deinitable
     ](mut data: ConjectureData) raises -> Out:
         comptime assert (
-            Self.H == default_hasher
+            Self.S == DefaultHashBuilder[DefaultHasher]
         ), "NonEmpty: only Sets with the default hasher are supported"
         comptime E = downcast[Self.T, Drawable & KeyElement & Copyable]
         return rebind_var[Out](data.draw(sets(FromType[E](), min_size=1)))
@@ -325,7 +325,7 @@ __extension Dict(_Collection):
         Out: Movable & Deinitable
     ](mut data: ConjectureData) raises -> Out:
         comptime assert (
-            Self.H == default_hasher
+            Self.S == DefaultHashBuilder[DefaultHasher]
         ), "NonEmpty: only Dicts with the default hasher are supported"
         comptime K = downcast[Self.K, Drawable & KeyElement & Copyable]
         return rebind_var[Out](

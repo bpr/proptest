@@ -9,6 +9,7 @@
 ```sh
 pixi install
 pixi run test                                   # every tests/test_*.mojo, 2 at a time, 8 GB each (PROPTEST_JOBS, PROPTEST_MEM_MAX)
+pixi run -e mojo14 test                         # the same with the Mojo 1.4 nightly (any task takes -e mojo14)
 bash tests/run_all.sh tests/test_engine.mojo    # one file (inside `pixi shell`)
 pixi run mojo run -I . tests/test_engine.mojo   # same, without the env vars
 pixi run examples

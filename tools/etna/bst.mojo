@@ -169,7 +169,7 @@ def above(mut h: BHeap, k: Int, t: Int) -> Int:
     return h.mk(l, n.k, n.v, n.r)
 
 
-def union(mut h: BHeap, m: Int, l: Int, r: Int) -> Int:
+def tree_union(mut h: BHeap, m: Int, l: Int, r: Int) -> Int:
     if l == E:
         return r
     if r == E:
@@ -177,30 +177,30 @@ def union(mut h: BHeap, m: Int, l: Int, r: Int) -> Int:
     var a = h.nodes[l]
     var b = h.nodes[r]
     if m == UNION_6:
-        var mid = union(h, m, a.r, b.l)
+        var mid = tree_union(h, m, a.r, b.l)
         var right = h.mk(mid, b.k, b.v, b.r)
         return h.mk(a.l, a.k, a.v, right)
     if m == UNION_7 or m == UNION_8:
         if a.k == b.k:
-            var ul = union(h, m, a.l, b.l)
-            var ur = union(h, m, a.r, b.r)
+            var ul = tree_union(h, m, a.l, b.l)
+            var ur = tree_union(h, m, a.r, b.r)
             return h.mk(ul, a.k, a.v, ur)
         if a.k > b.k:
-            return union(h, m, r, l)
+            return tree_union(h, m, r, l)
         if m == UNION_7:
-            var mid = union(h, m, a.r, b.l)
+            var mid = tree_union(h, m, a.r, b.l)
             var right = h.mk(mid, b.k, b.v, b.r)
             return h.mk(a.l, a.k, a.v, right)
         var lo = below(h, a.k, b.l)
-        var ul = union(h, m, a.l, lo)
+        var ul = tree_union(h, m, a.l, lo)
         var hi = above(h, a.k, b.l)
         var rest = h.mk(hi, b.k, b.v, b.r)
-        var ur = union(h, m, a.r, rest)
+        var ur = tree_union(h, m, a.r, rest)
         return h.mk(ul, a.k, a.v, ur)
     var lo = below(h, a.k, r)
-    var ul = union(h, m, a.l, lo)
+    var ul = tree_union(h, m, a.l, lo)
     var hi = above(h, a.k, r)
-    var ur = union(h, m, a.r, hi)
+    var ur = tree_union(h, m, a.r, hi)
     return h.mk(ul, a.k, a.v, ur)
 
 
@@ -575,7 +575,7 @@ struct Bst(Workload):
         if p == DELETE_VALID:
             return is_bst(h, delete(h, m, k, t))
         if p == UNION_VALID:
-            return is_bst(h, union(h, m, t, t2))
+            return is_bst(h, tree_union(h, m, t, t2))
         if p == INSERT_POST:
             var got = find(h, k2, insert(h, m, k, v, t))
             var want = Optional[Int](v) if k == k2 else find(h, k2, t)
@@ -585,7 +585,7 @@ struct Bst(Workload):
             var want = Optional[Int](None) if k == k2 else find(h, k2, t)
             return same(got, want)
         if p == UNION_POST:
-            var got = find(h, k, union(h, m, t, t2))
+            var got = find(h, k, tree_union(h, m, t, t2))
             var want = find(h, k, t)
             if not want:
                 want = find(h, k, t2)
@@ -596,7 +596,7 @@ struct Bst(Workload):
         if p == DELETE_MODEL:
             return items(h, delete(h, m, k, t)) == delete_key(items(h, t), k)
         if p == UNION_MODEL:
-            var got = items(h, union(h, m, t, t2))
+            var got = items(h, tree_union(h, m, t, t2))
             return got == union_model(items(h, t), items(h, t2))
         if p == INSERT_INSERT:
             var inner = insert(h, m, k2, v2, t)
@@ -619,10 +619,10 @@ struct Bst(Workload):
                 rhs = delete(h, m, k2, i)
             return items(h, lhs) == items(h, rhs)
         if p == INSERT_UNION:
-            var u = union(h, m, t, t2)
+            var u = tree_union(h, m, t, t2)
             var lhs = insert(h, m, k, v, u)
             var i = insert(h, m, k, v, t)
-            var rhs = union(h, m, i, t2)
+            var rhs = tree_union(h, m, i, t2)
             return items(h, lhs) == items(h, rhs)
         if p == DELETE_INSERT:
             var i = insert(h, m, k2, v, t)
@@ -641,25 +641,25 @@ struct Bst(Workload):
             var rhs = delete(h, m, k2, d1)
             return items(h, lhs) == items(h, rhs)
         if p == DELETE_UNION:
-            var u = union(h, m, t, t2)
+            var u = tree_union(h, m, t, t2)
             var lhs = delete(h, m, k, u)
             var d1 = delete(h, m, k, t)
             var d2 = delete(h, m, k, t2)
-            var rhs = union(h, m, d1, d2)
+            var rhs = tree_union(h, m, d1, d2)
             return items(h, lhs) == items(h, rhs)
         if p == UNION_DELETE_INSERT:
             var d = delete(h, m, k, t)
             var i = insert(h, m, k, v, t2)
-            var lhs = union(h, m, d, i)
-            var u = union(h, m, t, t2)
+            var lhs = tree_union(h, m, d, i)
+            var u = tree_union(h, m, t, t2)
             var rhs = insert(h, m, k, v, u)
             return items(h, lhs) == items(h, rhs)
         if p == UNION_UNION_IDEM:
-            return items(h, union(h, m, t, t)) == items(h, t)
+            return items(h, tree_union(h, m, t, t)) == items(h, t)
         # UNION_UNION_ASSOC
         var t3 = a.trees[2]
-        var u12 = union(h, m, t, t2)
-        var lhs = union(h, m, u12, t3)
-        var u23 = union(h, m, t2, t3)
-        var rhs = union(h, m, t, u23)
+        var u12 = tree_union(h, m, t, t2)
+        var lhs = tree_union(h, m, u12, t3)
+        var u23 = tree_union(h, m, t2, t3)
+        var rhs = tree_union(h, m, t, u23)
         return tree_eq(h, lhs, rhs)

@@ -30,7 +30,7 @@ error.
 """
 
 from std.collections import Set, Dict
-from std.hash.hasher import default_hasher
+from std.hash import DefaultHashBuilder, DefaultHasher
 from std.iter import downcast
 from std.memory.alloc import unsafe_alloc
 from std.reflection import reflect
@@ -200,7 +200,7 @@ __extension Set(_StandardArbitrary):
         Out: Movable & Deinitable
     ](mut data: ConjectureData) raises -> Out:
         comptime assert (
-            Self.H == default_hasher
+            Self.S == DefaultHashBuilder[DefaultHasher]
         ), "from_type: only Sets with the default hasher are supported"
         comptime E = downcast[Self.T, Drawable & KeyElement & Copyable]
         return rebind_var[Out](data.draw(sets(FromType[E]())))
@@ -212,7 +212,7 @@ __extension Dict(_StandardArbitrary):
         Out: Movable & Deinitable
     ](mut data: ConjectureData) raises -> Out:
         comptime assert (
-            Self.H == default_hasher
+            Self.S == DefaultHashBuilder[DefaultHasher]
         ), "from_type: only Dicts with the default hasher are supported"
         comptime K = downcast[Self.K, Drawable & KeyElement & Copyable]
         return rebind_var[Out](

@@ -11,18 +11,19 @@ To check whether 1.3.0 is out:
 pixi search -c https://conda.modular.com/max mojo-compiler
 ```
 
-Status as of 2026-11-07: the stable channel has 1.2.0. The recipe already
-builds and passes its test from GitHub (commit `b3a08e7`) with the
-1.3.0.dev2026110705 nightly.
+Status as of 2026-12-12: the stable channel has 1.2.0; the nightly channel
+has 1.3.0rc1, which `pixi.toml` and the recipe pin. The recipe built and
+passed its test from GitHub (commit `b3a08e7`) with the 1.3.0.dev2026110705
+nightly.
 
 ## Checklist
 
 ### 1. Update proptest
 
-- [ ] In `pixi.toml`, raise the floor to the release:
-      `mojo = ">=1.3.0,<2"`, and move `channels` to
-      `https://conda.modular.com/max` (keep `max-nightly` if you still want
-      nightlies).
+- [ ] In `pixi.toml`, pin the `mojo13` feature to the release:
+      `mojo = "==1.3.0"` (or `">=1.3.0,<1.4"`), and add
+      `https://conda.modular.com/max` to `channels` (keep `max-nightly`
+      for the `mojo14` environment).
 - [ ] Run `pixi install`, `pixi run test`, `pixi run examples`, and
       `pixi run test-numojo`, and fix anything 1.3.0 broke.
 - [ ] In `conda.recipe/recipe.yaml`, set `mojo_version: "1.3.0"`. Bump

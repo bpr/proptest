@@ -50,10 +50,9 @@ struct UFNode(Movable):
     """The number of elements in the set (kept at the root only)."""
 
     def __init__(out self):
-        # unusable until the forest points it at itself
-        self.parent = Pointer[Self, MutUntrackedOrigin](
-            unsafe_from_address=Int(0)
-        )
+        # unusable until the forest points it at itself (Pointer can't be
+        # null)
+        self.parent = Pointer[Self, MutUntrackedOrigin].unsafe_dangling()
         self.rank = 0
         self.size = 1
 

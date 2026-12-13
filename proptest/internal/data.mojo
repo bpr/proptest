@@ -15,7 +15,7 @@ raises an `Error` whose message is `STOP_TEST` after setting `status`, and
 the engine recognizes it. `assume()` raises `UNSATISFIED_ASSUMPTION`.
 """
 
-from std.memory import ArcPointer
+from std.memory import ArcPointer, MutOpaquePointer
 from std.memory.alloc import unsafe_alloc
 from std.reflection import reflect
 from std.time import perf_counter_ns

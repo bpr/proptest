@@ -746,9 +746,11 @@ def run_workload[
 def _fixed(x: Float64) -> String:
     """`x` with 4 decimals."""
     var n = Int(x * 10000 + 0.5)
-    var frac = String(n % 10000)
-    while frac.byte_length() < 4:
-        frac = "0" + frac
+    var digits = String(n % 10000)
+    var frac = String()
+    for _ in range(4 - digits.byte_length()):
+        frac += "0"
+    frac += digits
     return String(n // 10000, ".", frac)
 
 

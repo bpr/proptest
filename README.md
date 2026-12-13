@@ -63,12 +63,15 @@ it in a browser. `pixi run book-test` compiles and runs every code example in it
 
 ## Setup
 
-proptest needs Mojo 1.3 or later (the nightly channel, via pixi):
+proptest needs Mojo 1.3 or later. The pixi workspace pins the 1.3.0rc1
+release candidate (from the nightly channel) and has a second environment,
+`mojo14`, with the latest Mojo 1.4 nightly; proptest is tested with both:
 
 ```sh
 pixi install
-pixi run test        # the test suite
-pixi run examples    # the examples in examples/
+pixi run test             # the test suite
+pixi run examples         # the examples in examples/
+pixi run -e mojo14 test   # the test suite with Mojo 1.4
 ```
 
 To use it from another project, put this directory on the include path

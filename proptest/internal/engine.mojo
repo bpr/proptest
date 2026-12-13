@@ -20,7 +20,7 @@ duplicates end generation as "exhausted"); there are no deadlines, and
 no alternative backends.
 """
 
-from std.memory import ArcPointer
+from std.memory import ArcPointer, MutOpaquePointer
 from std.memory.alloc import unsafe_alloc
 from std.collections import Dict, Set
 from std.time import perf_counter_ns

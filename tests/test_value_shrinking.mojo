@@ -127,7 +127,13 @@ def test_given_reports_the_shrunk_value() raises:
         )
     except e:
         msg = String(e)
-    assert_true("given(10)" in msg, msg)
+    # Almost every scrambled value is >= 10, so explain's random
+    # variations of x often all fail too, and x gets the comment
+    # "or any other generated value" (about one run in six)
+    assert_true(
+        "given(10)" in msg or " 10,  # or any other generated value\n" in msg,
+        msg,
+    )
     assert_true("x was 10" in msg, msg)
 
 
