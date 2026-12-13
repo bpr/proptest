@@ -110,6 +110,7 @@ from proptest.strategies.core import (
     recursive,
     shared,
     thinned,
+    with_shrinker,
     # strategy types, for spelling out the types of strategies
     Integers,
     ScalarIntegers,
@@ -125,6 +126,7 @@ from proptest.strategies.core import (
     Filtered,
     FilterMapped,
     Thinned,
+    WithShrinker,
     Covered,
     Tabulated,
     FlatMapped,

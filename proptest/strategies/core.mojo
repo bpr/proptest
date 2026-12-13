@@ -24,6 +24,8 @@ from proptest.internal.data import (
     combine_labels,
     FILTER_LABEL,
     ONE_OF_LABEL,
+    SHRINK_STEP_P,
+    SHRINK_STEPS_LABEL,
     UNIQUE_LABEL,
 )
 from proptest.internal.choice import COLLECTION_DEFAULT_MAX_SIZE, ChoiceValue
@@ -2230,6 +2232,70 @@ def thinned[
     if strength < 1:
         raise Error("InvalidArgument: thinned: strength must be at least 1")
     return Thinned[S](strategy^, candidates, strength)
+
+
+# ===----------------------------------------------------------------------=== #
+# with_shrinker
+# ===----------------------------------------------------------------------=== #
+
+
+struct WithShrinker[S: Strategy, F: def(S.Value) raises -> List[S.Value]](
+    Copyable where conforms_to(S, Copyable) and conforms_to(F, Copyable),
+    Strategy,
+) where conforms_to(S.Value, Copyable):
+    """Values from a strategy, with a shrink function for them; see
+    `with_shrinker()`."""
+
+    comptime Value = Self.S.Value
+    var inner: Self.S
+    var f: Self.F
+
+    def __init__(out self, var inner: Self.S, var f: Self.F):
+        self.inner = inner^
+        self.f = f^
+
+    def label(self) -> UInt64:
+        return combine_labels(
+            calc_label_from_name("with_shrinker"), self.inner.label()
+        )
+
+    def do_draw(self, mut data: ConjectureData) raises -> Self.Value:
+        var v = draw(data, self.inner)
+        # The shrink steps: a boolean before each (generated false), and
+        # the index of the candidate taken. Only the shrinker sets one.
+        data.start_span(SHRINK_STEPS_LABEL)
+        while data.draw_boolean(SHRINK_STEP_P):
+            var candidates = self.f(v)
+            if len(candidates) == 0:
+                break
+            var i = data.draw_integer(Int128(0), Int128(len(candidates) - 1))
+            v = candidates[Int(i)].copy()
+        data.stop_span()
+        return v^
+
+
+def with_shrinker[
+    S: Strategy, //, F: def(S.Value) raises -> List[S.Value]
+](var strategy: S, var shrink: F) -> WithShrinker[S, F] where conforms_to(
+    S.Value, Copyable
+):
+    """Values from `strategy`, which shrink further with `shrink`: a
+    function from a value to simpler values (QuickCheck's `shrink`, or
+    Hedgehog's `Gen.shrink`), most promising first.
+
+    After the integrated shrinker has shrunk a failure, the value-level
+    phase replaces the value by the first of `shrink(value)` that still
+    fails the same way, and repeats until none does (at most
+    `Settings.max_shrinks` times in all). Use it when the strategy's
+    choices shrink poorly: when simpler choices don't make a simpler
+    value (after `map`, or a generator that rejects most of what it
+    draws), or for a notion of size of your own.
+
+    Each step taken is recorded in the test case's choices, so the shrunk
+    value replays, and is saved to the database, like any other. Every
+    candidate must be a value `strategy` could make: the test runs on it
+    as it is."""
+    return WithShrinker[S, F](strategy^, shrink^)
 
 
 # ===----------------------------------------------------------------------=== #

@@ -117,6 +117,12 @@ and RapidCheck (see `docs/ideas.md`).
   `parallel_step`. A pass whose candidates
   sort above the target (a raised choice that may realize a shorter test
   case) runs them with `run_reshaped`, not `consider`.
+- After the passes, `Shrinker.shrink_values` takes value-level steps for
+  `with_shrinker` draws (spans labeled `SHRINK_STEPS_LABEL`): a step
+  is the choices `True, index` before the span's final `False`. Such a
+  target sorts above the integrated result, so `shrink_and_replay`
+  reports the shrinker's target when it holds a step
+  (`took_value_steps`).
 - After shrinking, `Shrinker.explain` varies each top-level draw
   (`ConjectureData.arg_spans`); comments reach the report via
   `ConjectureData.arg_comments` on the final replay.

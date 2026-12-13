@@ -262,7 +262,8 @@ struct Session[F: def(mut ConjectureData) raises](Movable):
     ) raises -> TestCase:
         """Shrink a failing test case with the integrated shrinker, to the
         simplest failure of the same origin it can find (in at most
-        `max_calls` test cases, if not negative)."""
+        `max_calls` test cases, if not negative), then the values drawn
+        with `with_shrinker` with their shrink functions."""
         return shrink_case(self._runner, failure, max_calls)
 
     def failures(self) -> List[TestCase]:
@@ -424,12 +425,18 @@ def shrink_case(
         sh.call_limit = sh.runner.call_count + max_calls
     try:
         sh.shrink()
+        sh.shrink_values()
     except e:
         runner = sh^.release()
         raise e^
     var best = sh.target
+    var value_shrunk = sh.took_value_steps()
     runner = sh^.release()
     runner.check_flaky()
+    if value_shrunk:
+        # the runner keeps the simplest choices per origin; a value-level
+        # shrink sorts above them, but is what to report
+        runner.interesting[best[].interesting_origin] = best
     return TestCase(
         best,
         runner.interesting_errors.get(best[].interesting_origin, String()),

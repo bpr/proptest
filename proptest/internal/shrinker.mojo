@@ -59,6 +59,7 @@ from proptest.internal.data import (
     ConjectureData,
     ConjectureResult,
     Result,
+    SHRINK_STEPS_LABEL,
     Status,
     Span,
 )
@@ -229,6 +230,22 @@ def _simpler_case_chars(
             out.swap_elements(b - 1, b)
             b -= 1
     return out^
+
+
+def _candidate_count(r: Result, s: Int, k: Int) -> Int:
+    """How many candidates the shrink function gave, in a test case that
+    took a shrink step at node `k` of shrink-steps span `s`: the index
+    drawn after the step's boolean has that many values (none, if the
+    span ended without one)."""
+    ref spans = r[].spans
+    if s >= len(spans) or spans[s].label != SHRINK_STEPS_LABEL:
+        return 0
+    if spans[s].end <= k + 1 or k + 1 >= len(r[].nodes):
+        return 0
+    ref node = r[].nodes[k + 1]
+    if node.value.kind != INTEGER or not node.constraints.has_max:
+        return 0
+    return Int(node.constraints.max_value) + 1
 
 
 struct Shrinker(Movable):
@@ -488,6 +505,92 @@ struct Shrinker(Movable):
             if String(e) != STOP_SHRINKING:
                 raise e^
             self.stalled = True
+
+    # ===------------------------------------------------------------------=== #
+    # Value-level shrinking
+    # ===------------------------------------------------------------------=== #
+
+    def shrink_values(mut self) raises:
+        """Shrink the values drawn with `with_shrinker`, after `shrink`.
+
+        Each such draw ends with a span of shrink steps (labeled
+        `SHRINK_STEPS_LABEL`), whose last choice is a false boolean: no
+        more steps. Taking a step replaces that boolean with `True`, the
+        index of a candidate from the draw's shrink function, and `False`.
+        The first candidate that fails the same way becomes the target,
+        though its choices sort above the target's; then the same draw is
+        tried again, as QuickCheck's shrinking does, and so on to a fixed
+        point (or a limit: `max_shrinks` in all, `max_stall` calls without
+        a step, and the shrinking time)."""
+        # the stall limit counts from here, not from the integrated shrink
+        self.calls_at_last_shrink = self.calls()
+        try:
+            var changed = True
+            while changed:
+                changed = False
+                var s = 0
+                while s < len(self.target[].spans):
+                    if self._shrink_value_at(s):
+                        changed = True  # the same draw again
+                    else:
+                        s += 1
+        except e:
+            if String(e) != STOP_SHRINKING:
+                raise e^
+            self.stalled = True
+
+    def took_value_steps(self) -> Bool:
+        """Whether the target holds a value-level shrink step (from this
+        shrinker, or replayed from the database). Its choices may then
+        sort above those of other failures of its origin, but it is the
+        one to report."""
+        for span in self.target[].spans:
+            if span.label == SHRINK_STEPS_LABEL and span.choice_count() > 1:
+                return True
+        return False
+
+    def _shrink_value_at(mut self, s: Int) raises -> Bool:
+        """Take a shrink step at the target's span `s`, if it holds the
+        shrink steps of a draw. Spans are numbered in the order they
+        start, so the span keeps its number in every candidate."""
+        var choices = self.target[].choices()
+        var k: Int
+        ref spans = self.target[].spans
+        if (
+            spans[s].label != SHRINK_STEPS_LABEL
+            or spans[s].end == spans[s].start
+        ):
+            return False
+        k = spans[s].end - 1
+        ref last = self.target[].nodes[k]
+        if last.value.kind != BOOLEAN or last.value.i != 0:
+            return False  # the shrink function gave no candidates
+        var candidates = 1
+        var i = 0
+        while i < candidates:
+            var attempt = List[ChoiceValue](capacity=len(choices) + 2)
+            for j in range(k):
+                attempt.append(choices[j].copy())
+            attempt.append(ChoiceValue(boolean=True))
+            attempt.append(ChoiceValue(integer=Int128(i)))
+            attempt.append(ChoiceValue(boolean=False))
+            for j in range(k + 1, len(choices)):
+                attempt.append(choices[j].copy())
+            var r = self.runner.cached_test_function(attempt)
+            if i == 0:
+                candidates = _candidate_count(r, s, k)
+                if candidates == 0:
+                    return False
+            if (
+                r[].status == Status.INTERESTING
+                and r[].interesting_origin == self.origin
+            ):
+                self.update_target(r)
+                self.check_calls()
+                return True
+            self.check_calls()
+            i += 1
+        return False
 
     # ===------------------------------------------------------------------=== #
     # Explain phase

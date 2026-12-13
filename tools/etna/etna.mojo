@@ -15,6 +15,7 @@ found the bug, by the mean time; otherwise it's unsolved.
 
     pixi run etna check [WORKLOAD|all]
     pixi run etna run [WORKLOAD|all] [STRATEGIES] [TRIALS] [BUDGET] [FIRST_SEED] [COST_MS]
+    pixi run etna shrink [stlc] [bespoke|typed] [TRIALS] [BUDGET] [FIRST_SEED]
 
 `check` runs each property on its witness: it must fail with the task's
 mutant and hold (or be discarded) without one. The workloads are `bst`,
@@ -47,8 +48,15 @@ The runners:
 over `typed`). `COST_MS` makes each run of a property take that many
 milliseconds longer, as if it were expensive (default 0). Defaults:
 `run all all 10 10 1 0`. ETNA's budget is 60 seconds.
+
+`shrink` compares shrinkers, as the paper's Section 6.4 does: each trial
+finds a failure with a QuickCheck loop, then shrinks it with the
+integrated shrinker alone, and with `with_shrinker` and the workload's
+value-level shrinker (only `stlc` has one), and prints the sizes.
 """
 
+from std.math import exp, log
+from std.memory import ArcPointer
 from std.sys import argv
 from std.time import perf_counter_ns
 
@@ -58,6 +66,9 @@ from proptest import (
     QueuePool,
     Strategy as StrategyTrait,
     thinned,
+    with_shrinker,
+    ChoiceValue,
+    Choices,
     Random,
     SeedPool,
     Session,
@@ -71,6 +82,7 @@ from proptest import (
     run_test,
     fuzz_target_data,
 )
+from proptest.internal.provider import Constants, Provider
 from workload import Task, Workload, GEN_BESPOKE, GEN_TYPED, index_of
 from bst import Bst
 from rbt import Rbt
@@ -313,7 +325,7 @@ def run_trial[
 # ===----------------------------------------------------------------------=== #
 
 
-struct Drawn[T: Copyable & Deinitable](Movable, Writable):
+struct Drawn[T: Copyable & Deinitable](Copyable, Writable):
     """A property's inputs, as a strategy's value."""
 
     var args: Self.T
@@ -411,6 +423,200 @@ def run_kit[
         return pool_loop(s, SingletonPool(utility, energy=energy), deadline)
     return pool_loop(
         s, SingletonPool(utility, energy=energy, resetting=True), deadline
+    )
+
+
+# ===----------------------------------------------------------------------=== #
+# Shrinking: the integrated shrinker, then with a value-level shrinker
+# ===----------------------------------------------------------------------=== #
+
+
+def _replay(choices: Choices) -> ConjectureData:
+    return ConjectureData(
+        choices.copy(), Provider(Random(0), ArcPointer(Constants()))
+    )
+
+
+struct Shrunk(Copyable):
+    var found: Bool
+    var original: Int
+    var integrated: Int
+    var with_values: Int
+    var integrated_calls: Int
+    var value_calls: Int
+
+    def __init__(out self):
+        self.found = False
+        self.original = 0
+        self.integrated = 0
+        self.with_values = 0
+        self.integrated_calls = 0
+        self.value_calls = 0
+
+
+def shrink_trial[
+    W: Workload
+](task: Task, generator: Int, seed: UInt64, budget: Float64) raises -> Shrunk:
+    """Find a failure with `generator`, then shrink it with the integrated
+    shrinker alone, and with `with_shrinker` and the workload's shrinker
+    (the same failure: its choices and a last one, for no shrink
+    steps)."""
+    var out = Shrunk()
+    var p = task.property
+    var m = task.mutant
+    var plain = Inputs[W](generator, p)
+
+    def smaller(d: Drawn[W.Args]) raises -> List[Drawn[W.Args]]:
+        var out = List[Drawn[W.Args]]()
+        for a in W.shrink(d.args):
+            out.append(Drawn(a.copy()))
+        return out^
+
+    var shrinkable = with_shrinker(plain.copy(), smaller)
+
+    def test_plain(mut data: ConjectureData) raises {p, m, plain}:
+        var args = data.draw(plain).args.copy()
+        var r = W.check(p, m, args)
+        if not r:
+            assume(False)
+        if not r.value():
+            raise Error(FOUND)
+
+    def test_values(mut data: ConjectureData) raises {p, m, shrinkable}:
+        var args = data.draw(shrinkable).args.copy()
+        var r = W.check(p, m, args)
+        if not r:
+            assume(False)
+        if not r.value():
+            raise Error(FOUND)
+
+    def size_plain(c: Choices) raises {plain} -> Int:
+        var data = _replay(c)
+        return W.size(data.draw(plain).args)
+
+    def size_values(c: Choices) raises {shrinkable} -> Int:
+        var data = _replay(c)
+        return W.size(data.draw(shrinkable).args)
+
+    var s = Settings(seed=seed, database=None, deadline=None)
+    var a = Session(test_plain, s)
+    var deadline = perf_counter_ns() + Int(budget * 1e9)
+    var failure = Optional[TestCase]()
+    while perf_counter_ns() < deadline and not a.exhausted():
+        var tc = a.generate()
+        if tc.failed():
+            failure = tc
+            break
+    if not failure:
+        return out^
+    out.found = True
+    var tc = failure.value()
+    out.original = size_plain(tc.choices())
+    var calls = a.calls()
+    var shrunk = a.shrink(tc)
+    out.integrated = size_plain(shrunk.choices())
+    out.integrated_calls = a.calls() - calls
+    var b = Session(test_values, s)
+    var choices = tc.choices()
+    choices.append(ChoiceValue(boolean=False))
+    var again = b.run(choices)
+    if not again.failed():
+        raise Error("etna shrink: the failure did not replay")
+    calls = b.calls()
+    var shrunk_b = b.shrink(again)
+    out.with_values = size_values(shrunk_b.choices())
+    out.value_calls = b.calls() - calls
+    return out^
+
+
+def shrink_workload[
+    W: Workload
+](generator: Int, trials: Int, budget: Float64, first_seed: Int) raises:
+    var ms = W.mutants()
+    var ps = W.properties()
+    var log_integrated = 0.0
+    var log_values = 0.0
+    var n = 0
+    var smaller = 0
+    var larger = 0
+    var total_original = 0
+    var total_integrated = 0
+    var total_values = 0
+    var calls_integrated = 0
+    var calls_values = 0
+    for task in W.tasks():
+        var found = 0
+        var original = 0
+        var integrated = 0
+        var with_values = 0
+        for t in range(trials):
+            var r = shrink_trial[W](
+                task, generator, UInt64(first_seed + t), budget
+            )
+            if not r.found:
+                continue
+            found += 1
+            original += r.original
+            integrated += r.integrated
+            with_values += r.with_values
+            calls_integrated += r.integrated_calls
+            calls_values += r.value_calls
+            log_integrated += log(Float64(r.original) / Float64(r.integrated))
+            log_values += log(Float64(r.original) / Float64(r.with_values))
+            n += 1
+            if r.with_values < r.integrated:
+                smaller += 1
+            elif r.with_values > r.integrated:
+                larger += 1
+        total_original += original
+        total_integrated += integrated
+        total_values += with_values
+        var d = Float64(max(found, 1))
+        print(
+            String(
+                W.name(),
+                "\t",
+                ms[task.mutant],
+                "\t",
+                ps[task.property],
+                "\t",
+                found,
+                "/",
+                trials,
+                "\tsizes: found ",
+                _fixed(Float64(original) / d),
+                ", integrated ",
+                _fixed(Float64(integrated) / d),
+                ", with values ",
+                _fixed(Float64(with_values) / d),
+            )
+        )
+    var k = Float64(max(n, 1))
+    print(
+        String(
+            "== ",
+            W.name(),
+            " shrinking (",
+            n,
+            " failures): mean size found ",
+            _fixed(Float64(total_original) / k),
+            ", integrated ",
+            _fixed(Float64(total_integrated) / k),
+            " (",
+            _fixed(exp(log_integrated / k)),
+            "x smaller, ",
+            calls_integrated // max(n, 1),
+            " calls), with values ",
+            _fixed(Float64(total_values) / k),
+            " (",
+            _fixed(exp(log_values / k)),
+            "x smaller, ",
+            calls_values // max(n, 1),
+            " calls); with values smaller in ",
+            smaller,
+            ", larger in ",
+            larger,
+        )
     )
 
 
@@ -561,8 +767,17 @@ def main() raises:
         if bad > 0:
             raise Error(String(bad, " witnesses misbehave"))
         return
+    if cmd == "shrink":
+        var gen = String(args[3]) if len(args) > 3 else "bespoke"
+        var generator = GEN_TYPED if gen == "typed" else GEN_BESPOKE
+        var trials = atol(args[4]) if len(args) > 4 else 10
+        var budget = atof(args[5]) if len(args) > 5 else 10.0
+        var first_seed = atol(args[6]) if len(args) > 6 else 1
+        if workload == "all" or workload == "stlc":
+            shrink_workload[Stlc](generator, trials, budget, first_seed)
+        return
     if cmd != "run":
-        raise Error("usage: etna check|run ...")
+        raise Error("usage: etna check|run|shrink ...")
     var strategies = parse_strategies(
         String(args[3]) if len(args) > 3 else "all"
     )

@@ -363,6 +363,87 @@ def read_expr(mut h: LHeap, s: Sexp, i: Int) raises -> Int:
     raise Error(String("expected a term, got ", head))
 
 
+# ---- a value-level shrinker, after ETNA's Haskell `shrinkExpr`
+
+
+def _shrink_int(n: Int) -> List[Int]:
+    """QuickCheck's first shrinks of a natural number."""
+    if n <= 0:
+        return []
+    var out: List[Int] = [0]
+    if n // 2 > 0:
+        out.append(n // 2)
+    if n - 1 > n // 2:
+        out.append(n - 1)
+    return out^
+
+
+def shrink_type(mut h: LHeap, t: Int) -> List[Int]:
+    """`TBool`, then the parts of a function type, then the function
+    types with one part shrunk."""
+    var n = h.types[t]
+    if n.tag == T_BOOL:
+        return []
+    var out: List[Int] = [h.ty(T_BOOL), n.a, n.b]
+    for a in shrink_type(h, n.a):
+        out.append(h.ty(T_FUN, a, n.b))
+    for b in shrink_type(h, n.b):
+        out.append(h.ty(T_FUN, n.a, b))
+    return out^
+
+
+def shrink_expr(mut h: LHeap, e: Int) -> List[Int]:
+    """Smaller terms (not all well typed: the property discards those):
+    a body or an operand, the term with one part shrunk, and a smaller
+    beta reduction."""
+    var n = h.exprs[e]
+    var out = List[Int]()
+    if n.tag == VAR:
+        for k in _shrink_int(n.n):
+            out.append(h.ex(VAR, k))
+    elif n.tag == BOOL:
+        if n.n == 1:
+            out.append(h.ex(BOOL, 0))
+    elif n.tag == ABS:
+        out.append(n.a)
+        for t in shrink_type(h, n.ty):
+            out.append(h.ex(ABS, ty=t, a=n.a))
+        for b in shrink_expr(h, n.a):
+            out.append(h.ex(ABS, ty=n.ty, a=b))
+    else:
+        out.append(n.a)
+        out.append(n.b)
+        for f in shrink_expr(h, n.a):
+            out.append(h.ex(APP, a=f, b=n.b))
+        for x in shrink_expr(h, n.b):
+            out.append(h.ex(APP, a=n.a, b=x))
+        var f = h.exprs[n.a]
+        if f.tag == ABS:
+            # a beta reduction, if it is smaller (it copies the operand
+            # to each use of the variable)
+            var r = subst_top(h, 0, n.b, f.a)
+            if expr_size(h, r) < expr_size(h, e):
+                out.append(r)
+    return out^
+
+
+def type_size(h: LHeap, t: Int) -> Int:
+    var n = h.types[t]
+    if n.tag == T_BOOL:
+        return 1
+    return 1 + type_size(h, n.a) + type_size(h, n.b)
+
+
+def expr_size(h: LHeap, e: Int) -> Int:
+    """Constructors in the term, its types' included."""
+    var n = h.exprs[e]
+    if n.tag == VAR or n.tag == BOOL:
+        return 1
+    if n.tag == ABS:
+        return 1 + type_size(h, n.ty) + expr_size(h, n.a)
+    return 1 + expr_size(h, n.a) + expr_size(h, n.b)
+
+
 # ---- the workload
 
 
@@ -537,6 +618,21 @@ struct Stlc(Workload):
         else:
             a.expr = typed_expr(a.heap, data, 5)
         return a^
+
+    @staticmethod
+    def size(args: StlcArgs) raises -> Int:
+        return expr_size(args.heap, args.expr)
+
+    @staticmethod
+    def shrink(args: StlcArgs) raises -> List[StlcArgs]:
+        var h = args.heap.copy()
+        var out = List[StlcArgs]()
+        for e in shrink_expr(h, args.expr):
+            var a = StlcArgs()
+            a.heap = h.copy()
+            a.expr = e
+            out.append(a^)
+        return out^
 
     @staticmethod
     def parse(property: Int, witness: String) raises -> StlcArgs:

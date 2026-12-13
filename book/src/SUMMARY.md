@@ -26,6 +26,7 @@
 - [Generate functions](how-to/functions.md)
 - [Guide the search with targets](how-to/targeting.md)
 - [Test expensive code with fewer inputs](how-to/thinning.md)
+- [Shrink with a function of your own](how-to/shrinking.md)
 - [Suppress a health check](how-to/suppress-healthchecks.md)
 - [Debug a failing test](how-to/debugging.md)
 - [Test code that crashes](how-to/crashes.md)

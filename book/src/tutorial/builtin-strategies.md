@@ -137,6 +137,7 @@ them.
 | `shared(s, key=)` | one value per test case, shared by every draw |
 | `boxed(s)` | the same values, as a `BoxedStrategy[T]` |
 | `thinned(s)` | values from `s`, picked for new combinations of constructors |
+| `with_shrinker(s, f)` | values from `s`, shrunk further with `f(value) -> List[simpler values]` |
 
 ## Types
 

@@ -206,12 +206,12 @@ pool_runner(test, settings, HeapPool(nearly_red_black, energy=100), 10.0)
   `thinned(s, candidates, strength)`, not a runner-level policy, so that
   every runner gets it; built (see `docs/thinning.md`). A kit runner
   that only calls `generate()` thins every test case.
-- **Value-level shrinking:**
-  `session.shrink(failure, candidates=f)`, where `f(failure) -> List[Choices]`
-  proposes smaller choice sequences (the paper's external shrinker).
-  The integrated shrink runs first, then the candidates are tried
-  greedily until none shrinks. It works on choices, so the result can
-  still be saved to the database.
+- **Value-level shrinking:** built 2026-12-12 as a strategy too,
+  `with_shrinker(s, f)` with `f(value) -> List[value]`, rather than a
+  `session.shrink(failure, candidates=...)` hook over choices: a value
+  shrinker can't name the choices that make a value, and a strategy
+  reaches every runner. `Session.shrink` and `report` run it after the
+  integrated shrink; see `docs/value-shrinking.md`.
 
 ## Plan of work
 

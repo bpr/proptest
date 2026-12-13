@@ -326,6 +326,22 @@ Only generation changes: the test case draws just the value picked, so a
 failure replays and shrinks as it would without thinning. See [Test
 expensive code with fewer inputs](../how-to/thinning.md).
 
+### `with_shrinker`
+
+```mojo-sig
+with_shrinker(strategy: S, shrink: def(S.Value) raises -> List[S.Value]) -> WithShrinker[S, F]
+```
+
+Values from `strategy`, which shrink further with `shrink`, a function
+from a value to simpler values, most promising first (QuickCheck's
+`shrink`, Hedgehog's `Gen.shrink`). After the integrated shrinker, the
+value is replaced by the first candidate that still fails the same way,
+and so on until none does (at most `Settings.max_shrinks` steps). Each
+step is recorded among the test case's choices, so the shrunk value
+replays and is saved to the database. The test runs on each candidate
+as it is, not through `strategy`. See [Shrink with a function of your
+own](../how-to/shrinking.md).
+
 ### `boxed`
 
 ```mojo-sig

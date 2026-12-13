@@ -252,6 +252,8 @@ def shrink_and_replay(
                     sh.shrink()
                     if settings.verbosity >= Verbosity.debug:
                         sh.report_pass_statistics()
+                    sh.any_origin = False
+                    sh.shrink_values()
                 # explain the bug the shrinking ended on
                 sh.any_origin = False
                 if sh.origin != origin:
@@ -270,6 +272,7 @@ def shrink_and_replay(
             var best = sh.target
             var comments = sh.arg_comments.copy()
             var explain_note = sh.explain_note
+            var value_shrunk = sh.took_value_steps()
             report.shrinks += sh.shrinks
             runner = sh^.release()
             if len(comments) > 0:
@@ -278,7 +281,8 @@ def shrink_and_replay(
                     runner.explain_notes[origin] = explain_note
             # shrinking may have found a simpler example with this origin
             # (but comments from explain only apply to the shrink target)
-            if origin in runner.arg_comments:
+            # (and a value-level shrink sorts above the integrated one)
+            if origin in runner.arg_comments or value_shrunk:
                 runner.interesting[origin] = best
             elif origin in runner.interesting:
                 var cur = runner.interesting[origin]

@@ -228,5 +228,15 @@ the typed ones, whose inputs are mostly rejected, it helps only under
 `run_test` (BST 0.70; strength 3 solves all 20 STLC tasks), and costs
 1.4 to 2.4 times the test cases when every test case is thinned.
 
+### Shrinking
+
+`pixi run etna shrink stlc bespoke|typed 10 10 1` compares the shrunk
+sizes of the failures a QuickCheck loop finds, shrunk by the integrated
+shrinker alone and with `with_shrinker` and a term shrinker (the
+paper's Section 6.4). With the bespoke generator, terms shrink from 27.0
+constructors to 10.2 with the integrated shrinker and to 8.8 with
+values; with the typed one, from 13.8 to 9.3 and 9.2. Details in
+`docs/value-shrinking.md`.
+
 The raw output of these runs isn't kept in the repository; rerun the
 commands, redirecting to a file, to see each task's line.

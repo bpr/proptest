@@ -58,6 +58,18 @@ trait Workload:
         ...
 
     @staticmethod
+    def size(args: Self.Args) raises -> Int:
+        """The size of the inputs, for comparing shrinkers (`etna
+        shrink`)."""
+        raise Error(String(Self.name(), ": no size or shrinker"))
+
+    @staticmethod
+    def shrink(args: Self.Args) raises -> List[Self.Args]:
+        """Smaller inputs, most promising first: a value-level shrinker
+        (for `with_shrinker`)."""
+        raise Error(String(Self.name(), ": no size or shrinker"))
+
+    @staticmethod
     def parse(property: Int, witness: String) raises -> Self.Args:
         """The property's inputs, read from a witness."""
         ...

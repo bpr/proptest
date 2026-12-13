@@ -1276,6 +1276,25 @@ from QuickCover:
   not only those of exactly `strength`.
 See `docs/thinning.md`.
 
+### 3.14 Value-level shrinking (not in Hypothesis)
+
+`with_shrinker(s, f)` gives a strategy's values a shrink function, as
+QuickCheck's `shrink` and Hedgehog's `Gen.shrink` do; Hypothesis has
+only integrated shrinking. It comes from "Programmable Property-Based
+Testing" (Keles et al., ICFP 2026), whose runners can use an external
+shrinker instead of an integrated one. Here the two are combined:
+- The integrated shrinker runs first, then `Shrinker.shrink_values`
+  takes QuickCheck-style greedy steps: the first candidate that fails
+  with the same origin replaces the value.
+- A step is recorded in the choices, as a boolean (generated false with
+  probability 1 - 10^-18) and a candidate index, so the shrunk value
+  replays and is saved to the database like any failure. Its choices
+  sort above the integrated shrinker's result, so the report keeps the
+  shrinker's target when it holds a step, rather than the simplest
+  choices seen for the origin.
+- The steps count toward `max_shrinks` and the shrinking time limit.
+See `docs/value-shrinking.md`.
+
 ## 4. What is practical to port
 
 Grouped by what stands in the way.

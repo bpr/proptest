@@ -139,6 +139,12 @@ comptime FILTER_LABEL: UInt64 = 0x66696C746572
 comptime ONE_OF_LABEL: UInt64 = 0x6F6E655F6F66
 comptime SAMPLE_LABEL: UInt64 = 0x73616D706C65
 comptime UNIQUE_LABEL: UInt64 = 0x756E69717565
+comptime SHRINK_STEPS_LABEL: UInt64 = 0x736872696E6B73  # "shrinks"
+"""The span of a `with_shrinker` draw's shrink steps, which
+`Shrinker.shrink_values` looks for."""
+comptime SHRINK_STEP_P: Float64 = 1e-18
+"""The probability of generating a shrink step: never, in practice, but
+the shrinker can replay one."""
 
 
 struct Span(Copyable, Writable):
