@@ -248,6 +248,44 @@ def _candidate_count(r: Result, s: Int, k: Int) -> Int:
     return Int(node.constraints.max_value) + 1
 
 
+def _passed_varying(
+    seen_passing: List[Result],
+    choices: List[ChoiceValue],
+    k: Int,
+    start: Int,
+    end: Int,
+) -> Bool:
+    """Whether one of `seen_passing` differs from `choices` only in
+    argument `k`, which spans `start:end` in `choices`: its argument `k`
+    starts at `start`, and the choices before and after it are those of
+    `choices`.
+
+    Hypothesis checks only the prefix and suffix, but with
+    variable-length arguments a test case that varied other arguments too
+    can share both (a list's final `False` is a suffix of many)."""
+    var suffix = len(choices) - end
+    for r in seen_passing:
+        ref seen = r[]
+        if k >= len(seen.arg_spans):
+            continue
+        ref sp = seen.spans[seen.arg_spans[k]]
+        if sp.start != start or len(seen.nodes) - sp.end != suffix:
+            continue
+        var same = True
+        for i in range(start):
+            if not (seen.nodes[i].value == choices[i]):
+                same = False
+                break
+        if same:
+            for i in range(suffix):
+                if not (seen.nodes[sp.end + i].value == choices[end + i]):
+                    same = False
+                    break
+        if same:
+            return True
+    return False
+
+
 struct Shrinker(Movable):
     """Shrinks one failing example. Owns the runner while it works; take it
     back with `release()`."""
@@ -269,6 +307,12 @@ struct Shrinker(Movable):
     var max_shrinks: Int
     var stalled: Bool
     """Shrinking stopped early (stalled or hit a limit), so don't explain."""
+    var stop_reason: String
+    """Why shrinking stopped early, for the debug statistics (empty at a
+    fixed point)."""
+    var hit_max_shrinks: Bool
+    """Shrinking stopped at `max_shrinks`, so the target may be far from
+    minimal (the report says so)."""
     var arg_comments: Dict[Int, String]
     """Explain-phase comments, by argument number."""
     var explain_note: String
@@ -327,6 +371,8 @@ struct Shrinker(Movable):
         self.last_checked_nodes = target[].nodes.copy()
         self.start_ns = perf_counter_ns()
         self.stalled = False
+        self.stop_reason = String()
+        self.hit_max_shrinks = False
         self.arg_comments = Dict[Int, String]()
         self.explain_note = String()
         self.tried = List[Set[Int]]()
@@ -377,20 +423,36 @@ struct Shrinker(Movable):
 
     def check_calls(mut self) raises:
         if self.calls() - self.calls_at_last_shrink >= self.max_stall:
+            self.stop_reason = String(
+                "made ", self.max_stall, " calls without shrinking"
+            )
             raise Error(STOP_SHRINKING)
         if self.shrinks >= self.max_shrinks:
+            self.stop_reason = String(
+                "shrank ", self.max_shrinks, " times (Settings.max_shrinks)"
+            )
+            self.hit_max_shrinks = True
             raise Error(STOP_SHRINKING)
         if self.call_limit >= 0 and self.calls() >= self.call_limit:
+            self.stop_reason = String(
+                "made ", self.call_limit, " calls (its call limit)"
+            )
             raise Error(STOP_SHRINKING)
         var finish = self.runner.finish_shrinking_ns
         if finish >= 0:
             # the run's shrink phase has one limit for all its failures
             if perf_counter_ns() > finish:
                 self.runner.shrink_time_exceeded = True
+                self.stop_reason = String(
+                    "took more than ", MAX_SHRINKING_SECONDS, " seconds"
+                )
                 raise Error(STOP_SHRINKING)
         elif (perf_counter_ns() - self.start_ns) > Int(
             MAX_SHRINKING_SECONDS
         ) * 1_000_000_000:
+            self.stop_reason = String(
+                "took more than ", MAX_SHRINKING_SECONDS, " seconds"
+            )
             raise Error(STOP_SHRINKING)
 
     def update_target(mut self, r: Result):
@@ -605,8 +667,10 @@ struct Shrinker(Movable):
         its choices: first with the choices of other arguments of the same
         shape (so `assert a != b` isn't misreported), then randomly. If 100
         variations fail in the same way, the argument gets the comment "or
-        any other generated value"; one passing variation rules it out.
-        Finally, if several arguments got comments, check whether they can
+        any other generated value"; one passing variation rules it out, and
+        so does a passing test case already in the runner's cache (seen
+        while generating or shrinking) that differs from the target only
+        in that argument. Finally, if several arguments got comments, check whether they can
         all vary together.
 
         With slow test cases and `Settings(workers=k)`, variations run `k`
@@ -640,6 +704,22 @@ struct Shrinker(Movable):
             ):
                 order.swap_elements(b, b - 1)
                 b -= 1
+        # passing test cases already run that share the choices before the
+        # first argument (Hypothesis's `passing_choice_sequences`)
+        var first_start = len(choices)
+        for k in range(n_args):
+            first_start = min(first_start, starts[k])
+        var seen_passing = List[Result]()
+        for r in self.runner.cache.values():
+            if r[].status != Status.VALID or len(r[].nodes) < first_start:
+                continue
+            var same_prefix = True
+            for i in range(first_start):
+                if not (r[].nodes[i].value == choices[i]):
+                    same_prefix = False
+                    break
+            if same_prefix:
+                seen_passing.append(r)
         var chunks = Dict[Int, List[List[ChoiceValue]]]()
         for k in order:
             var start = starts[k]
@@ -649,6 +729,9 @@ struct Shrinker(Movable):
                 if not nodes[i].was_forced:
                     all_forced = False
             if all_forced:
+                continue
+            # the test already passed with this argument varied
+            if _passed_varying(seen_passing, choices, k, start, end):
                 continue
             var inside_commented = False
             for c in self.arg_comments.keys():
@@ -1297,7 +1380,14 @@ struct Shrinker(Movable):
         per target, and it gives up its turn once it shrinks the target
         (what it found is an arbitrary point that the other passes finish
         cheaply). It never runs in `parallel_step`, whose processes would
-        draw the same random continuations."""
+        draw the same random continuations.
+
+        lower_and_bump also gives up its turn once it shrinks the target,
+        unlike libhegel, where each pass is one sweep per round anyway.
+        Each of its shrinks lowers a choice by one step at most, so a pass
+        that kept its turn could spend all of `max_shrinks` creeping down
+        one step at a time, when minimize_individual_choices, given a turn,
+        would finish the job in a few calls."""
         var passes: List[Int] = [DELETE_SPANS, 8]
         for p in range(0, DELETE_SPANS):
             if p != 8:
@@ -1332,6 +1422,8 @@ struct Shrinker(Movable):
                             break
                         any_ran = True
                         if prev != self.target[].id:
+                            if p == LOWER_AND_BUMP:
+                                break
                             failures = 0
                         elif initial_calls != self.calls():
                             max_calls_per_failing_step = max(
@@ -1342,7 +1434,9 @@ struct Shrinker(Movable):
                     if not self.step(p, failures >= 10):
                         break
                     any_ran = True
-                    if p == MUTATE_AND_SHRINK and prev != self.target[].id:
+                    if (
+                        p == MUTATE_AND_SHRINK or p == LOWER_AND_BUMP
+                    ) and prev != self.target[].id:
                         break
                     if initial_calls != self.calls():
                         if prev != self.target[].id:
@@ -1377,6 +1471,8 @@ struct Shrinker(Movable):
                 " shrank",
             )
         )
+        if self.stop_reason.byte_length() > 0:
+            print(String("  shrinking stopped early: it ", self.stop_reason))
         if self.parallel_rounds > 0:
             print(
                 String(
@@ -2309,7 +2405,8 @@ struct Shrinker(Movable):
         lower `k` to the smallest value that does. libhegel's pass also
         tries the lowering alone and with everything after it zeroed;
         minimize_individual_choices and try_trivial_spans already do that
-        here."""
+        here, which is why `greedy_shrink` ends this pass's turn after each
+        shrink: the other passes get a turn to finish what it started."""
         var nodes = self.nodes()
         if i >= len(nodes):
             return

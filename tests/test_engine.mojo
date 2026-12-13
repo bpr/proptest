@@ -234,6 +234,31 @@ def test_an_exact_database_replay_is_not_shrunk_again() raises:
     _clear(db, key)
 
 
+def test_a_shrink_cut_short_by_max_shrinks_is_reported_and_resumed() raises:
+    # the report says the example may not be minimal, the run's exit reason
+    # is Hypothesis's, and the example isn't marked shrunk, so the next run
+    # shrinks it further instead of replaying it as final
+    var path = String(".proptest/test-db-", getenv("USER", "x"))
+    var key = String("test_a_shrink_cut_short_by_max_shrinks")
+    var db = ExampleDatabase(path)
+    _clear(db, key)
+    var minimal: List[ChoiceValue] = [ChoiceValue(integer=Int128(12346))]
+    var first = run_test(
+        _big, Settings(database=path, database_key=key, max_shrinks=2), key
+    )
+    assert_equal(first.shrinks, 2)
+    assert_equal(first.exit_reason, "shrunk example 2 times")
+    var notes = "\n".join(first.failures[0][].notes)
+    assert_true(
+        "# Shrinking stopped after 2 shrinks (Settings.max_shrinks)" in notes,
+        notes,
+    )
+    var second = run_test(_big, Settings(database=path, database_key=key), key)
+    assert_true(second.failures[0][].choices() == minimal, second.errors[0])
+    assert_false("Shrinking stopped" in "\n".join(second.failures[0][].notes))
+    _clear(db, key)
+
+
 def _clear(mut db: ExampleDatabase, key: String):
     for k in [key, key + ".shrunk"]:
         for c in db.fetch(k):
@@ -468,6 +493,34 @@ def test_explain_does_not_mark_compared_arguments() raises:
         msg = String(e)
     assert_true("given(0, 0)" in msg, msg)
     assert_false("or any other" in msg, msg)
+
+
+def test_explain_does_not_mark_an_argument_seen_passing() raises:
+    # Only count = 0 passes (with no noise), so random variation of count
+    # rarely passes; but the shrinker ran count = 0 on its way to 1, so
+    # count may not be marked. stride really is free. On these seeds,
+    # count was marked before explain checked the test cases already run.
+    def prop(count: Int, stride: Int, noise: List[Bool]) raises:
+        var threshold = 50000 if len(noise) > 0 else 1
+        if count >= threshold:
+            fail("count reached the threshold")
+
+    for seed in [4, 16, 18]:
+
+        def run() raises {seed}:
+            given(
+                integers(0, 100000),
+                integers(1, 50),
+                lists(booleans(), min_size=0, max_size=5),
+                prop,
+                Settings(database=None, seed=UInt64(seed)),
+            )
+
+        var msg = expect_failure(run)
+        assert_true(
+            "        1,\n        1,  # or any other generated value\n" in msg,
+            msg,
+        )
 
 
 def test_explain_in_given_data() raises:

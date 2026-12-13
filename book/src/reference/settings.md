@@ -41,7 +41,7 @@ Settings(
 | `report_multiple_bugs` | Report every distinct failure found, rather than just one. |
 | `suppress_health_check` | Health checks not to run. |
 | `stateful_step_count` | The maximum number of steps in a state machine program. |
-| `max_shrinks` | Stop shrinking after this many successful shrinks. |
+| `max_shrinks` | Stop shrinking after this many successful shrinks. The report then says the example may not be minimal, and the next run (with the database on) shrinks it further. |
 | `print_blob` | Include a `reproduce=` blob in failure reports. |
 | `deadline` | Fail a test case whose body (not counting data generation) takes longer than this many milliseconds. `None` disables it. In stateful tests it applies to each step. |
 | `reproduce` | A blob from a failure report: replay exactly that test case, without searching or shrinking (Hypothesis's `@reproduce_failure`). |

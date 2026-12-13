@@ -463,6 +463,17 @@ heap.
     ends the whole run at once.
   - The Pareto front's shrinking (below) keeps a 300-second limit of
     its own.
+- **Shrinking cut short by `max_shrinks` is reported.** As in
+  Hypothesis, the run's exit reason becomes "shrunk example 500 times",
+  and `show_statistics` prints it ("Stopped because ..."). proptest also
+  adds a line to the failure report, "Shrinking stopped after 500 shrinks
+  (Settings.max_shrinks), so this example may not be minimal", and, as
+  when the time runs out, doesn't mark the saved failure as shrunk, so
+  the next run shrinks it further. Hypothesis says so only in its
+  statistics, and replays a saved failure through its usual shrinking
+  anyway. At debug verbosity, the shrink pass statistics end with why
+  shrinking stopped, when it stopped early (a stall, `max_shrinks` or the
+  time limit).
 - **The test case size limit is a setting**, `max_test_case_size`
   (after libhegel's `unbounded_choices`). Hypothesis's `BUFFER_SIZE`
   (8192, in the units of its `choice_size`: about 900 floats) is a
@@ -652,7 +663,18 @@ libhegel, the Rust Conjecture by Hypothesis's developers
   libhegel's, it doesn't also try the lowering alone (with a descent) or
   with every later choice zeroed, which `minimize_individual_choices`
   and `try_trivial_spans` already do, and floats and unbounded integers
-  have no least simple value to jump to.
+  have no least simple value to jump to. It also gives up its turn once
+  it shrinks the target, as `mutate_and_shrink` does (libhegel runs each
+  pass as one sweep per round, so the question doesn't arise there).
+  Each of its shrinks lowers a choice by one step at most, so keeping
+  its turn let it creep: in a model-based test whose shrinking reached
+  `[insert_many(0, 968, 3), range(...)]`, it lowered `count` one step
+  per shrink until `max_shrinks` (500) ran out, where
+  `minimize_individual_choices`, given a turn, takes it to 1 in a few
+  calls. Over 60 seeds of that test (a sorted set whose `range()`
+  includes an excluded end), 10 stopped with `count` near 500 before
+  and 1 after, at a real local minimum (`tests/test_commands.mojo`,
+  `test_lower_and_bump_does_not_creep_to_max_shrinks`).
 - **`mutate_and_shrink`** (libhegel's pass of the same name). Switching
   a branch can need several later choices changed at once, which no
   other pass does: with `k` in [0, 3] choosing whether `x` is drawn from
@@ -784,10 +806,18 @@ test.
   not arguments, so the phase is switched off for
   `run_state_machine_as_test`, where it would only cost time (every rule
   argument is a top-level draw).
-- Hypothesis skips the experiments when a passing test case seen during
-  shrinking already settles them (`passing_choice_sequences`); proptest
-  always runs them, which costs a few hundred extra calls per failure but
-  gives the same answers.
+- Hypothesis skips an argument when a passing test case seen while
+  generating or shrinking already settles it (`passing_choice_sequences`):
+  one with the same choices before and after the argument. proptest does
+  too, looking through the runner's result cache, but it also requires
+  the passing test case's own argument span to start and end where the
+  differing choices do. Hypothesis's prefix-and-suffix check alone
+  matches test cases that varied a later variable-length argument as
+  well (many lists end with the same `False`), and so skips arguments
+  that really are free. Without the check, random variation rarely
+  finds the one value that passes: with `count` passing only at 0, 6 of
+  30 seeds marked it "or any other generated value"
+  (`test_explain_does_not_mark_an_argument_seen_passing`).
 
 Turn it off with `Phases(explain=False)`.
 

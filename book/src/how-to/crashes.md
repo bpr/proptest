@@ -54,6 +54,11 @@ reports, failed `debug_assert` messages (which go to stdout), and anything
 the test prints. The final replay of each shrunk failure shows it, so you
 see one report, for the minimal example.
 
+A `fork()` per test case is slow next to a test case that takes
+microseconds: in one model-based test suite, tests that ran in about 20
+ms took 7 to 9 seconds each with `fork=True`. Leave it off by default
+and turn it on, with `PROPTEST_FORK=1`, when a test crashes.
+
 ## `timeout`
 
 `Settings(timeout=ms)` kills a test case that runs longer than `ms`

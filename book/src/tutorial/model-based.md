@@ -331,6 +331,19 @@ picks. Shrinking can then stop a step or two short of minimal. When
 rejections would be rare, drawing the value directly (`integers(0, 9)`)
 and rejecting invalid ones with `precondition` shrinks better.
 
+## Reaching deep states
+
+Programs are generated like lists, which average only a few elements,
+and most commands change the system by about one element. So a program
+rarely builds a large state: a test of a B-tree with three keys per
+node and up to 200 commands seldom got past a tree of height 2. A bulk
+command with a drawn count fixes that, for example
+`InsertMany(start, count, stride)`, which inserts `count` keys
+`start, start + stride, ...`: with it, most steps of the same test ran
+on trees of height 2 to 4. Bulk commands still shrink well, since the
+shrinker lowers `count` like any other integer: a failure that needs one
+key ends up with `count` 1 or 2.
+
 ## Compared with state machines
 
 Model-based testing and `TypedStateMachine` can express the same tests.

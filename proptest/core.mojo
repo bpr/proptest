@@ -222,6 +222,8 @@ def shrink_and_replay(
                 "; shrinking",
             )
         )
+    # notes for the report: shrinking stopped at max_shrinks, by origin
+    var shrink_notes = Dict[String, String]()
     if settings.phases.shrink:
         # one time limit for shrinking all the failures, as in Hypothesis
         runner.finish_shrinking_ns = (
@@ -245,6 +247,7 @@ def shrink_and_replay(
             var target = runner.interesting[origin]
             var sh = Shrinker(runner^, target)
             sh.any_origin = not settings.report_multiple_bugs
+            var hit_max_shrinks = False
             try:
                 # an exact replay from the database was shrunk by an
                 # earlier run; explain it again, so the report is the same
@@ -254,6 +257,7 @@ def shrink_and_replay(
                         sh.report_pass_statistics()
                     sh.any_origin = False
                     sh.shrink_values()
+                    hit_max_shrinks = sh.hit_max_shrinks
                 # explain the bug the shrinking ended on
                 sh.any_origin = False
                 if sh.origin != origin:
@@ -275,6 +279,18 @@ def shrink_and_replay(
             var value_shrunk = sh.took_value_steps()
             report.shrinks += sh.shrinks
             runner = sh^.release()
+            if hit_max_shrinks:
+                # as Hypothesis's ExitReason.max_shrinks
+                runner.exit_reason = String(
+                    "shrunk example ", settings.max_shrinks, " times"
+                )
+                shrink_notes[origin] = String(
+                    "Shrinking stopped after ",
+                    settings.max_shrinks,
+                    " shrinks (Settings.max_shrinks), so this example may",
+                    " not be minimal. With the example database on,",
+                    " rerunning the test resumes shrinking from it.",
+                )
             if len(comments) > 0:
                 runner.arg_comments[origin] = comments^
                 if explain_note.byte_length() > 0:
@@ -317,7 +333,11 @@ def shrink_and_replay(
         var origin = runner.origins[k]
         var final_result = runner.interesting[origin]
         var choices = final_result[].choices()
-        if settings.phases.shrink and not runner.shrink_time_exceeded:
+        if (
+            settings.phases.shrink
+            and not runner.shrink_time_exceeded
+            and origin not in shrink_notes
+        ):
             runner.save_shrunk(choices)
         elif runner.db and runner.db_key.byte_length() > 0:
             runner.db.value().save(runner.db_key, choices)
@@ -329,6 +349,8 @@ def shrink_and_replay(
         var msg = runner.execute(data)
         if origin in runner.explain_notes:
             data.notes.append(String("# ", runner.explain_notes[origin]))
+        if origin in shrink_notes:
+            data.notes.append(String("# ", shrink_notes[origin]))
         var r = Result(data.as_result())
         if r[].status != Status.INTERESTING and runner.interesting_errors[
             origin
@@ -367,6 +389,14 @@ def shrink_and_replay(
     )
 
 
+def _exit_reason_text(reason: String, settings: Settings) -> String:
+    """`reason` as Hypothesis's statistics put it ("Stopped because
+    settings.max_examples=100")."""
+    if reason == "max_examples":
+        return String("Settings.max_examples=", settings.max_examples)
+    return reason
+
+
 def _report_statistics(
     mut report: RunReport,
     stats: Statistics,
@@ -379,6 +409,13 @@ def _report_statistics(
     report.statistics = stats.copy()
     if settings.show_statistics or settings.verbosity >= Verbosity.verbose:
         print(String("proptest statistics for ", name, ":\n", stats), end="")
+        if report.exit_reason.byte_length() > 0:
+            print(
+                String(
+                    "  - Stopped because ",
+                    _exit_reason_text(report.exit_reason, settings),
+                )
+            )
     if len(stats.cover_order) == 0 or len(report.failures) > 0:
         return
     if settings.check_coverage:
