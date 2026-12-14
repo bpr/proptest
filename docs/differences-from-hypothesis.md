@@ -1055,6 +1055,16 @@ the same table at run time from `unicodedata` and caches it on disk.
   so when the final replay of a failure fails with a different origin,
   the report says so and gives the original error (Hypothesis reports the
   new error alone); such a failure may not have been shrunk.
+- **A hint when a test case crashes outside fork mode** (not in
+  Hypothesis, which has no fork mode): while a test case runs in-process,
+  a handler for SIGSEGV, SIGBUS, SIGILL, SIGABRT, SIGFPE and SIGTRAP
+  writes which test crashed and the command to rerun it in fork mode with
+  the same seed (`PROPTEST_FORK=1 PROPTEST_SEED=n`), then restores the
+  handlers it replaced and raises the signal again, so the Mojo runtime
+  still prints its stack trace. Nothing is saved to the database: the
+  handler makes only async-signal-safe calls, and the rerun with the same
+  seed reaches the same test case. Mojo has no globals, so the handler
+  finds its message through the stdlib's private `_Global`.
 - **`Settings(workers=k)`** (not in Hypothesis; after QuickerCheck,
   Krook et al., IFL 2023): the generate and target phases run in `k`
   `fork()`ed workers, each with a seed drawn from the run's seed and a

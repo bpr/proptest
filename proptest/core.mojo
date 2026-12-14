@@ -45,6 +45,7 @@ from proptest.internal.statistics import (
     COVERAGE_INSUFFICIENT,
 )
 from proptest.internal.shrinker import Shrinker
+from proptest.internal.crash import crash_hint
 from proptest.internal.choice import ChoiceValue, sort_key_less
 from std.memory import ArcPointer
 from proptest.internal.provider import Provider, Constants
@@ -121,6 +122,8 @@ def run_test[
     var runner = ConjectureRunner(TestFunction(test_fn^), settings)
     var report = RunReport()
     report.seed = runner.seed
+    if not settings.forks():
+        runner.crash_flag = crash_hint(name, runner.seed)
     if settings.reproduce:
         # Replay exactly one example; no search, no shrinking.
         var choices = decode_blob(settings.reproduce.value())

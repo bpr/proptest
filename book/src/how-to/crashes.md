@@ -5,6 +5,18 @@ process, and proptest with it: you see the crash, but not the input that
 caused it, and nothing is shrunk. Code that uses raw pointers fails this
 way more often than it raises.
 
+When that happens, proptest names the test that crashed and says how to
+run it again:
+
+```text
+proptest: the test at crash.mojo:15:14 crashed (SIGSEGV) while running a test case. To find and shrink the crash, run it again in fork mode, with the same seed:
+
+    PROPTEST_FORK=1 PROPTEST_SEED=897833236591573709
+```
+
+The same seed makes the same test cases, so the rerun reaches the one
+that crashed, this time in a child process.
+
 ## `fork=True`
 
 With `Settings(fork=True)`, each test case runs in a child process. A

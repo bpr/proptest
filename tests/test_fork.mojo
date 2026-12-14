@@ -4,10 +4,16 @@
 
 from std.benchmark import keep
 from std.ffi import external_call
-from std.os import abort, setenv, unsetenv
+from std.os import abort, getenv, makedirs, remove, setenv, unsetenv
 from std.testing import TestSuite, assert_equal, assert_true, assert_false
 
 from proptest import *
+from proptest.internal.fork import (
+    exit_child,
+    fork_process,
+    term_signal,
+    wait_process,
+)
 
 
 def crash(sig: Int):
@@ -209,6 +215,43 @@ def test_the_environment_turns_fork_on() raises:
         Settings(timeout=9.0).with_env_overrides().timeout.value(), 9.0
     )
     _ = unsetenv("PROPTEST_TIMEOUT")
+
+
+def test_a_crash_outside_fork_mode_says_how_to_find_it() raises:
+    """Without fork, a crash kills the process; a signal handler names the
+    test and the seed to rerun it with in fork mode first. The crash runs
+    in a child process, with its stderr sent to a file."""
+    makedirs(".proptest", exist_ok=True)
+    var path = String(".proptest/crash-hint-", getenv("USER", "x"))
+    with open(path, "w") as f:
+        f.write("")
+    var pid = fork_process()
+    if pid == 0:
+        var fd = external_call["open", Int32, num_fixed_args=2](
+            path.as_c_string_span(), Int32(1), Int32(0)
+        )  # O_WRONLY
+        _ = external_call["dup2", Int32](fd, Int32(1))
+        _ = external_call["dup2", Int32](fd, Int32(2))
+
+        def prop(x: Int) raises:
+            if x >= 1000:
+                crash(11)
+
+        try:
+            given(integers(), prop, Settings(database=None, seed=UInt64(1234)))
+        except:
+            pass
+        exit_child(0)
+    var status = wait_process(pid)
+    var out: String
+    with open(path, "r") as f:
+        out = f.read()
+    remove(path)
+    assert_equal(term_signal(status), 11, out)
+    assert_true("proptest: the test at " in out, out)
+    assert_true("test_fork.mojo:" in out, out)
+    assert_true("crashed (SIGSEGV) while running a test case" in out, out)
+    assert_true("    PROPTEST_FORK=1 PROPTEST_SEED=1234\n" in out, out)
 
 
 def main() raises:

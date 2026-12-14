@@ -87,6 +87,11 @@ and RapidCheck (see `docs/ideas.md`).
   parent rebuilds the test case from the log, so a crash is a shrinkable
   failure. Validate anything read from the log: the child may have
   corrupted its memory.
+- Without fork, `internal/crash.mojo` installs a handler for fatal
+  signals that names the crashing test and the seed to rerun it with in
+  fork mode. It keeps its state in the stdlib's private `_Global` (Mojo
+  has no globals); `ConjectureRunner.crash_flag` marks when a test case
+  is running. The handler must make only async-signal-safe calls.
 
 ### Control flow
 - `ConjectureData.mark_*` sets `status`, freezes, and raises `Error(STOP_TEST)`.

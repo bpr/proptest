@@ -300,6 +300,9 @@ struct ConjectureRunner(Movable):
     var last_error: String
     """The error message of the last test case `test_function` ran (empty
     if it didn't fail)."""
+    var crash_flag: Int
+    """If not 0, the address of the flag that tells the crash handler a
+    test case is running in this process (see `internal/crash.mojo`)."""
 
     def __init__[
         F: def(mut ConjectureData) raises
@@ -383,6 +386,7 @@ struct ConjectureRunner(Movable):
         self.stop_seen_at = -1
         self.call_log = 0
         self.call_log_id = -1
+        self.crash_flag = 0
         self.last_error = String()
 
     # ===------------------------------------------------------------------=== #
@@ -536,6 +540,10 @@ struct ConjectureRunner(Movable):
     def _execute_here(mut self, mut data: ConjectureData) -> String:
         """`execute`, in this process."""
         var error_msg = String()
+        var was_running = 0  # a test case that runs a test of its own
+        if self.crash_flag != 0:
+            was_running = _Flag(unsafe_from_address=self.crash_flag)[]
+            _Flag(unsafe_from_address=self.crash_flag)[] = 1
         try:
             self.test_fn(data)
         except e:
@@ -550,6 +558,8 @@ struct ConjectureRunner(Movable):
                 error_msg = String(e)
                 data.status = Status.INTERESTING
                 data.interesting_origin = interesting_origin(error_msg)
+        if self.crash_flag != 0:
+            _Flag(unsafe_from_address=self.crash_flag)[] = was_running
         data.freeze()
         return error_msg^
 
