@@ -66,7 +66,7 @@ from proptest.settings import (
     HealthCheck,
     Confidence,
 )
-from proptest.internal.statistics import Statistics
+from proptest.internal.statistics import Statistics, Measure
 from proptest.internal.engine import RunReport
 from proptest.database import ExampleDatabase
 from proptest.internal.data import ConjectureData, Status
@@ -94,6 +94,7 @@ from proptest.strategies.core import (
     filter_map,
     cover,
     tabulate,
+    measure,
     flatmap,
     composite,
     lists,
@@ -130,6 +131,7 @@ from proptest.strategies.core import (
     WithShrinker,
     Covered,
     Tabulated,
+    Measured,
     FlatMapped,
     Composite,
     Lists,

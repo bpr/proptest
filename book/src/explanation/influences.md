@@ -65,6 +65,11 @@ ghostwriter).
   (`gen::apply`), weighted **`sampled_from`** (`gen::weightedElement`),
   and **`before_minimal_test_case`** (`rc::beforeMinimalTestCase`).
 
+## PropEr
+
+- **`measure`**, which summarizes a number recorded in each test case in
+  the run's statistics.
+
 ## What wasn't borrowed
 
 Some ideas from these libraries don't fit Conjecture:

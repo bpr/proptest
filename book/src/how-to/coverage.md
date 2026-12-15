@@ -87,5 +87,6 @@ filter's false positive rate: see
 ## Look before you require
 
 To see the distribution before deciding on requirements, record it with
-`tabulate` or `data.event` and run with `Settings(show_statistics=True)`.
+`tabulate`, `measure` or `data.event` and run with
+`Settings(show_statistics=True)`.
 See [Adding notes and statistics](../tutorial/adding-notes.md#statistics).

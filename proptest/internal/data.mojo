@@ -264,6 +264,8 @@ struct ConjectureResult(Copyable):
     var counts: Dict[UInt64, Int]
     """Counts by site, recorded with `ConjectureData.count`."""
     var table_entries: List[Tuple[String, String]]
+    var measurements: List[Tuple[String, Float64]]
+    """Numbers recorded with `ConjectureData.measure`, as (name, value)."""
     var covers: Dict[String, Float64]
     var covered: Dict[String, Bool]
     var length: Int
@@ -294,6 +296,7 @@ struct ConjectureResult(Copyable):
         self.features = List[UInt64]()
         self.counts = Dict[UInt64, Int]()
         self.table_entries = List[Tuple[String, String]]()
+        self.measurements = List[Tuple[String, Float64]]()
         self.covers = Dict[String, Float64]()
         self.covered = Dict[String, Bool]()
         self.length = 0
@@ -365,6 +368,8 @@ struct ConjectureData(Movable):
     """Counts by site (`count`)."""
     var table_entries: List[Tuple[String, String]]
     """Values recorded with `tabulate`, as (table, value)."""
+    var measurements: List[Tuple[String, Float64]]
+    """Numbers recorded with `measure`, as (name, value)."""
     var covers: Dict[String, Float64]
     """Coverage requirements (percentages) declared with `cover`."""
     var covered: Dict[String, Bool]
@@ -445,6 +450,7 @@ struct ConjectureData(Movable):
         self.features = List[UInt64]()
         self.counts = Dict[UInt64, Int]()
         self.table_entries = List[Tuple[String, String]]()
+        self.measurements = List[Tuple[String, Float64]]()
         self.covers = Dict[String, Float64]()
         self.covered = Dict[String, Bool]()
         self.target_observations = Dict[String, Float64]()
@@ -843,6 +849,10 @@ struct ConjectureData(Movable):
         for e in self.table_entries:
             log.string(e[0])
             log.string(e[1])
+        log.int(len(self.measurements))
+        for m in self.measurements:
+            log.string(m[0])
+            log.f64(m[1])
         log.int(len(self.covers))
         for item in self.covers.items():
             log.string(item.key)
@@ -952,6 +962,10 @@ struct ConjectureData(Movable):
                 for _ in range(r.int()):
                     var table = r.string()
                     self.table_entries.append((table, r.string()))
+                self.measurements = []
+                for _ in range(r.int()):
+                    var name = r.string()
+                    self.measurements.append((name, r.f64()))
                 self.covers = {}
                 for _ in range(r.int()):
                     var k = r.string()
@@ -1072,6 +1086,14 @@ struct ConjectureData(Movable):
         each value occurred (QuickCheck's `tabulate`)."""
         self.table_entries.append((table, value))
 
+    def measure(mut self, name: String, x: Float64):
+        """Record the number `x` under `name`. Run statistics show the
+        smallest, median, mean, 90th percentile and largest of the numbers
+        recorded under each name in passing test cases (PropEr's
+        `measure`). Each call records one number, so a test case can
+        record several."""
+        self.measurements.append((name, x))
+
     def cover(mut self, percent: Float64, condition: Bool, label: String):
         """Require that at least `percent`% of passing test cases satisfy
         `condition` (QuickCheck's `cover`). A requirement that isn't met
@@ -1099,6 +1121,7 @@ struct ConjectureData(Movable):
         r.features = self.features.copy()
         r.counts = self.counts.copy()
         r.table_entries = self.table_entries.copy()
+        r.measurements = self.measurements.copy()
         r.covers = self.covers.copy()
         r.covered = self.covered.copy()
         r.length = self.length

@@ -448,15 +448,17 @@ first on the next run, so a failure keeps failing until it is fixed.
 ### Statistics and coverage
 
 `Settings(show_statistics=True)` (or verbose output) prints what the
-generate phase saw. It counts three things:
+generate phase saw. It counts four things:
 - events recorded with `data.event(...)`, as a share of test cases
   (Hypothesis's `--hypothesis-show-statistics`);
 - values recorded with `data.tabulate(table, value)` (QuickCheck);
+- numbers recorded with `data.measure(name, x)`, summarized by their
+  minimum, median, mean, 90th percentile and maximum (PropEr);
 - coverage requirements declared with `data.cover(percent, condition, label)`
   (QuickCheck).
 
-The strategy wrappers `cover(s, percent, label, pred)` and
-`tabulate(s, table, key)` do the same for `given` and `check` tests, which
+The strategy wrappers `cover(s, percent, label, pred)`,
+`tabulate(s, table, key)` and `measure(s, name, f)` do the same for `given` and `check` tests, which
 have no `data`:
 
 ```mojo

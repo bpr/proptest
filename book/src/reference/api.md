@@ -151,6 +151,7 @@ In `given_data` tests, `composite` functions, state machine rules, and
 | `data.feature(x: UInt64)` | Record a coverage feature for `FuzzTarget.fuzz`: a test case with a new one joins the corpus. Ignored outside fuzzing. |
 | `data.count(site: UInt64, n: Int = 1)` | Add `n` to the count at `site`; `FuzzTarget.fuzz` keeps the test case with the highest count at each site (PerfFuzz), to find slow inputs. Ignored outside fuzzing. |
 | `data.tabulate(table, value)` | Record a value in a statistics table. |
+| `data.measure(name, x: Float64)` | Record a number; the statistics give the minimum, median, mean, 90th percentile and maximum for each name. |
 | `data.cover(percent, condition, label)` | Declare a coverage requirement. |
 | `data.target(score, label="")` | Report a score for targeted search to maximize. |
 

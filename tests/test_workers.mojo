@@ -68,6 +68,7 @@ def test_counts_and_statistics_add_up_across_workers() raises:
         if x < 5:
             data.event("small")
         data.tabulate("parity", "even" if x % 2 == 0 else "odd")
+        data.measure("digit", Float64(x))
 
     var settings = in_workers()
     settings.max_examples = 200
@@ -79,6 +80,11 @@ def test_counts_and_statistics_add_up_across_workers() raises:
     assert_true(small > st.cases // 4 and small < st.cases, String(st))
     var t = st.tables["parity"].copy()
     assert_equal(t["even"] + t["odd"], st.valid)
+    ref m = st.measures["digit"]
+    assert_equal(m.count, st.valid)
+    assert_equal(len(m.samples), st.valid)
+    assert_equal(m.min, 0.0)
+    assert_equal(m.max, 9.0)
 
 
 def test_a_crashing_worker_is_reported() raises:

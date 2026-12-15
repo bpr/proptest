@@ -56,7 +56,7 @@ tests/test_x.mojo`.
 | `assume(condition)` | Discard the test case if `condition` is false. |
 | `data.draw(s, "label")` | Draw a value (in `given_data`, `composite`, rules). |
 | `data.note(msg)` | A line in the report of the shrunk failure. |
-| `data.event(label)`, `data.tabulate(table, value)` | Statistics (`Settings(show_statistics=True)`). |
+| `data.event(label)`, `data.tabulate(table, value)`, `data.measure(name, x)` | Statistics (`Settings(show_statistics=True)`). |
 | `data.cover(percent, condition, label)` | A share of test cases that must meet `condition`. |
 | `data.target(score, label)` | A score for the search to maximize. |
 
@@ -70,7 +70,7 @@ tests/test_x.mojo`.
 | Choosing | `just(v)`, `lazy_just(f)`, `sampled_from(list, weights=)`, `one_of(s1, ..., s6)`, `one_of(list_of_boxed)`, `permutations(list)`, `subsequence(list)` |
 | Transforming | `map(s, f)`, `apply(s1, ..., f)`, `filter(s, pred)`, `filter_map(s, f)`, `flatmap(s, f)`, `composite(f)`, `recursive(base, extend)`, `shared(s)`, `boxed(s)` |
 | Types | `from_type[T]()`, `build[T](field["name"](s), ...)`, `Arbitrary` (implement it on your type), constraint types (`Positive[Int]`, `NonEmpty[...]`, `Bounded[...]`, ...), `functions[A](returns)` |
-| Statistics | `cover(s, percent, label, condition)`, `tabulate(s, table, key)` |
+| Statistics | `cover(s, percent, label, condition)`, `tabulate(s, table, key)`, `measure(s, name, f)` |
 | Search | `thinned(s)` (fewer runs of expensive tests), `with_shrinker(s, f)`, `traced(s)` (fuzzing) |
 | State | `commands(model)`, `StateMachine`, `TypedStateMachine`, `Bundle[T]` |
 

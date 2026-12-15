@@ -1378,6 +1378,40 @@ def tabulate[
     return Tabulated[S, F](strategy^, table, key^)
 
 
+struct Measured[S: Strategy, F: def(S.Value) raises -> Float64](
+    Copyable where conforms_to(S, Copyable) and conforms_to(F, Copyable),
+    Strategy,
+):
+    """Values from a strategy, measured; see `measure()`."""
+
+    comptime Value = Self.S.Value
+    var inner: Self.S
+    var name: String
+    var f: Self.F
+
+    def __init__(out self, var inner: Self.S, name: String, var f: Self.F):
+        self.inner = inner^
+        self.name = name
+        self.f = f^
+
+    def label(self) -> UInt64:
+        return self.inner.label()
+
+    def do_draw(self, mut data: ConjectureData) raises -> Self.S.Value:
+        var v = self.inner.do_draw(data)
+        data.measure(self.name, self.f(v))
+        return v^
+
+
+def measure[
+    S: Strategy, //, F: def(S.Value) raises -> Float64
+](var strategy: S, name: String, var f: F) -> Measured[S, F]:
+    """Values from `strategy`, recording the number `f(value)` under
+    `name` in the run's statistics (PropEr's `measure`; see
+    `ConjectureData.measure`)."""
+    return Measured[S, F](strategy^, name, f^)
+
+
 struct FlatMapped[S: Strategy, S2: Strategy, F: def(S.Value) raises -> S2](
     Copyable where conforms_to(S, Copyable) and conforms_to(F, Copyable),
     Strategy,

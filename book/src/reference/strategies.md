@@ -374,6 +374,18 @@ tabulate(strategy: S, table: String, key: def(S.Value) raises -> String) -> Tabu
 Values from `strategy`, recording `key(value)` in the statistics table
 `table` (QuickCheck's `tabulate`).
 
+### `measure`
+
+```mojo-sig
+measure(strategy: S, name: String, f: def(S.Value) raises -> Float64) -> Measured[S, F]
+```
+
+Values from `strategy`, recording the number `f(value)` under `name` in
+the statistics, which summarize the numbers by their minimum, median,
+mean, 90th percentile and maximum (PropEr's `measure`). Past 10,000
+numbers, the median and 90th percentile come from a uniform sample of
+10,000 of them; the rest are exact.
+
 ## Fuzzing
 
 ### `traced`

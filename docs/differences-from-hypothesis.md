@@ -1022,7 +1022,13 @@ the same table at run time from `unicodedata` and caches it on disk.
   100,000 examples, where the observed share decides). Hypothesis has no
   coverage requirements. `cover` and `tabulate` also exist as strategy
   wrappers, because `given` tests have no `ConjectureData` to call them
-  on (1.3).
+  on (1.3). PropEr's `measure` (`data.measure(name, x)`, and a `measure`
+  strategy wrapper) summarizes numbers by their minimum, median, mean,
+  90th percentile and maximum, over passing test cases; past 10,000
+  numbers under a name, the quantiles come from a reservoir sample.
+  Hypothesis has nothing like it (its statistics report only the
+  highest `target` score) (added 2026-12-15, after Ephyra's numeric
+  features).
 - **`functions()` is ported** as `functions[A](returns)`, returning a
   memoized `Function[A, R]`. Hypothesis's version wraps a signature
   (`like=`) and checks purity; here the argument type is a parameter and

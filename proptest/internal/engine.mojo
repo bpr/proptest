@@ -75,6 +75,8 @@ from proptest.internal.fork import (
 from proptest.internal.pareto import ParetoFront
 from proptest.internal.statistics import (
     Statistics,
+    Measure,
+    MAX_MEASURE_SAMPLES,
     COVERAGE_UNDECIDED,
     COVERAGE_SUFFICIENT,
     COVERAGE_INSUFFICIENT,
@@ -1782,6 +1784,25 @@ def _write_stats(mut log: ForkLog, s: Statistics):
                 log.int(item.value)
         except:
             log.int(0)
+    log.int(len(s.measure_order))
+    for name in s.measure_order:
+        log.string(name)
+        try:
+            ref m = s.measures[name]
+            log.int(m.count)
+            log.int(m.nan)
+            log.f64(m.sum)
+            log.f64(m.min)
+            log.f64(m.max)
+            log.int(len(m.samples))
+            for x in m.samples:
+                log.f64(x)
+        except:
+            for _ in range(2):
+                log.int(0)
+            for _ in range(3):
+                log.f64(0.0)
+            log.int(0)
     log.int(len(s.cover_order))
     for label in s.cover_order:
         log.string(label)
@@ -1808,6 +1829,21 @@ def _read_stats(mut r: LogReader) raises -> Statistics:
             t[key] = r.int()
         s.tables[name] = t^
     for _ in range(r.int()):
+        var name = r.string()
+        s.measure_order.append(name)
+        var m = Measure()
+        m.count = r.int()
+        m.nan = r.int()
+        m.sum = r.f64()
+        m.min = r.f64()
+        m.max = r.f64()
+        var n = r.int()
+        if n < 0 or n > MAX_MEASURE_SAMPLES:
+            raise Error("a bad number of samples")
+        for _ in range(n):
+            m.samples.append(r.f64())
+        s.measures[name] = m^
+    for _ in range(r.int()):
         var label = r.string()
         s.cover_order.append(label)
         s.cover_required[label] = r.f64()
@@ -1833,6 +1869,11 @@ def _merge_stats(mut into: Statistics, s: Statistics) raises:
         ref t = into.tables[name]
         for item in s.tables[name].items():
             t[item.key] = t.get(item.key, 0) + item.value
+    for name in s.measure_order:
+        if name not in into.measures:
+            into.measures[name] = Measure()
+            into.measure_order.append(name)
+        into.measures[name].merge(s.measures[name])
     for label in s.cover_order:
         if label not in into.cover_required:
             into.cover_required[label] = s.cover_required[label]

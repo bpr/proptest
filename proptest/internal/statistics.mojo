@@ -2,11 +2,13 @@
 # proptest: property-based testing for Mojo.
 # Inspired by Hypothesis (https://github.com/HypothesisWorks/hypothesis). MIT License; see LICENSE.
 # ===----------------------------------------------------------------------=== #
-"""Statistics of a test run: events, tables and coverage requirements.
+"""Statistics of a test run: events, tables, measurements and coverage
+requirements.
 
 Events are Hypothesis's (`data.event(...)`, reported by
 `--hypothesis-show-statistics`); tables and coverage come from
-QuickCheck's `tabulate`, `cover` and `checkCoverage`. They are collected
+QuickCheck's `tabulate`, `cover` and `checkCoverage`; measurements from
+PropEr's `measure`. They are collected
 over the generate phase only, like Hypothesis's statistics, so replays and
 shrinking don't skew them.
 
@@ -18,9 +20,10 @@ least `tolerance * p`, and failed once its upper end is below `p`, each at
 error rate `1 / certainty`.
 """
 
-from std.math import sqrt, erfc
+from std.math import sqrt, erfc, floor, log10, isnan, isinf
 
 from proptest.internal.data import ConjectureResult, Status
+from proptest.internal.floats import pos_inf
 from proptest.settings import Confidence
 
 comptime COVERAGE_UNDECIDED = 0
@@ -66,6 +69,154 @@ def _percent(k: Int, n: Int) -> String:
     return String(hundredths // 100, ".", frac, "%")
 
 
+def _number(x: Float64) -> String:
+    """`x` to about four significant digits, without a trailing `.0`."""
+    if isnan(x) or isinf(x):
+        return String(x)
+    var a = abs(x)
+    if a >= 1e15 or (a > 0 and a < 1e-9):
+        return String(x)
+    var decimals = 0
+    if a > 0:
+        decimals = max(0, 3 - Int(floor(log10(a))))
+    var scale = 1
+    for _ in range(decimals):
+        scale *= 10
+    var n = Int(a * Float64(scale) + 0.5)
+    var out = String("-") if x < 0 and n != 0 else String()
+    out += String(n // scale)
+    var frac = n % scale
+    if frac != 0:
+        while frac % 10 == 0:  # drop trailing zeros
+            frac //= 10
+            decimals -= 1
+        var digits = String(frac)
+        out += String(".", "0" * (decimals - digits.byte_length()), digits)
+    return out^
+
+
+comptime MAX_MEASURE_SAMPLES = 10_000
+"""How many of a measurement's numbers `Measure` keeps for its median
+and 90th percentile; past that it keeps a uniform random sample."""
+
+
+def _mix(x: UInt64) -> UInt64:
+    """splitmix64's output function: a fixed scrambling of `x`."""
+    var z = x + 0x9E3779B97F4A7C15
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EB
+    return z ^ (z >> 31)
+
+
+struct Measure(Copyable, Writable):
+    """A summary of the numbers recorded under one name with
+    `ConjectureData.measure`: their count, sum and extremes, exactly, and
+    a sample of at most `MAX_MEASURE_SAMPLES` of them (all of them up to
+    that, then a reservoir sample) for the quantiles. NaN is counted but
+    left out of the rest."""
+
+    var count: Int
+    """Numbers recorded, NaN excluded."""
+    var nan: Int
+    var sum: Float64
+    var min: Float64
+    var max: Float64
+    var samples: List[Float64]
+
+    def __init__(out self):
+        self.count = 0
+        self.nan = 0
+        self.sum = 0.0
+        self.min = pos_inf()
+        self.max = -pos_inf()
+        self.samples = List[Float64]()
+
+    def add(mut self, x: Float64):
+        if isnan(x):
+            self.nan += 1
+            return
+        self.count += 1
+        self.sum += x
+        self.min = min(self.min, x)
+        self.max = max(self.max, x)
+        if len(self.samples) < MAX_MEASURE_SAMPLES:
+            self.samples.append(x)
+            return
+        # Algorithm R, with a fixed hash standing in for the random
+        # numbers so that runs are reproducible
+        var j = Int(_mix(UInt64(self.count)) % UInt64(self.count))
+        if j < MAX_MEASURE_SAMPLES:
+            self.samples[j] = x
+
+    def merge(mut self, other: Measure):
+        """Add `other`'s numbers. Past `MAX_MEASURE_SAMPLES`, the merged
+        sample takes from each side in proportion to its count."""
+        var total = self.count + other.count
+        if len(self.samples) + len(other.samples) <= MAX_MEASURE_SAMPLES:
+            self.samples += other.samples.copy()
+        elif total > 0:
+            var mine = Int(
+                Float64(MAX_MEASURE_SAMPLES)
+                * Float64(self.count)
+                / Float64(total)
+                + 0.5
+            )
+            mine = min(mine, len(self.samples))
+            var theirs = min(MAX_MEASURE_SAMPLES - mine, len(other.samples))
+            var merged = List[Float64](capacity=mine + theirs)
+            _take_evenly(self.samples, mine, merged)
+            _take_evenly(other.samples, theirs, merged)
+            self.samples = merged^
+        self.count = total
+        self.nan += other.nan
+        self.sum += other.sum
+        self.min = min(self.min, other.min)
+        self.max = max(self.max, other.max)
+
+    def mean(self) -> Float64:
+        return self.sum / Float64(self.count) if self.count > 0 else 0.0
+
+    def quantile(self, q: Float64) -> Float64:
+        """The `q` quantile of the sample (0 <= q <= 1), interpolating
+        between neighbors (Hyndman and Fan's type 7, the default of R
+        and NumPy)."""
+        var n = len(self.samples)
+        if n == 0:
+            return 0.0
+        var xs = self.samples.copy()
+        sort(xs)
+        var h = Float64(n - 1) * q
+        var lo = Int(floor(h))
+        var hi = min(lo + 1, n - 1)
+        return xs[lo] + (h - Float64(lo)) * (xs[hi] - xs[lo])
+
+    def write_to(self, mut writer: Some[Writer]):
+        if self.count == 0:
+            writer.write("all NaN")
+        else:
+            writer.write(
+                "min ",
+                _number(self.min),
+                ", median ",
+                _number(self.quantile(0.5)),
+                ", mean ",
+                _number(self.mean()),
+                ", 90th percentile ",
+                _number(self.quantile(0.9)),
+                ", max ",
+                _number(self.max),
+            )
+            if self.nan > 0:
+                writer.write(", and ", self.nan, " NaN")
+
+
+def _take_evenly(xs: List[Float64], k: Int, mut out: List[Float64]):
+    """Append `k` elements of `xs`, evenly spaced."""
+    var n = len(xs)
+    for i in range(k):
+        out.append(xs[i * n // k])
+
+
 struct Statistics(Copyable, Writable):
     """What the generate phase of a run saw."""
 
@@ -81,6 +232,9 @@ struct Statistics(Copyable, Writable):
     var tables: Dict[String, Dict[String, Int]]
     """For each table, how often each value was recorded."""
     var table_order: List[String]
+    var measures: Dict[String, Measure]
+    """The numbers recorded under each name with `measure`."""
+    var measure_order: List[String]
     var cover_required: Dict[String, Float64]
     """Required percentage of valid test cases, per coverage label."""
     var cover_hits: Dict[String, Int]
@@ -95,6 +249,8 @@ struct Statistics(Copyable, Writable):
         self.event_order = List[String]()
         self.tables = Dict[String, Dict[String, Int]]()
         self.table_order = List[String]()
+        self.measures = Dict[String, Measure]()
+        self.measure_order = List[String]()
         self.cover_required = Dict[String, Float64]()
         self.cover_hits = Dict[String, Int]()
         self.cover_order = List[String]()
@@ -128,6 +284,11 @@ struct Statistics(Copyable, Writable):
             if entry[1] not in t:
                 t[entry[1]] = 0
             t[entry[1]] += 1
+        for m in r.measurements:
+            if m[0] not in self.measures:
+                self.measures[m[0]] = Measure()
+                self.measure_order.append(m[0])
+            self.measures[m[0]].add(m[1])
         for item in r.covers.items():
             if item.key not in self.cover_required:
                 self.cover_required[item.key] = item.value
@@ -212,6 +373,11 @@ struct Statistics(Copyable, Writable):
                     writer.write(
                         "    * ", _percent(t[key], total), ", ", key, "\n"
                     )
+            for name in self.measure_order:
+                ref m = self.measures[name]
+                writer.write(
+                    "  - ", name, " (", m.count + m.nan, " values): ", m, "\n"
+                )
             if len(self.cover_order) > 0:
                 writer.write("  - Coverage:\n")
                 for label in self.cover_order:

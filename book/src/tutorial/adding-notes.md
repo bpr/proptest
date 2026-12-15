@@ -41,7 +41,7 @@ instead: `std.testing` assertions take a message argument.
 
 `Settings(show_statistics=True)` prints a summary of what the test saw
 during the generate phase (Hypothesis's `--hypothesis-show-statistics`).
-Verbose output includes it too. Three things feed it.
+Verbose output includes it too. Four things feed it.
 
 - **Events**: `data.event(label)` records that something happened in
   this test case. The statistics show the share of test cases that
@@ -49,6 +49,9 @@ Verbose output includes it too. Three things feed it.
 - **Tables**: `data.tabulate(table, value)` (from QuickCheck) records a
   value in a named table. The statistics show how often each value
   occurred.
+- **Measurements**: `data.measure(name, x)` (from PropEr) records a
+  number. The statistics show the smallest, median, mean, 90th
+  percentile and largest of the numbers recorded under each name.
 - **Coverage requirements**: `data.cover(percent, condition, label)`
   (from QuickCheck) says that at least `percent`% of test cases should
   satisfy `condition`.
@@ -60,31 +63,36 @@ def main() raises:
     def prop(mut data: ConjectureData) raises:
         var xs = data.draw(lists(integers(0, 9)))
         data.event("empty" if len(xs) == 0 else "non-empty")
-        data.tabulate("length", String(min(len(xs), 3)))
+        data.tabulate("size", String(min(len(xs), 3)))
+        data.measure("length", Float64(len(xs)))
         data.cover(30, len(xs) >= 2, "two or more")
 
     given_data(prop, Settings(database=None, show_statistics=True))
 ```
 
 ```text
-proptest statistics for stats.mojo:10:15:
-  - 99 passing, 0 invalid and 19 overrun examples (generate phase)
+proptest statistics for stats.mojo:11:15:
+  - 99 passing, 0 invalid and 11 overrun examples (generate phase)
   - Events:
-    * 83.90%, non-empty
-  - length (99 values):
-    * 85.86%, 3
-    * 9.09%, 2
-    * 5.05%, 1
+    * 90.00%, non-empty
+  - size (99 values):
+    * 83.84%, 3
+    * 8.08%, 1
+    * 8.08%, 2
+  - length (99 values): min 1, median 7, mean 6.475, 90th percentile 10.4, max 24
   - Coverage:
-    * 94.95% two or more (required 30.0%)
+    * 91.92% two or more (required 30.0%)
+  - Stopped because Settings.max_examples=100
 ```
 
 Event percentages are of all test cases, including invalid and overrun
-ones; table percentages are of the values recorded.
+ones; table percentages are of the values recorded. Tables and
+measurements count passing test cases only. The table shows that most
+lists have three or more elements; the measurement shows how many more.
 
 The statistics can be surprising. Here no empty list appears, because
 proptest tries the simplest input first (an empty list, before the generate
-phase) and never runs an identical input twice. And 19 test cases were
+phase) and never runs an identical input twice. And 11 test cases were
 "overrun": early in a run, proptest keeps test cases small, and abandons
 ones that grow too large. That's why it's worth looking at the statistics
 when you write a new strategy.
@@ -92,23 +100,31 @@ when you write a new strategy.
 ### Statistics for `given` and `check` tests
 
 `given` and `check` tests have no `data`. The strategy wrappers
-`tabulate(s, table, key)` and `cover(s, percent, label, condition)` record
-the same statistics for each value a strategy produces:
+`tabulate(s, table, key)`, `measure(s, name, f)` and
+`cover(s, percent, label, condition)` record the same statistics for each
+value a strategy produces:
 
 ```mojo
-from proptest import given, cover, tabulate, lists, integers, Settings
+from proptest import given, cover, tabulate, measure, lists, integers, Settings
 
 def bucket(xs: List[Int]) -> String:
     return "short" if len(xs) < 5 else "long"
+
+def length(xs: List[Int]) -> Float64:
+    return Float64(len(xs))
 
 def main() raises:
     def prop(xs: List[Int]) raises:
         pass
 
-    var xs = tabulate(
-        cover(lists(integers()), 20, "long", lambda (xs: List[Int]) -> Bool: len(xs) >= 5),
-        "size",
-        bucket,
+    var xs = measure(
+        tabulate(
+            cover(lists(integers()), 20, "long", lambda (xs: List[Int]) -> Bool: len(xs) >= 5),
+            "size",
+            bucket,
+        ),
+        "length",
+        length,
     )
     given(xs, prop, Settings(database=None, show_statistics=True))
 ```
@@ -124,4 +140,4 @@ really too low, use `Settings(check_coverage=Confidence())`. See
 
 The statistics are also available as data: `run_test` and `run_property`
 return a `RunReport`, whose `statistics` field holds the counts, events,
-tables, and coverage.
+tables, measurements, and coverage.

@@ -1,11 +1,18 @@
-# Run statistics: events, tables and coverage requirements (Hypothesis's
-# statistics; QuickCheck's tabulate, cover and checkCoverage).
+# Run statistics: events, tables, measurements and coverage requirements
+# (Hypothesis's statistics; QuickCheck's tabulate, cover and checkCoverage;
+# PropEr's measure).
 
 from std.testing import TestSuite, assert_equal, assert_true, assert_false
 from std.math import abs
 
 from proptest import *
-from proptest.internal.statistics import inverse_normal_cdf, wilson
+from proptest.internal.floats import float_nan
+from proptest.internal.statistics import (
+    inverse_normal_cdf,
+    wilson,
+    MAX_MEASURE_SAMPLES,
+    _number,
+)
 
 
 def fast() -> Settings:
@@ -129,6 +136,116 @@ def test_tabulate_strategy() raises:
     var report = run_test(test, fast(), "tabulate")
     var t = report.statistics.tables["length"].copy()
     assert_true(len(t) > 3, String(report.statistics))
+
+
+def test_measure_summarizes_the_numbers() raises:
+    def test(mut data: ConjectureData) raises:
+        var x = data.draw(integers(0, 100))
+        data.measure("x", Float64(x))
+        data.measure("twice", Float64(x))
+        data.measure("twice", Float64(x))
+        if x == 50:
+            assume(False)
+
+    var report = run_test(test, fast(), "measure")
+    ref st = report.statistics
+    var x = st.measures["x"].copy()
+    # passing test cases only, one number per call
+    assert_equal(x.count, st.valid)
+    assert_equal(st.measures["twice"].count, 2 * st.valid)
+    assert_true(x.min >= 0 and x.max <= 100, String(st))
+    assert_true(x.min < 10 and x.max > 90, String(st))
+    assert_true(x.min <= x.quantile(0.5) <= x.quantile(0.9) <= x.max)
+    assert_true(abs(x.mean() * Float64(x.count) - x.sum) < 1e-6)
+    var text = String(st)
+    assert_true(String("  - x (", st.valid, " values): min ") in text, text)
+    assert_true(", 90th percentile " in text, text)
+
+
+def test_measure_quantiles_and_nan() raises:
+    var m = Measure()
+    for x in [4.0, 1.0, 3.0, 2.0, 5.0]:
+        m.add(x)
+    m.add(float_nan())
+    assert_equal(m.count, 5)
+    assert_equal(m.nan, 1)
+    assert_equal(m.quantile(0.5), 3.0)
+    assert_true(abs(m.quantile(0.9) - 4.6) < 1e-12)  # interpolated
+    assert_equal(m.mean(), 3.0)
+    assert_equal(
+        String(m),
+        "min 1, median 3, mean 3, 90th percentile 4.6, max 5, and 1 NaN",
+    )
+
+
+def test_measure_keeps_a_bounded_uniform_sample() raises:
+    var m = Measure()
+    var n = 5 * MAX_MEASURE_SAMPLES
+    for i in range(n):
+        m.add(Float64(i))
+    assert_equal(m.count, n)
+    assert_equal(len(m.samples), MAX_MEASURE_SAMPLES)
+    assert_equal(m.min, 0.0)
+    assert_equal(m.max, Float64(n - 1))
+    # the sample's median is near the true one
+    var median = m.quantile(0.5)
+    assert_true(abs(median - Float64(n) / 2) < Float64(n) / 50, String(m))
+    # merging weighs each side by its count
+    var small = Measure()
+    for _ in range(n // 4):
+        small.add(-1.0)
+    m.merge(small)
+    assert_equal(m.count, n + n // 4)
+    assert_equal(len(m.samples), MAX_MEASURE_SAMPLES)
+    var negative = 0
+    for x in m.samples:
+        if x < 0:
+            negative += 1
+    assert_equal(negative, MAX_MEASURE_SAMPLES // 5)
+
+
+def test_number_format() raises:
+    assert_equal(_number(3.0), "3")
+    assert_equal(_number(-12.0), "-12")
+    assert_equal(_number(2.5), "2.5")
+    assert_equal(_number(3.14159), "3.142")
+    assert_equal(_number(1234.5678), "1235")
+    assert_equal(_number(0.0012345), "0.001235")
+    assert_equal(_number(-0.5), "-0.5")
+    assert_equal(_number(0.0), "0")
+
+
+def test_measure_in_forked_test_cases() raises:
+    def test(mut data: ConjectureData) raises:
+        var x = data.draw(integers(0, 9))
+        data.measure("x", Float64(x) / 4)
+
+    var settings = Settings(database=None, max_examples=30, fork=True)
+    var report = run_test(test, settings, "fork")
+    ref m = report.statistics.measures["x"]
+    assert_equal(m.count, report.statistics.valid)
+    # the values come through the child's log intact; 0 is missing, as
+    # the simplest example runs before the generate phase
+    assert_true(m.count >= 5, String(m))
+    for x in m.samples:
+        assert_true(
+            0.25 <= x <= 2.25 and Float64(Int(x * 4)) == x * 4, String(m)
+        )
+
+
+def test_measure_strategy() raises:
+    def test(mut data: ConjectureData) raises:
+        _ = data.draw(
+            measure(
+                lists(booleans()),
+                "length",
+                lambda (xs: List[Bool]) -> Float64: Float64(len(xs)),
+            )
+        )
+
+    var report = run_test(test, fast(), "measure")
+    ref m = report.statistics.measures["length"]
+    assert_true(m.count > 100 and m.max > 3, String(report.statistics))
 
 
 def main() raises:

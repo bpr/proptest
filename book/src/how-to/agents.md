@@ -64,8 +64,8 @@ Oracles that find bugs, roughly in order of effort:
 - **Sequences for state.** For anything stateful, generate sequences of
   operations, not single calls, and check the state after each step.
 - **Check what the generator makes.** Run with
-  `Settings(show_statistics=True)` and `data.event`, `data.tabulate` or
-  `cover` to see the shape of the inputs, and `data.cover` with
+  `Settings(show_statistics=True)` and `data.event`, `data.tabulate`,
+  `data.measure` or `cover` to see the shape of the inputs, and `data.cover` with
   `check_coverage` to require a share of them ([Check the distribution
   of inputs](coverage.md)). A generator that barely varies finds nothing.
 - **A shrink function of your own** (`with_shrinker`) needs
