@@ -61,6 +61,18 @@ locally, install [mdbook](https://rust-lang.github.io/mdBook/) and run
 `pixi run book` (output in `book/build/`), or `pixi run book-serve` to read
 it in a browser. `pixi run book-test` compiles and runs every code example in it.
 
+**Testing a project with a coding agent?** Give it this prompt; the two
+pages tell it how to work and which names exist (models trained on older
+Mojo and on Hypothesis guess wrong ones):
+
+```text
+Let's test <my library> with proptest (https://github.com/bpr/proptest).
+First read https://bpr.github.io/proptest/how-to/agents.html and
+https://bpr.github.io/proptest/reference/at-a-glance.html. Then write
+property tests until we find bugs; validate and triage them, and report
+to me.
+```
+
 ## Setup
 
 proptest needs Mojo 1.3 or later. The pixi workspace pins the 1.3.0rc1

@@ -7,6 +7,13 @@ Status: built (2026-12-12): `with_shrinker` in
 (`book/src/how-to/shrinking.md`), and `etna shrink` with a term shrinker
 for STLC (results below).
 
+Added 2026-12-14, after Ephyra (Keles, Datadog, 2026): an error raised
+by `f` marks that test case invalid, so the step isn't taken, and the
+report of the failure notes it (as a test failure it passed for the
+test's own failure, or was reported as another bug); and
+`check_shrinker(s, f, valid)` in `proptest/core.mojo` tests a shrink
+function (see "Limits").
+
 This is direction 4 of the plan taken from "Programmable Property-Based
 Testing" (Keles et al., ICFP 2026). The paper's runners can shrink with
 an external, value-level shrinker instead of an integrated one. On
@@ -120,6 +127,8 @@ values.
 - A candidate doesn't go through the strategy: the test runs on it as
   it is. A candidate that breaks the strategy's invariants must be
   rejected by the test (`assume`), or it may be reported.
+  `check_shrinker(s, f, valid)` tests that the candidates are valid and
+  that the chains of first candidates end without a cycle.
 - The integrated shrinker doesn't run again after the value steps:
   the steps would be its first deletions.
 - A step is QuickCheck's: the first failing candidate, not the

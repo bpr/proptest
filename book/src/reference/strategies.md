@@ -50,7 +50,9 @@ floats32(min_value: Optional[Float64] = None, max_value: Optional[Float64] = Non
          allow_nan: Optional[Bool] = None, allow_infinity: Optional[Bool] = None) raises -> Floats32
 ```
 
-`Float32` values (Hypothesis's `floats(width=32)`).
+`Float32` values (Hypothesis's `floats(width=32)`). A bound that isn't
+a `Float32` value is rounded inward to the nearest one; raises
+`InvalidArgument` when no `Float32` lies between the bounds.
 
 ### `booleans`
 
@@ -339,8 +341,9 @@ value is replaced by the first candidate that still fails the same way,
 and so on until none does (at most `Settings.max_shrinks` steps). Each
 step is recorded among the test case's choices, so the shrunk value
 replays and is saved to the database. The test runs on each candidate
-as it is, not through `strategy`. See [Shrink with a function of your
-own](../how-to/shrinking.md).
+as it is, not through `strategy`. If `shrink` raises, the step isn't
+taken and the report notes the error. `check_shrinker` tests a shrink
+function. See [Shrink with a function of your own](../how-to/shrinking.md).
 
 ### `boxed`
 

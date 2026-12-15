@@ -78,6 +78,69 @@ until no candidate fails (QuickCheck's greedy shrinking):
   the strategy could make, or have the test reject the others with
   `assume`. A rejected candidate is just not taken.
 - Return an empty list when there is nothing simpler.
+- If the function raises, the step isn't taken, and the report of the
+  failure ends with a note giving the error: a bug in the shrink
+  function is never reported as a failure of the test.
+
+## Check the shrink function
+
+`check_shrinker(strategy, f, valid)` tests a shrink function before you
+rely on it (after Ephyra's checker). `valid` says which values the test
+can run on. For values from the strategy, it checks that `valid` accepts
+the value and each candidate, that no candidate equals its input, and that
+taking the first candidate again and again ends, within 1000 steps,
+without going round in a cycle. A careless version of `simpler`, without
+its check for a letter that is already an `a`, fails:
+
+```mojo
+from proptest import Settings, check_shrinker, integers, map
+~
+~
+~def word(seed: Int) -> String:
+~    var out = String()
+~    var x = seed
+~    for _ in range(3 + seed % 6):
+~        x = (x * 1103515245 + 12345) % 2147483648
+~        out += chr(ord("a") + (x >> 16) % 26)
+~    return out^
+
+
+def careless(w: String) -> List[String]:
+    """`simpler` without its check: it also makes an `a` an `a`."""
+    var out = List[String]()
+    var n = w.byte_length()
+    for i in range(n):
+        out.append(String(w[byte=:i], w[byte = i + 1 :]))
+    for i in range(n):
+        out.append(String(w[byte=:i], "a", w[byte = i + 1 :]))
+    return out^
+
+
+def lowercase(w: String) -> Bool:
+    for b in w.as_bytes():
+        if Int(b) < ord("a") or Int(b) > ord("z"):
+            return False
+    return True
+
+
+def main() raises:
+    var words = map(integers(0, 1_000_000), word)
+    try:
+        check_shrinker(words, careless, lowercase, Settings(database=None))
+    except e:
+        print(e)
+```
+
+```text
+Falsifying example (check.mojo:34:23):
+    given('ase')
+At check.mojo:34:23: CandidateEqualsInput: shrink candidate 3 equals its input
+```
+
+The example is shrunk as `given` shrinks one, through the strategy's
+choices, so it is always a value the strategy makes. An error that `f`
+raises is reported the same way. If the test rejects some of the
+strategy's values with `assume`, check `filter(strategy, valid)`.
 
 ## How it fits with the rest
 

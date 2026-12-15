@@ -227,6 +227,8 @@ def shrink_and_replay(
         )
     # notes for the report: shrinking stopped at max_shrinks, by origin
     var shrink_notes = Dict[String, String]()
+    # and a with_shrinker function raised, by origin
+    var shrink_function_notes = Dict[String, String]()
     if settings.phases.shrink:
         # one time limit for shrinking all the failures, as in Hypothesis
         runner.finish_shrinking_ns = (
@@ -251,6 +253,7 @@ def shrink_and_replay(
             var sh = Shrinker(runner^, target)
             sh.any_origin = not settings.report_multiple_bugs
             var hit_max_shrinks = False
+            var shrink_function_error = String()
             try:
                 # an exact replay from the database was shrunk by an
                 # earlier run; explain it again, so the report is the same
@@ -261,6 +264,7 @@ def shrink_and_replay(
                     sh.any_origin = False
                     sh.shrink_values()
                     hit_max_shrinks = sh.hit_max_shrinks
+                    shrink_function_error = sh.shrink_function_error
                 # explain the bug the shrinking ended on
                 sh.any_origin = False
                 if sh.origin != origin:
@@ -293,6 +297,12 @@ def shrink_and_replay(
                     " shrinks (Settings.max_shrinks), so this example may",
                     " not be minimal. With the example database on,",
                     " rerunning the test resumes shrinking from it.",
+                )
+            if shrink_function_error.byte_length() > 0:
+                shrink_function_notes[origin] = String(
+                    "The with_shrinker function raised while shrinking",
+                    " this example, so that step was not taken: ",
+                    shrink_function_error,
                 )
             if len(comments) > 0:
                 runner.arg_comments[origin] = comments^
@@ -354,6 +364,8 @@ def shrink_and_replay(
             data.notes.append(String("# ", runner.explain_notes[origin]))
         if origin in shrink_notes:
             data.notes.append(String("# ", shrink_notes[origin]))
+        if origin in shrink_function_notes:
+            data.notes.append(String("# ", shrink_function_notes[origin]))
         var r = Result(data.as_result())
         if r[].status != Status.INTERESTING and runner.interesting_errors[
             origin
@@ -1612,6 +1624,127 @@ def run_property[
     elif report.coverage_error.byte_length() > 0:
         result.message = report.coverage_error
     return result^
+
+
+def _shrinker_fail(loc: SourceLocation, kind: String, msg: String) raises:
+    """Fail a `check_shrinker` check at the caller's `check_shrinker` call,
+    each kind of check with its own origin."""
+    raise Error(loc.prefix(String(kind, ": ", msg)))
+
+
+@always_inline
+def check_shrinker[
+    S: Strategy,
+    //,
+    F: def(S.Value) raises -> List[S.Value],
+    V: def(S.Value) raises -> Bool,
+](
+    strategy: S,
+    shrink: F,
+    valid: V,
+    settings: Settings = Settings(),
+    *,
+    candidates: Int = 64,
+    max_steps: Int = 1000,
+    location: Optional[SourceLocation] = None,
+) raises where conforms_to(S.Value, Copyable) and conforms_to(
+    S.Value, Equatable
+):
+    """Check a shrink function for `with_shrinker(strategy, shrink)` before
+    trusting it (after Ephyra's `check_shrinker`). For values from
+    `strategy`, it checks that:
+
+    - `valid` accepts the value;
+    - each of the first `candidates` candidates from `shrink` differs
+      from the value, and `valid` accepts it;
+    - taking the first candidate, again and again, ends (in no
+      candidates) within `max_steps` steps, without going round in a
+      cycle, and `valid` accepts every value on the way.
+
+    `valid` says which values the test can run on. If the test rejects
+    some of `strategy`'s values with `assume`, check
+    `filter(strategy, valid)`.
+
+    Raises as `given` does, with the simplest value that breaks a rule.
+    That value is shrunk through `strategy`'s choices, never with
+    `shrink`, so it is one `strategy` makes. An error that `shrink` or
+    `valid` raises is reported the same way.
+    """
+    var loc = location.value() if location else call_location()
+
+    def prop(v: S.Value) raises {shrink, valid, candidates, max_steps, loc}:
+        if not valid(v):
+            _shrinker_fail(
+                loc, "InvalidValue", "`valid` rejects a value the strategy made"
+            )
+        var cs = shrink(v)
+        for i in range(min(len(cs), candidates)):
+            if cs[i] == v:
+                _shrinker_fail(
+                    loc,
+                    "CandidateEqualsInput",
+                    String("shrink candidate ", i, " equals its input"),
+                )
+            if not valid(cs[i]):
+                _shrinker_fail(
+                    loc,
+                    "InvalidCandidate",
+                    String(
+                        "`valid` rejects shrink candidate ",
+                        i,
+                        ": ",
+                        format_value(cs[i]),
+                    ),
+                )
+        # the chain of first candidates, with Brent's cycle detection
+        var cur = v.copy()
+        var mark = v.copy()  # compared with each later value
+        var power = 1
+        var since_mark = 0
+        for step in range(1, max_steps + 1):
+            var next = shrink(cur)
+            if len(next) == 0:
+                return
+            cur = next[0].copy()
+            if not valid(cur):
+                _shrinker_fail(
+                    loc,
+                    "InvalidCandidate",
+                    String(
+                        "`valid` rejects the first candidate at step ",
+                        step,
+                        " of taking first candidates: ",
+                        format_value(cur),
+                    ),
+                )
+            since_mark += 1
+            if cur == mark:
+                _shrinker_fail(
+                    loc,
+                    "ShrinkCycle",
+                    String(
+                        "taking first candidates goes round in a cycle of ",
+                        since_mark,
+                        " steps, back to ",
+                        format_value(cur),
+                    ),
+                )
+            if since_mark == power:
+                mark = cur.copy()
+                power *= 2
+                since_mark = 0
+        _shrinker_fail(
+            loc,
+            "ShrinkNeverEnds",
+            String(
+                "taking first candidates doesn't end within ",
+                max_steps,
+                " steps (max_steps); the last value was ",
+                format_value(cur),
+            ),
+        )
+
+    given(strategy, prop, settings, location=loc)
 
 
 @always_inline

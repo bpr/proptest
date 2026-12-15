@@ -24,6 +24,7 @@ from proptest.internal.data import (
     combine_labels,
     FILTER_LABEL,
     ONE_OF_LABEL,
+    SHRINK_FUNCTION_RAISED,
     SHRINK_STEP_P,
     SHRINK_STEPS_LABEL,
     UNIQUE_LABEL,
@@ -281,14 +282,38 @@ struct Floats32(Copyable, Strategy):
         self.inner = inner^
 
     def do_draw(self, mut data: ConjectureData) raises -> Float32:
-        var f = self.inner.do_draw(data)
-        var g = Float32(f)
-        # rounding to 32 bits can step outside the requested bounds
-        if Float64(g) < self.inner.min_value:
-            g = Float32(next_up(self.inner.min_value))
-        if Float64(g) > self.inner.max_value:
-            g = Float32(next_down(self.inner.max_value))
-        return g
+        # `floats32` made the bounds `Float32` values, and rounding to
+        # nearest is monotonic, so the rounded draw stays within them
+        return Float32(self.inner.do_draw(data))
+
+
+def _f32_step(x: Float32, up: Bool) -> Float32:
+    """The next `Float32` above `x` (`up`) or below it; `x` is not NaN."""
+    if x == 0:
+        var tiny = Float32(from_bits=UInt32(1))
+        return tiny if up else -tiny
+    var n = UInt32(x.to_bits())
+    if (x > 0) == up:
+        n += 1
+    else:
+        n -= 1
+    return Float32(from_bits=n)
+
+
+def _f32_at_least(x: Float64) -> Float64:
+    """The smallest `Float32` value that is at least `x`."""
+    var f = Float32(x)
+    if Float64(f) < x:
+        f = _f32_step(f, up=True)
+    return Float64(f)
+
+
+def _f32_at_most(x: Float64) -> Float64:
+    """The largest `Float32` value that is at most `x`."""
+    var f = Float32(x)
+    if Float64(f) > x:
+        f = _f32_step(f, up=False)
+    return Float64(f)
 
 
 def floats32(
@@ -308,6 +333,25 @@ def floats32(
     var nan_ok = allow_nan.value() if allow_nan else (
         not min_value and not max_value
     )
+    if nan_ok and (min_value or max_value):
+        raise Error("InvalidArgument: cannot have allow_nan=True with bounds")
+    if isnan(lo) or isnan(hi):
+        raise Error("InvalidArgument: NaN bound for floats32()")
+    # Round the bounds inward to `Float32` values (as Hypothesis does for
+    # `width=32`): a bound between two of them would let a draw round to
+    # the one outside the range
+    lo = _f32_at_least(lo)
+    hi = _f32_at_most(hi)
+    if lo > hi:
+        raise Error(
+            String(
+                "InvalidArgument: floats32(): there are no Float32 values",
+                " between min_value=",
+                min_value.value() if min_value else lo,
+                " and max_value=",
+                max_value.value() if max_value else hi,
+            )
+        )
     var f = Floats(lo, hi, nan_ok, 1.401298464324817e-45)
     if inf_ok:
         if not min_value:
@@ -2265,7 +2309,14 @@ struct WithShrinker[S: Strategy, F: def(S.Value) raises -> List[S.Value]](
         # the index of the candidate taken. Only the shrinker sets one.
         data.start_span(SHRINK_STEPS_LABEL)
         while data.draw_boolean(SHRINK_STEP_P):
-            var candidates = self.f(v)
+            var candidates: List[Self.S.Value]
+            try:
+                candidates = self.f(v)
+            except e:
+                # a bug in the shrink function, not in the code under
+                # test: don't take the step
+                data.mark_invalid(String(SHRINK_FUNCTION_RAISED, e))
+                raise e^  # (unreachable: mark_invalid raises)
             if len(candidates) == 0:
                 break
             var i = data.draw_integer(Int128(0), Int128(len(candidates) - 1))

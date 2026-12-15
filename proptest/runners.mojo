@@ -283,7 +283,11 @@ struct Session[F: def(mut ConjectureData) raises](Movable):
 
     def raise_failures(mut self) raises:
         """`report()`, then raise its failures as `given` does (nothing if
-        there are none)."""
+        there are none). If test cases ran and every one was rejected (by
+        `assume` or a filter) or overran, raise `Unsatisfiable`, as
+        `given` does, rather than pass."""
+        if self._runner.all_rejected():
+            raise Error(self._runner.unsatisfiable_message())
         var report = self.report()
         _raise_failures(report, self._name, self._runner.settings)
 

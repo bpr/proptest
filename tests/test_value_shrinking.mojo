@@ -137,6 +137,139 @@ def test_given_reports_the_shrunk_value() raises:
     assert_true("x was 10" in msg, msg)
 
 
+def _raises_below_500(v: Int) raises -> List[Int]:
+    """A shrink function with a bug: it raises on values below 500."""
+    if v < 500:
+        raise Error("shrinker bug")
+    return [v // 2, v - 1]
+
+
+def _given_message[P: def(Int) raises](prop: P) raises -> String:
+    var msg = String()
+    try:
+        given(
+            with_shrinker(map(integers(0, 1000), _scramble), _raises_below_500),
+            prop,
+            _settings(),
+        )
+    except e:
+        msg = String(e)
+    return msg
+
+
+def test_a_raising_shrink_function_does_not_replace_the_failure() raises:
+    # Errors without a location all have the same origin, so the shrink
+    # function's error used to pass for the test's failure, and replace it
+    def prop(x: Int) raises:
+        if x >= 10:
+            raise Error(String("x was ", x))
+
+    var msg = _given_message(prop)
+    assert_true("x was " in msg, msg)
+    assert_true("# The with_shrinker function raised" in msg, msg)
+    assert_true(": shrinker bug" in msg, msg)
+
+
+def test_a_raising_shrink_function_is_not_another_failure() raises:
+    # With a located failure, the shrink function's error used to be
+    # reported as a second distinct failure
+    def prop(x: Int) raises:
+        assert_true(x < 10, String("x was ", x))
+
+    var msg = _given_message(prop)
+    assert_true("distinct failures" not in msg, msg)
+    assert_true("x was " in msg, msg)
+    assert_true("# The with_shrinker function raised" in msg, msg)
+
+
+def _always(v: Int) raises -> Bool:
+    return True
+
+
+def _even(v: Int) raises -> Bool:
+    return v % 2 == 0
+
+
+def _double(v: Int) raises -> Int:
+    return 2 * v
+
+
+def _shows(msg: String, value: String) -> Bool:
+    """Whether a report shows `given(value)`, with or without explain's
+    comment."""
+    return (
+        String("given(", value, ")") in msg
+        or String(" ", value, ",  # or any other") in msg
+    )
+
+
+def _check_ints[
+    F: def(Int) raises -> List[Int], V: def(Int) raises -> Bool
+](shrink: F, valid: V) raises -> String:
+    """The error `check_shrinker` raises over `integers(0, 1000)`."""
+    var msg = String()
+    try:
+        check_shrinker(integers(0, 1000), shrink, valid, _settings())
+    except e:
+        msg = String(e)
+    return msg
+
+
+def test_check_shrinker_passes_a_good_shrink_function() raises:
+    check_shrinker(integers(0, 1000), _smaller, _always, _settings())
+
+
+def test_check_shrinker_finds_a_candidate_equal_to_its_input() raises:
+    var msg = _check_ints(_same, _always)
+    assert_true("shrink candidate 0 equals its input" in msg, msg)
+    assert_true(_shows(msg, "0"), msg)
+
+
+def test_check_shrinker_finds_an_invalid_candidate() raises:
+    def one_less(v: Int) -> List[Int]:
+        return [v - 1] if v > 0 else []
+
+    # the even numbers, shrunk to odd ones
+    var msg = String()
+    try:
+        check_shrinker(
+            map(integers(0, 500), _double), one_less, _even, _settings()
+        )
+    except e:
+        msg = String(e)
+    assert_true("`valid` rejects shrink candidate 0: 1" in msg, msg)
+    assert_true(_shows(msg, "2"), msg)
+
+
+def test_check_shrinker_finds_a_value_the_strategy_should_not_make() raises:
+    var msg = _check_ints(_smaller, _even)
+    assert_true("`valid` rejects a value the strategy made" in msg, msg)
+    assert_true(_shows(msg, "1"), msg)
+
+
+def test_check_shrinker_finds_a_cycle() raises:
+    def flip(v: Int) -> List[Int]:
+        """0 and 1 shrink to each other."""
+        return [1 - v] if v <= 1 else [v // 2]
+
+    var msg = _check_ints(flip, _always)
+    assert_true("goes round in a cycle of 2 steps" in msg, msg)
+
+
+def test_check_shrinker_finds_a_chain_that_never_ends() raises:
+    def bigger(v: Int) -> List[Int]:
+        return [v + 1]
+
+    var msg = _check_ints(bigger, _always)
+    assert_true("doesn't end within 1000 steps" in msg, msg)
+
+
+def test_check_shrinker_reports_an_error_from_the_shrink_function() raises:
+    var msg = _check_ints(_raises_below_500, _always)
+    assert_true("shrinker bug" in msg, msg)
+    assert_true(_shows(msg, "0"), msg)
+
+
 def test_session_shrink_shrinks_values() raises:
     var s = with_shrinker(map(integers(0, 1000), _scramble), _smaller)
 

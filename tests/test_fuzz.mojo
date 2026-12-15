@@ -713,5 +713,43 @@ def _bool_ok(b: Bool) raises:
     pass
 
 
+def _rejects_all(x: Int) raises:
+    assume(False)
+
+
+def _rejects_most(x: Int) raises:
+    assume(x == 7)
+
+
+def test_fuzz_raises_when_every_test_case_is_rejected() raises:
+    var t = fuzz_target(integers(0, 1000), _rejects_all, no_db())
+    var msg = String()
+    try:
+        _ = t.fuzz(5, max_inputs=300)
+    except e:
+        msg = String(e)
+    assert_true(msg.startswith("Unsatisfiable"), msg)
+    # one valid test case is enough to pass
+    var u = fuzz_target(integers(0, 10), _rejects_most, no_db())
+    var r = u.fuzz(5, max_inputs=300)
+    assert_true(r.valid > 0, String(r))
+
+
+def test_fuzz_all_raises_for_a_target_whose_every_test_case_is_rejected() raises:
+    var ok = fuzz_target(integers(), _bool_ok_int, no_db())
+    var rejected = fuzz_target(integers(), _rejects_all, no_db())
+    var msg = String()
+    try:
+        _ = fuzz_all(ok, rejected, max_inputs=600)
+    except e:
+        msg = String(e)
+    assert_true("Unsatisfiable" in msg, msg)
+    assert_equal(msg.count("Unsatisfiable"), 1, msg)
+
+
+def _bool_ok_int(x: Int) raises:
+    pass
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

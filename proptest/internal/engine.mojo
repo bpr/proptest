@@ -1737,16 +1737,27 @@ struct ConjectureRunner(Movable):
         self.check_flaky()
         if len(self.interesting) == 0 and self.valid_count == 0:
             if self.settings.max_examples > 0 and self.settings.phases.generate:
-                raise Error(
-                    String(
-                        "Unsatisfiable: Unable to satisfy assumptions of the",
-                        " test. ",
-                        self.invalid_count,
-                        " examples were invalid and ",
-                        self.overrun_count,
-                        " overran.",
-                    )
-                )
+                raise Error(self.unsatisfiable_message())
+
+    def unsatisfiable_message(self) -> String:
+        """The error for a run in which no test case was valid."""
+        return String(
+            "Unsatisfiable: Unable to satisfy assumptions of the test. ",
+            self.invalid_count,
+            " examples were invalid and ",
+            self.overrun_count,
+            " overran.",
+        )
+
+    def all_rejected(self) -> Bool:
+        """Whether test cases ran, and none was valid or failed: a run of
+        the runner kit or the fuzz loop, ending so, raises
+        `Unsatisfiable` rather than passing."""
+        return (
+            self.call_count > 0
+            and self.valid_count == 0
+            and len(self.interesting) == 0
+        )
 
 
 comptime _Flag = Pointer[Int, MutUntrackedOrigin]

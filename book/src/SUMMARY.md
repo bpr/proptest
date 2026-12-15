@@ -36,6 +36,7 @@
 - [Write your own runner](how-to/runners.md)
 - [Generate NuMojo arrays](how-to/numojo.md)
 - [Run proptest in CI](how-to/ci.md)
+- [Test a project with a coding agent](how-to/agents.md)
 
 # Explanations
 
@@ -48,6 +49,7 @@
 
 # Reference
 
+- [The API at a glance](reference/at-a-glance.md)
 - [Tests and results](reference/api.md)
 - [Settings](reference/settings.md)
 - [Strategies](reference/strategies.md)

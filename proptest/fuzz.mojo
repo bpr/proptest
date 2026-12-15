@@ -323,7 +323,10 @@ struct _Fuzzer(Movable):
         return self.done or len(self.runner.interesting) > 0
 
     def raise_failures(mut self, name: String) raises:
-        """Shrink and raise the failures found, if any, as `given` does."""
+        """Shrink and raise the failures found, if any, as `given` does.
+        Raise `Unsatisfiable` if every test case was rejected."""
+        if self.runner.all_rejected():
+            raise Error(self.runner.unsatisfiable_message())
         if len(self.runner.interesting) == 0:
             return
         var settings = self.runner.settings.copy()
@@ -473,8 +476,10 @@ struct FuzzTarget[P: Movable & Deinitable](Movable, _Fuzzable):
         The corpus stays with the target, so calling `fuzz` again goes on
         where it stopped. With a database, failures go to the test's
         `database_key` and the corpus to `<database_key>.fuzz`, so the
-        next run starts where this one stopped too. Raises the shrunk failures if it found any; returns
-        what it did otherwise.
+        next run starts where this one stopped too. Raises the shrunk
+        failures if it found any, and `Unsatisfiable` (as `given` does) if
+        every test case so far was rejected; returns what it did
+        otherwise.
         """
         if energy < 1:
             raise Error("InvalidArgument: energy must be positive")
@@ -554,7 +559,8 @@ def fuzz_all[
     Each target keeps its corpus (and saves it to the database) as with
     `fuzz`. A failure is shrunk when found, with a line saying so (unless
     the target's verbosity is quiet), and the failures are raised
-    together at the end, once the others have had their time. Returns what each
+    together at the end, once the others have had their time, along with
+    `Unsatisfiable` for a target whose every test case was rejected. Returns what each
     target did, in order; with `verbose`, prints each target's totals at
     the end.
     """
@@ -634,6 +640,16 @@ def fuzz_all[
                             " failed (reported at the end)",
                         )
                     )
+    for i in range(n):
+        # a target whose every test case was rejected doesn't pass
+        if not stopped[i] and hs[i].fuzzer[].runner.all_rejected():
+            failures.append(
+                String(
+                    hs[i].name,
+                    ": ",
+                    hs[i].fuzzer[].runner.unsatisfiable_message(),
+                )
+            )
     var out = List[FuzzReport]()
     for i in range(n):
         ref h = hs[i]

@@ -178,6 +178,24 @@ The simplest value satisfying `condition` (`def(S.Value) raises -> Bool`),
 found by searching and then shrinking. Raises `NoSuchExample` if none is
 found.
 
+### `check_shrinker`
+
+```mojo-sig
+check_shrinker(strategy, shrink, valid, settings=Settings(), *, candidates: Int = 64, max_steps: Int = 1000)
+```
+
+Tests `shrink`, a shrink function for `with_shrinker(strategy, shrink)`
+(values must be `Copyable` and `Equatable`). For values from `strategy`
+it checks that `valid` (`def(S.Value) raises -> Bool`) accepts the value
+and each of the first `candidates` candidates; that no candidate equals
+its input; and that taking the first candidate again and again ends
+within `max_steps` steps, without a cycle, through values `valid`
+accepts. Raises as `given` does, with the simplest value that breaks a
+rule, at the call, with the rule as the error's kind: `InvalidValue`,
+`InvalidCandidate`, `CandidateEqualsInput`, `ShrinkCycle` or
+`ShrinkNeverEnds`. See [Shrink with a function of your
+own](../how-to/shrinking.md#check-the-shrink-function).
+
 ## Results
 
 ### `Outcome`

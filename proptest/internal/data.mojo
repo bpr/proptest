@@ -145,6 +145,9 @@ comptime SHRINK_STEPS_LABEL: UInt64 = 0x736872696E6B73  # "shrinks"
 comptime SHRINK_STEP_P: Float64 = 1e-18
 """The probability of generating a shrink step: never, in practice, but
 the shrinker can replay one."""
+comptime SHRINK_FUNCTION_RAISED = "the with_shrinker function raised: "
+"""How a test case whose `with_shrinker` function raised is marked
+invalid (the step is not taken, and the report says why)."""
 
 
 struct Span(Copyable, Writable):

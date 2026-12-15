@@ -33,6 +33,7 @@ from proptest.core import (
     Testable,
     given_data,
     check,
+    check_shrinker,
     find,
     example,
     assume,

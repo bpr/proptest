@@ -66,7 +66,7 @@ session.reuse()
 | `shrink(failure)` | The simplest failure of the same origin that the integrated shrinker finds, in at most `max_calls` test cases if that isn't negative. Raises `InvalidArgument` for a test case that didn't fail. |
 | `failures()` | The simplest failure so far for each origin, in the order the origins were found. |
 | `report()` | Shrinks the failures (as `phases` and `report_multiple_bugs` say), replays each with its notes, and returns the [`RunReport`](api.md#runreport), as `run_test` does. |
-| `raise_failures()` | `report()`, then raises the failures as `given` does. Does nothing if there are none. |
+| `raise_failures()` | `report()`, then raises the failures as `given` does. Does nothing if there are none, unless test cases ran and none was valid: then it raises `Unsatisfiable`, as `given` does. |
 | `reuse()` | Replays the failures saved in the database, and deletes those that no longer fail. |
 
 ### State

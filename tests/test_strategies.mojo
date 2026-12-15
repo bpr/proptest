@@ -167,6 +167,45 @@ def test_floats32() raises:
     given(floats32(0.0, 1.0), bounded, fast())
 
 
+comptime _F32_TENTH = 0.10000000149011612
+"""`Float32(0.1)`: bounds just past it are not `Float32` values."""
+
+
+def test_floats32_keeps_to_bounds_that_are_not_float32_values() raises:
+    # A draw just inside such a bound used to round to the Float32 outside
+    # it, about one draw in fifty
+    var lo = _F32_TENTH + 1e-12
+    var hi = _F32_TENTH - 1e-12
+    var above = floats32(lo, 1.0)
+    var below = floats32(0.0, hi)
+    for seed in range(2000):
+        var x = example(above, UInt64(seed))
+        assert_true(Float64(x) >= lo, String(x))
+        var y = example(below, UInt64(seed))
+        assert_true(Float64(y) <= hi, String(y))
+
+
+def test_floats32_without_float32_values_in_range_raises() raises:
+    var msg = String()
+    try:
+        _ = floats32(_F32_TENTH + 1e-12, _F32_TENTH + 2e-12)
+    except e:
+        msg = String(e)
+    assert_true("there are no Float32 values" in msg, msg)
+
+
+def test_floats32_with_float32_bounds_reaches_them() raises:
+    def at_top(x: Float32) -> Bool:
+        return x == Float32(0.5)
+
+    def at_bottom(x: Float32) -> Bool:
+        return x == Float32(-0.25)
+
+    # the inward rounding keeps bounds that are already Float32 values
+    assert_equal(find(floats32(-0.25, 0.5), at_top), Float32(0.5))
+    assert_equal(find(floats32(-0.25, 0.5), at_bottom), Float32(-0.25))
+
+
 def test_booleans_both_values() raises:
     def t(b: Bool) -> Bool:
         return b

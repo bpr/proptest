@@ -1256,6 +1256,11 @@ special values are ignored. The differences:
   `fuzz_all` runs the targets it's given in one process, and raises
   their failures when the time is up. A target's corpus persists across
   `fuzz` calls, and a failed target stops getting slices.
+- **A fuzz run with no valid test case raises `Unsatisfiable`**, as
+  `given` does; so do `fuzz_all` for such a target and the runner kit's
+  `Session.raise_failures()`. Hypothesis's `fuzz_one_input` judges one
+  input at a time, so it has no such verdict; without one, a test whose
+  `assume` rejects everything would pass however long it was fuzzed.
 - No observability output.
 
 ---
@@ -1333,6 +1338,19 @@ shrinker instead of an integrated one. Here the two are combined:
   shrinker's target when it holds a step, rather than the simplest
   choices seen for the origin.
 - The steps count toward `max_shrinks` and the shrinking time limit.
+- An error the shrink function raises marks the test case invalid, so
+  the step isn't taken, and the report notes it. As a test failure, it
+  would be reported as another bug or, since errors without a location
+  share one origin, replace the test's own failure (Ephyra's
+  `shrinker_panicked` warning handles the same bug).
+- `check_shrinker(s, f, valid)` tests a shrink function, after Ephyra's
+  `check_shrinker` and `ephyra check`: values and candidates are valid,
+  no candidate equals its input, and the chain of first candidates ends
+  within 1000 steps without a cycle (Brent's cycle detection, so values
+  need only be `Equatable`). It runs as a `given` property, so its
+  counterexample shrinks through the strategy's choices and is always
+  one of the strategy's values (Ephyra's checkers once shrank with the
+  hook under test and reported values outside the support).
 See `docs/value-shrinking.md`.
 
 ## 4. What is practical to port

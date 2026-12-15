@@ -161,6 +161,23 @@ def test_raise_failures_reports_as_given_does() raises:
         s.raise_failures()
 
 
+def _rejects(mut data: ConjectureData) raises:
+    _ = data.draw(integers(0, 1000), "x")
+    data.mark_invalid("never valid")
+
+
+def test_raise_failures_raises_when_every_test_case_was_rejected() raises:
+    var s = Session(_rejects, _quiet())
+    for _ in range(50):
+        _ = s.generate()
+    assert_equal(s.valid(), 0)
+    with assert_raises(contains="Unsatisfiable"):
+        s.raise_failures()
+    # a session that has run nothing has nothing to judge
+    var empty = Session(_rejects, _quiet())
+    empty.raise_failures()
+
+
 def test_raise_failures_does_nothing_without_failures() raises:
     var s = Session(_at_least_100, _quiet())
     _ = s.run(_ints(7))

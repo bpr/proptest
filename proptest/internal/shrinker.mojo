@@ -59,6 +59,7 @@ from proptest.internal.data import (
     ConjectureData,
     ConjectureResult,
     Result,
+    SHRINK_FUNCTION_RAISED,
     SHRINK_STEPS_LABEL,
     Status,
     Span,
@@ -313,6 +314,9 @@ struct Shrinker(Movable):
     var hit_max_shrinks: Bool
     """Shrinking stopped at `max_shrinks`, so the target may be far from
     minimal (the report says so)."""
+    var shrink_function_error: String
+    """The first error a `with_shrinker` function raised in
+    `shrink_values` (the report says so), or empty."""
     var arg_comments: Dict[Int, String]
     """Explain-phase comments, by argument number."""
     var explain_note: String
@@ -373,6 +377,7 @@ struct Shrinker(Movable):
         self.stalled = False
         self.stop_reason = String()
         self.hit_max_shrinks = False
+        self.shrink_function_error = String()
         self.arg_comments = Dict[Int, String]()
         self.explain_note = String()
         self.tried = List[Set[Int]]()
@@ -639,6 +644,18 @@ struct Shrinker(Movable):
             for j in range(k + 1, len(choices)):
                 attempt.append(choices[j].copy())
             var r = self.runner.cached_test_function(attempt)
+            if (
+                r[].status == Status.INVALID
+                and self.shrink_function_error.byte_length() == 0
+            ):
+                # the shrink function raised on the value (as it would
+                # for every candidate)
+                var raised = String("invalid because: ", SHRINK_FUNCTION_RAISED)
+                for e in r[].events:
+                    if e.startswith(raised):
+                        self.shrink_function_error = String(
+                            e.removeprefix(raised)
+                        )
             if i == 0:
                 candidates = _candidate_count(r, s, k)
                 if candidates == 0:

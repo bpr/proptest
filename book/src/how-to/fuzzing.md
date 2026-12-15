@@ -152,7 +152,9 @@ slowly even when the same bug is hit millions of times.
 
 `target.fuzz(seconds)` is a fuzzer of its own: it runs the test for
 `seconds` (or `max_inputs=` test cases, if that comes first), then
-shrinks and reports any failures as `given` does. It works on choices,
+shrinks and reports any failures as `given` does. If `assume` or a
+filter rejected every test case, it raises `Unsatisfiable`, as `given`
+does, rather than pass. It works on choices,
 not bytes. Like a coverage-guided fuzzer, it keeps a *corpus* of the test
 cases that did something new, and makes most new test cases by mutating
 corpus entries: changing runs of values, to random values, to boundary
