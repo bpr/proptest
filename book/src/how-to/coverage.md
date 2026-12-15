@@ -80,6 +80,10 @@ Insufficient coverage (coverage.mojo:9:14):
 `certainty` for fewer wrong conclusions, at the cost of more examples
 before one is reached.
 
+The same test can check code that is random by design, such as a Bloom
+filter's false positive rate: see
+[Test code that is random on purpose](random-on-purpose.md).
+
 ## Look before you require
 
 To see the distribution before deciding on requirements, record it with

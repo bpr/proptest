@@ -112,6 +112,8 @@ def test_check_coverage_generates_past_max_examples() raises:
     )
     assert_equal(report.coverage_error, "")
     assert_true(report.statistics.valid > 100, String(report.statistics))
+    # not "max_examples", which the run went past
+    assert_equal(report.exit_reason, "check_coverage reached a verdict")
 
 
 def test_tabulate_strategy() raises:

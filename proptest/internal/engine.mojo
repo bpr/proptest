@@ -1082,6 +1082,19 @@ struct ConjectureRunner(Movable):
             100, 2 * self.settings.max_examples
         ):
             self.exit_reason = "exhausted the search space"
+        elif (
+            self.valid_count > self.settings.max_examples
+            and self.settings.check_coverage
+        ):
+            # generation went on past max_examples (`_coverage_wants_more`)
+            if self.coverage_verdict != COVERAGE_UNDECIDED:
+                self.exit_reason = "check_coverage reached a verdict"
+            else:
+                self.exit_reason = String(
+                    "check_coverage was still undecided after ",
+                    COVERAGE_MAX_EXAMPLES,
+                    " examples",
+                )
         elif self.valid_count >= self.settings.max_examples:
             self.exit_reason = "max_examples"
         elif self.too_many_invalid():

@@ -21,6 +21,7 @@
 
 - [Generate values of your own types](how-to/type-strategies.md)
 - [Check the distribution of inputs](how-to/coverage.md)
+- [Test code that is random on purpose](how-to/random-on-purpose.md)
 - [Write negative tests](how-to/negative-tests.md)
 - [Test generic code](how-to/generic-code.md)
 - [Generate functions](how-to/functions.md)
