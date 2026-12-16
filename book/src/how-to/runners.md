@@ -285,14 +285,20 @@ On every test case it runs, a session does what `given`'s engine does:
   `generate()` starts each test case with choices no earlier one made.
 - It keeps the simplest failure for each distinct bug (`failures()`),
   and saves failures to the example database, if there is one.
-  `reuse()` replays the saved failures.
+- Before the first test case it runs, or the first report, it replays
+  the failures saved by earlier runs, as `given` does. Those that still
+  fail are in `failures()` from the start, and `raise_failures()`
+  reports them even if the loop never finds them again; those that no
+  longer fail are deleted. A loop that should stop on a failure can
+  check `failures()` before it starts.
 - It learns the constants the test compares with, for mutations.
 - It raises `Flaky` or `FlakyStrategyDefinition` when the same choices
   behave differently.
 
 These settings apply: `seed`, `database`, `deadline`, `fork`,
-`timeout`, and, when reporting, `phases` (whether to
-shrink and explain) and `report_multiple_bugs`.
+`timeout`, and `phases`: whether to replay saved failures (`reuse`)
+and, when reporting, whether to shrink and explain. So does
+`report_multiple_bugs`.
 
 ## Tips
 

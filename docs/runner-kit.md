@@ -69,7 +69,8 @@ reference (its docstrings). In short:
 - Failures: `shrink(failure, max_calls=-1)`, `failures()`, `report()`
   (shrink, replay with notes, return a `RunReport`, as `run_test`
   does), `raise_failures()` (as `given` does), `reuse()` (replay the
-  database's failures first).
+  database's failures now; a session does it by itself before the first
+  test case it runs, or the first report).
 - State: `name()`, `seed()`, `calls()`, `valid()`, `invalid()`,
   `exhausted()`, and `random`, a random source for the loop's own
   decisions, separate from generation's.

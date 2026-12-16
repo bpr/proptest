@@ -153,6 +153,12 @@ struct Session[F: def(mut ConjectureData) raises](Movable):
     random source, the cache, the data tree, the database, and the
     failures found.
 
+    Before the first test case it runs, or the first report, a session
+    replays the failures saved in the database (as `given` does), so a
+    failure found by an earlier run is found again whatever the loop
+    does. `Settings(phases=Phases(reuse=False))` or `database=None`
+    turns this off.
+
     `F` is the test's type: the session owns the test, so that whatever
     the test captures by reference stays alive as long as the session
     (the engine itself holds the test type-erased, as `FuzzTarget`
@@ -166,6 +172,8 @@ struct Session[F: def(mut ConjectureData) raises](Movable):
     var random: Random
     """A random source for the runner's own decisions, derived from the
     seed (`Settings.seed`), separate from the one generation uses."""
+    var _replayed: Bool
+    """Whether the failures saved in the database were replayed."""
 
     @always_inline
     def __init__(
@@ -199,6 +207,7 @@ struct Session[F: def(mut ConjectureData) raises](Movable):
         self._runner = ConjectureRunner(TestFunction(run_one), s)
         self._name = String(loc)
         self.random = Random(self._runner.seed ^ 0x5E5510_4B17)
+        self._replayed = False
 
     def __deinit__(deinit self):
         _ = self._test.unsafe_take_pointee()
@@ -208,15 +217,23 @@ struct Session[F: def(mut ConjectureData) raises](Movable):
     # Running test cases
     # ===------------------------------------------------------------------=== #
 
+    def _replay_saved(mut self):
+        """Replay the saved failures, once, before anything else runs."""
+        if not self._replayed:
+            self._replayed = True
+            self._runner.reuse_existing_examples()
+
     def generate(mut self) raises -> TestCase:
         """Run a test case drawn afresh: random choices, after a prefix no
         earlier test case started with (the data tree's novel prefix).
         Once every test case has been tried (`exhausted`), the choices
         are all random, and may repeat."""
+        self._replay_saved()
         return generate_case(self._runner)
 
     def simplest(mut self) raises -> TestCase:
         """Run the test case made of the simplest choices."""
+        self._replay_saved()
         return simplest_case(self._runner)
 
     def run(mut self, choices: Choices, *, extend: Int = 0) raises -> TestCase:
@@ -225,12 +242,14 @@ struct Session[F: def(mut ConjectureData) raises](Movable):
         (clamped); if the test draws more than `choices` holds, it
         overruns. With `extend > 0`, up to that many random choices are
         drawn past the end instead; with `extend < 0`, any number."""
+        self._replay_saved()
         return run_choices(self._runner, choices, extend)
 
     def run(mut self, mutation: Mutation) raises -> TestCase:
         """Run a mutation: by execution index if it changed only values
         (`Mutation.by_key`), otherwise as `run(choices)` with random
         choices drawn past the end, if the test asks for more."""
+        self._replay_saved()
         return run_mutation(self._runner, mutation)
 
     # ===------------------------------------------------------------------=== #
@@ -266,15 +285,18 @@ struct Session[F: def(mut ConjectureData) raises](Movable):
         with `with_shrinker` with their shrink functions."""
         return shrink_case(self._runner, failure, max_calls)
 
-    def failures(self) -> List[TestCase]:
+    def failures(mut self) -> List[TestCase]:
         """The simplest failure found so far for each origin, in the order
-        the origins were found."""
+        the origins were found. Saved failures that still fail are among
+        them, from the start."""
+        self._replay_saved()
         return failure_cases(self._runner)
 
     def report(mut self) raises -> RunReport:
         """Shrink the failures found (as `Settings.phases` and
         `report_multiple_bugs` say), replay each shrunk one with its notes,
         and return the report, as `run_test` does."""
+        self._replay_saved()
         var report = RunReport()
         report.seed = self._runner.seed
         var settings = self._runner.settings.copy()
@@ -286,15 +308,17 @@ struct Session[F: def(mut ConjectureData) raises](Movable):
         there are none). If test cases ran and every one was rejected (by
         `assume` or a filter) or overran, raise `Unsatisfiable`, as
         `given` does, rather than pass."""
+        self._replay_saved()
         if self._runner.all_rejected():
             raise Error(self._runner.unsatisfiable_message())
         var report = self.report()
         _raise_failures(report, self._name, self._runner.settings)
 
     def reuse(mut self):
-        """Replay the failures saved in the database (`given` starts with
-        this). Those that no longer fail are deleted."""
-        self._runner.reuse_existing_examples()
+        """Replay the failures saved in the database now, if the session
+        hasn't yet (it does before the first test case it runs). Those
+        that no longer fail are deleted."""
+        self._replay_saved()
 
     # ===------------------------------------------------------------------=== #
     # State

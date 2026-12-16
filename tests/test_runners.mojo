@@ -20,6 +20,7 @@ from proptest import (
     CoveragePool,
     ExampleDatabase,
     HeapPool,
+    Phases,
     QueuePool,
     SeedPool,
     Session,
@@ -274,13 +275,30 @@ def test_exhausted_after_every_test_case() raises:
     assert_equal(s.calls(), 3)
 
 
-def test_reuse_replays_saved_failures() raises:
+def _fresh_db(key: String) raises -> Settings:
+    """Settings with a database in which `key` holds nothing."""
     var path = String(".proptest/test-db-", getenv("USER", "x"))
-    var key = String("test_reuse_replays_saved_failures")
     var db = ExampleDatabase(path)
     for c in db.fetch(key):
         db.delete(key, c)
-    var settings = Settings(seed=UInt64(1), database=path, database_key=key)
+    return Settings(seed=UInt64(1), database=path, database_key=key)
+
+
+def _clear(settings: Settings) raises:
+    var db = ExampleDatabase(settings.database.value())
+    var key = settings.database_key
+    for c in db.fetch(key):
+        db.delete(key, c)
+
+
+def _is_400(mut data: ConjectureData) raises:
+    var x = data.draw(integers(0, 1000), "x")
+    if x == 400:
+        raise Error("x is 400")
+
+
+def test_reuse_replays_saved_failures() raises:
+    var settings = _fresh_db("test_reuse_replays_saved_failures")
     var first = Session(_at_least_100, settings)
     var tc = first.run(_ints(400))
     assert_true(tc.failed())
@@ -288,8 +306,69 @@ def test_reuse_replays_saved_failures() raises:
     second.reuse()
     assert_equal(len(second.failures()), 1)
     assert_true(second.failures()[0].choices() == _ints(400))
-    for c in db.fetch(key):
-        db.delete(key, c)
+    _clear(settings)
+
+
+def test_a_session_replays_saved_failures_before_its_first_test_case() raises:
+    var settings = _fresh_db("test_a_session_replays_saved_failures_first")
+    var first = Session(_is_400, settings)
+    assert_true(first.run(_ints(400)).failed())
+    var second = Session(_is_400, settings)
+    # the simplest test case passes; the saved failure was replayed first
+    assert_false(second.simplest().failed())
+    assert_equal(second.calls(), 2)
+    var found = second.failures()
+    assert_equal(len(found), 1)
+    assert_true(found[0].choices() == _ints(400))
+    # replayed once: reuse() now does nothing
+    second.reuse()
+    assert_equal(second.calls(), 2)
+    _clear(settings)
+
+
+def test_a_sessions_report_includes_saved_failures() raises:
+    var settings = _fresh_db("test_a_sessions_report_includes_saved_failures")
+    var first = Session(_is_400, settings)
+    assert_true(first.run(_ints(400)).failed())
+    # nothing run, but the saved failure is replayed and reported
+    var second = Session(_is_400, settings)
+    var report = second.report()
+    assert_equal(len(report.errors), 1)
+    assert_true("x is 400" in report.errors[0], report.errors[0])
+    var third = Session(_is_400, settings)
+    with assert_raises(contains="x is 400"):
+        third.raise_failures()
+    _clear(settings)
+
+
+def test_a_session_without_the_reuse_phase_replays_nothing() raises:
+    var settings = _fresh_db("test_a_session_without_the_reuse_phase")
+    var first = Session(_is_400, settings)
+    assert_true(first.run(_ints(400)).failed())
+    var off = settings.copy()
+    off.phases = Phases(reuse=False)
+    var second = Session(_is_400, off)
+    _ = second.simplest()
+    assert_equal(second.calls(), 1)
+    assert_equal(len(second.failures()), 0)
+    _clear(settings)
+
+
+def test_a_saved_failure_that_now_passes_is_deleted() raises:
+    var settings = _fresh_db("test_a_saved_failure_that_now_passes")
+    var first = Session(_is_400, settings)
+    assert_true(first.run(_ints(400)).failed())
+    var db = ExampleDatabase(settings.database.value())
+    assert_equal(len(db.fetch(settings.database_key)), 1)
+    # the bug is fixed: the replay passes, and the failure is forgotten
+    var second = Session(_at_least_100_fixed, settings)
+    _ = second.simplest()
+    assert_equal(len(second.failures()), 0)
+    assert_equal(len(db.fetch(settings.database_key)), 0)
+
+
+def _at_least_100_fixed(mut data: ConjectureData) raises:
+    _ = data.draw(integers(0, 1000), "x")
 
 
 # ===----------------------------------------------------------------------=== #
