@@ -32,6 +32,7 @@ from proptest.internal.data import (
     Result,
     Status,
     UNSATISFIED_ASSUMPTION,
+    signed_message,
 )
 from proptest.internal.engine import (
     ConjectureRunner,
@@ -72,12 +73,38 @@ def assume(condition: Bool) raises:
 
 
 @always_inline
-def fail(msg: String, *, location: Optional[SourceLocation] = None) raises:
+def fail(
+    msg: String,
+    *,
+    signature: String = "",
+    location: Optional[SourceLocation] = None,
+) raises:
     """Fail the test with `msg`. Like the `std.testing` assertions, the error
     records where it was raised, which proptest uses to tell distinct bugs
-    apart."""
+    apart. With a `signature`, the failure is named instead: failures
+    with the same name are the same bug wherever they were raised (see
+    `ConjectureData.signature`)."""
     var loc = location.value() if location else call_location()
-    raise Error(loc.prefix(String("AssertionError: ", msg)))
+    var text = loc.prefix(String("AssertionError: ", msg))
+    if signature.byte_length() > 0:
+        text = signed_message(signature, text)
+    raise Error(text)
+
+
+def with_signature(name: String, error: Error) -> Error:
+    """`error`, named `name`: re-raise it from a test, and failures with
+    the same name are the same bug wherever they were raised (see
+    `ConjectureData.signature`). Use it to name the errors of code the
+    test calls:
+
+    ```
+    try:
+        parse(text)
+    except e:
+        raise with_signature("parse error", e)
+    ```
+    """
+    return Error(signed_message(name, String(error)))
 
 
 # ===----------------------------------------------------------------------=== #

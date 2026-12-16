@@ -277,6 +277,19 @@ message would be wrong: messages usually contain the failing values
 (`"x was 101"`), so every shrink step would look like a new bug and
 shrinking would stall.
 
+**Named failures (from Ephyra, not Hypothesis).** A test can name its
+failure: `data.signature(name)` names any failure after it in the test
+case, and `fail(msg, signature=name)` and `with_signature(name, e)` name
+one error. The message then starts `Signature "name": `, and the origin
+is `Signature "name"`, wherever the error was raised. Names split one
+assertion into several bugs by what the input is like, and join checks
+in several places into one; they also give plain `raise Error(...)`
+errors distinct origins. An error's own name beats `data.signature`.
+Crashes and timeouts in fork mode keep their origins (the parent, which
+names them, doesn't see the child's signature). Hypothesis has no way to
+name a failure; Ephyra's `signature()` overrides its default signature
+the same way (added 2026-12-15).
+
 **What could change.** Mojo's typed errors (`raises MyError`) carry a
 static type, but a test function's signature is `raises` (untyped), so the
 type is erased by the time the engine sees it. If `Error` recorded its

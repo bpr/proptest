@@ -97,7 +97,10 @@ and RapidCheck (see `docs/ideas.md`).
 - `ConjectureData.mark_*` sets `status`, freezes, and raises `Error(STOP_TEST)`.
 - `assume` raises `Error(UNSATISFIED_ASSUMPTION)`.
 - Any other error is a test failure; its "interesting origin" is the
-  `At file:line:col: Kind` prefix (`engine.interesting_origin`).
+  `At file:line:col: Kind` prefix (`engine.interesting_origin`), or
+  `Signature "name"` for a failure the test named (`data.signature`,
+  `fail(msg, signature=)`, `with_signature`; the message then starts
+  `Signature "name": `).
 
 ### Engine and ownership
 - `ConjectureRunner` owns the test closure as a `TestFunction`, which

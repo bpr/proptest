@@ -131,12 +131,25 @@ health check.
 ### `fail`
 
 ```mojo-sig
-fail(msg: String) raises
+fail(msg: String, *, signature: String = "") raises
 ```
 
 Fails the test with `msg`. Like the `std.testing` assertions, the error
 records where it was raised, which is how proptest tells distinct bugs
-apart.
+apart. With a `signature`, the failure is named instead: failures with
+the same name are the same bug wherever they were raised, and the report
+starts the error with `Signature "name": `.
+
+### `with_signature`
+
+```mojo-sig
+with_signature(name: String, error: Error) -> Error
+```
+
+`error`, named `name`, to re-raise from a test: `except e: raise
+with_signature("parse error", e)`. Named failures are told apart by name,
+not by where they were raised. See [Tell bugs
+apart](../how-to/debugging.md#tell-bugs-apart).
 
 ### `ConjectureData` methods for tests
 
@@ -148,6 +161,7 @@ In `given_data` tests, `composite` functions, state machine rules, and
 | `data.draw(strategy, label="")` | Draw a value. With a label, the value is named in reports. |
 | `data.note(msg)` | Add a line to the report of the final, shrunk example. |
 | `data.event(label)` | Record an event, counted in the run's statistics. |
+| `data.signature(name)` | Name the failure that follows, if any: failures are told apart by name, not by where they were raised. An error with its own name (`fail(msg, signature=)`, `with_signature`) keeps it. |
 | `data.feature(x: UInt64)` | Record a coverage feature for `FuzzTarget.fuzz`: a test case with a new one joins the corpus. Ignored outside fuzzing. |
 | `data.count(site: UInt64, n: Int = 1)` | Add `n` to the count at `site`; `FuzzTarget.fuzz` keeps the test case with the highest count at each site (PerfFuzz), to find slow inputs. Ignored outside fuzzing. |
 | `data.tabulate(table, value)` | Record a value in a statistics table. |

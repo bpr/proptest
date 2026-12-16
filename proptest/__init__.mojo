@@ -38,6 +38,7 @@ from proptest.core import (
     example,
     assume,
     fail,
+    with_signature,
     check_examples,
     run_test,
 )

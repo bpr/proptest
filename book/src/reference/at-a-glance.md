@@ -53,6 +53,7 @@ tests/test_x.mojo`.
 |---|---|
 | `assert_equal`, `assert_true`, ... (`std.testing`) | Fail with the place they were called, which tells bugs apart. |
 | `fail(msg)` | Fail with `msg`, also recording the place. |
+| `data.signature(name)`, `fail(msg, signature=name)`, `with_signature(name, e)` | Name a failure: failures are then told apart by name, not by place. |
 | `assume(condition)` | Discard the test case if `condition` is false. |
 | `data.draw(s, "label")` | Draw a value (in `given_data`, `composite`, rules). |
 | `data.note(msg)` | A line in the report of the shrunk failure. |

@@ -44,6 +44,9 @@ from proptest.internal.data import (
     Status,
     is_stop_test,
     is_unsatisfied_assumption,
+    signature_of,
+    signed_message,
+    SIGNATURE_PREFIX,
 )
 from proptest.internal.provider import Provider, Constants
 from proptest.internal.random import Random
@@ -112,8 +115,13 @@ def interesting_origin(msg: String) -> String:
     (and `proptest.fail`) prefix it with `At <file>:<line>:<col>: `, so the
     origin is that location plus the error kind, ignoring the rest of the
     message (which usually contains the failing values). Errors without a
-    location all share one origin.
+    location all share one origin. A failure the test named
+    (`ConjectureData.signature`, `fail(msg, signature=...)`) has that
+    name as its origin, wherever it was raised.
     """
+    var name = signature_of(msg)
+    if name:
+        return String(SIGNATURE_PREFIX, name.value(), '"')
     if msg.startswith("At "):
         # "At path:line:col: Kind: details" -> "At path:line:col: Kind"
         var parts = msg.split(": ")
@@ -558,6 +566,10 @@ struct ConjectureRunner(Movable):
                 pass
             else:
                 error_msg = String(e)
+                if data.failure_signature.byte_length() > 0:
+                    error_msg = signed_message(
+                        data.failure_signature, error_msg, replace=False
+                    )
                 data.status = Status.INTERESTING
                 data.interesting_origin = interesting_origin(error_msg)
         if self.crash_flag != 0:

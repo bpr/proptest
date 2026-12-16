@@ -150,6 +150,44 @@ comptime SHRINK_FUNCTION_RAISED = "the with_shrinker function raised: "
 invalid (the step is not taken, and the report says why)."""
 
 
+comptime SIGNATURE_PREFIX = 'Signature "'
+"""How the message of a named failure starts: `Signature "name": ` and
+then the error. Its origin is `Signature "name"` (see
+`ConjectureData.signature`)."""
+
+
+def signature_of(msg: String) -> Optional[String]:
+    """The name in a failure message marked by `signed_message`, if any."""
+    if not msg.startswith(SIGNATURE_PREFIX):
+        return None
+    var rest = String(msg[byte = SIGNATURE_PREFIX.byte_length() :])
+    var end = rest.find('": ')
+    if not end:
+        return None
+    return String(rest[byte = 0 : end.value()])
+
+
+def signed_message(
+    name: String, msg: String, *, replace: Bool = True
+) -> String:
+    """`msg` marked as a failure named `name`. A message that already has
+    a name keeps it unless `replace`. A `"` in `name` becomes `'`, so that
+    the name can be read back."""
+    var body = msg
+    var old = signature_of(msg)
+    if old:
+        if not replace:
+            return msg
+        body = String(
+            msg[
+                byte = SIGNATURE_PREFIX.byte_length()
+                + old.value().byte_length()
+                + 3 :
+            ]
+        )
+    return String(SIGNATURE_PREFIX, name.replace('"', "'"), '": ', body)
+
+
 struct Span(Copyable, Writable):
     """A contiguous run of choices made by one strategy draw."""
 
@@ -356,6 +394,8 @@ struct ConjectureData(Movable):
     var status: Status
     var frozen: Bool
     var interesting_origin: String
+    var failure_signature: String
+    """The name given with `signature`, if any."""
     var has_discards: Bool
     var misaligned: Bool
     var notes: List[String]
@@ -442,6 +482,7 @@ struct ConjectureData(Movable):
         self.status = Status.VALID
         self.frozen = False
         self.interesting_origin = String()
+        self.failure_signature = String()
         self.has_discards = False
         self.misaligned = False
         self.notes = List[String]()
@@ -1054,6 +1095,20 @@ struct ConjectureData(Movable):
         (`Settings(show_statistics=True)`) give the share of test cases
         that recorded each event (Hypothesis's `event`)."""
         self.events.append(msg)
+
+    def signature(mut self, name: String):
+        """Name the failure this test case raises, if it fails after this
+        call: two failures are then the same bug when they have the same
+        name, wherever they were raised, and different bugs when they
+        have different names (Ephyra's `signature`). Without a name, a
+        failure is identified by where its error was raised and its kind
+        (`At file:line:col: AssertionError`), and every error raised
+        without a location (a plain `raise Error(...)`) counts as one bug.
+        The report gives the name before the error. A later call replaces
+        the name; an error raised with its own name (`fail(msg,
+        signature=...)` or `with_signature`) keeps that one. Crashes and
+        timeouts in fork mode keep their own origins."""
+        self.failure_signature = name
 
     def feature(mut self, x: UInt64):
         """Record a coverage feature for the fuzz loop (`FuzzTarget.fuzz`):

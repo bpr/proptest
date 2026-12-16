@@ -743,7 +743,9 @@ port next.
   Mojo integer type).
 - Hypothesis's interesting-origin (exception type and location) becomes the
   `At file:line:col:` prefix that `std.testing` assertions and `fail()` put
-  on error messages; errors without one count as one bug.
+  on error messages; errors without one count as one bug. A test can name
+  its failures instead (`data.signature(name)`, after Ephyra), and they
+  are then told apart by name.
 - `@reproduce_failure` is the `reproduce=` setting.
 - `from_type` works at compile time, from field reflection; `check(prop)`
   infers strategies from the property's parameter types through overload

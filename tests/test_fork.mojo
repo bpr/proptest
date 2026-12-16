@@ -102,6 +102,23 @@ def test_ordinary_failures_are_reported_as_usual() raises:
     assert_true("AssertionError: x was 101" in msg, msg)
 
 
+def test_a_signature_comes_back_from_the_child() raises:
+    def prop(mut data: ConjectureData) raises:
+        var x = data.draw(integers())
+        data.signature("big" if x > 0 else "small")
+        if x > 100 or x < -100:
+            raise Error("out of range")
+
+    var msg = String()
+    try:
+        given_data(prop, forked())
+    except e:
+        msg = String(e)
+    assert_true("2 distinct failures" in msg, msg)
+    assert_true('Signature "big": out of range' in msg, msg)
+    assert_true('Signature "small": out of range' in msg, msg)
+
+
 def test_passing_tests_pass_and_side_effects_stay_in_the_child() raises:
     var calls = 0
 

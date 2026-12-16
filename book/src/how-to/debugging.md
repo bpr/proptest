@@ -49,6 +49,88 @@ A test that segfaults or aborts takes the run down with it, before
 proptest can shrink anything. Run it with `Settings(fork=True)`; see
 [Test code that crashes](crashes.md).
 
+## Tell bugs apart
+
+proptest tells bugs apart by where their errors were raised, and shrinks
+and reports each one separately (see [How proptest
+works](../explanation/how-it-works.md#distinct-failures)). When one
+assertion catches several bugs, they look like one, and the report gives
+only the simplest. Name the failure instead, by what the input is like:
+`data.signature(name)` names any failure that follows it in the test
+case. Failures with different names are different bugs, and each is
+shrunk without slipping into another.
+
+This sort has two bugs, but they fail the same assertion:
+
+```mojo
+from proptest import given_data, lists, integers, ConjectureData, Settings
+from std.testing import assert_equal
+
+def my_sort(xs: List[Int]) -> List[Int]:
+    var out = xs.copy()
+    sort(out)
+    var kept = List[Int]()
+    for i in range(len(out)):
+        if i == 0 or out[i] != out[i - 1]:  # bug: drops duplicates
+            kept.append(out[i])
+    if len(kept) > 2:
+        _ = kept.pop()  # bug: loses the largest of three or more
+    return kept^
+
+def main() raises:
+    def prop(mut data: ConjectureData) raises:
+        var xs = data.draw(lists(integers(0, 99)))
+        var expected = xs.copy()
+        sort(expected)
+        var duplicates = False
+        for i in range(1, len(expected)):
+            duplicates = duplicates or expected[i] == expected[i - 1]
+        data.signature("duplicates" if duplicates else "distinct")
+        assert_equal(my_sort(xs), expected)
+
+    try:
+        given_data(prop, Settings(database=None, seed=UInt64(1)))
+    except e:
+        print(e)
+```
+
+Without the `signature` line, the report shows only `[0, 0]`. With it
+(the seed makes the run repeatable; proptest stops looking for more bugs
+soon after it finds the first, so another run may find only one):
+
+```text
+proptest found 2 distinct failures.
+
+--- Failure 1 of 2 ---
+Falsifying example (names.mojo:27:19):
+    Draw 1: [0, 1, 2]
+Signature "distinct": At names.mojo:24:21: AssertionError: `left == right` comparison failed:
+   left: [0, 1]
+  right: [0, 1, 2]
+
+--- Failure 2 of 2 ---
+Falsifying example (names.mojo:27:19):
+    Draw 1: [0, 0]
+Signature "duplicates": At names.mojo:24:21: AssertionError: `left == right` comparison failed:
+   left: [0]
+  right: [0, 0]
+```
+
+A name also joins failures: the same name raised in different places is
+one bug. That's useful when the same check is written out in several
+places, and for plain `raise Error(...)` errors, which have no location
+and so would otherwise all count as one bug.
+
+`given` tests have no `data`; name their failures where they are raised:
+
+- `fail(msg, signature="name")` fails with a named error.
+- `raise with_signature("name", e)` names an error the test caught, from
+  an assertion or from the code under test.
+
+An error that carries its own name keeps it, even after
+`data.signature`. Crashes and timeouts in fork mode keep their own
+origins (the signal, or the timeout).
+
 ## See what the test computed
 
 - **Notes**: in a `given_data` test, `data.note(...)` adds lines to the

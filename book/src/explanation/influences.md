@@ -70,6 +70,14 @@ ghostwriter).
 - **`measure`**, which summarizes a number recorded in each test case in
   the run's statistics.
 
+## Ephyra
+
+- **Named failures**: `data.signature(name)` (Ephyra's `signature()`),
+  which tells failures apart by a name the test gives them.
+- **`check_shrinker`**, which tests a `with_shrinker` function.
+- The [guide for coding agents](../how-to/agents.md), after Ephyra's
+  `STARTUP.md`.
+
 ## What wasn't borrowed
 
 Some ideas from these libraries don't fit Conjecture:

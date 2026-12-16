@@ -96,6 +96,12 @@ end up with a minimal example of the wrong bug. With
 failure is reported, so it might as well be the simplest one found.
 Errors without a location prefix all count as one origin.
 
+A test can name its failures instead (`data.signature(name)`, or
+`fail(msg, signature=name)`), after Ephyra's signatures. A named failure's
+origin is its name, wherever it was raised: names can split one assertion
+into several bugs, by what the input is like, or join checks in several
+places into one ([Tell bugs apart](../how-to/debugging.md#tell-bugs-apart)).
+
 ## The example database
 
 The database maps each test to the choice sequences of its failures. It

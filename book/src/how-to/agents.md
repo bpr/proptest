@@ -84,7 +84,9 @@ proptest tells failures apart by where they were raised. The
 `std.testing` assertions and `fail(msg)` record their location;
 `raise Error(...)` doesn't, so every such error counts as the same bug,
 and shrinking can drift from one to another. Give each check its own
-assertion.
+assertion. When one check catches several bugs, name them by what the
+input is like, with `data.signature(name)` ([Tell bugs
+apart](debugging.md#tell-bugs-apart)).
 
 Short runs find shallow bugs. Once the properties pass a quick run, run
 them longer, with several seeds, or fuzz them in the background with

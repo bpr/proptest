@@ -129,6 +129,103 @@ def test_report_multiple_bugs_false_reports_one() raises:
     assert_true("given(1001)" in msg or "given(-1001)" in msg, msg)
 
 
+def data_failure_message[
+    T: def(mut ConjectureData) raises
+](test: T, settings: Settings) raises -> String:
+    try:
+        given_data(test, settings)
+    except e:
+        return String(e)
+    return String()
+
+
+def test_a_signature_tells_plain_errors_apart() raises:
+    # errors without a location are one bug, unless the test names them
+    def unnamed(mut data: ConjectureData) raises:
+        var x = data.draw(integers())
+        if x > 1000 or x < -1000:
+            raise Error("out of range")
+
+    var settings = Settings(database=None, max_examples=500)
+    var msg = data_failure_message(unnamed, settings)
+    assert_false("distinct failures" in msg, msg)
+
+    def named(mut data: ConjectureData) raises:
+        var x = data.draw(integers())
+        data.signature("big" if x > 0 else "small")
+        if x > 1000 or x < -1000:
+            raise Error("out of range")
+
+    msg = data_failure_message(named, settings)
+    assert_true("2 distinct failures" in msg, msg)
+    assert_true('Signature "big": out of range' in msg, msg)
+    assert_true('Signature "small": out of range' in msg, msg)
+    # each shrinks within its own name
+    assert_true("1001" in msg and "-1001" in msg, msg)
+
+
+def test_a_signature_joins_failures_from_different_places() raises:
+    def prop(x: Int) raises:
+        if x > 1000:
+            fail("too big", signature="out of range")
+        if x < -1000:
+            fail("too small", signature="out of range")
+
+    var msg = failure_message(prop, Settings(database=None, max_examples=500))
+    assert_false("distinct failures" in msg, msg)
+    assert_true('Signature "out of range": At ' in msg, msg)
+    assert_true("AssertionError: too " in msg, msg)
+
+
+def test_with_signature_names_a_caught_error() raises:
+    def check(x: Int) raises:
+        assert_true(x <= 1000 and x >= -1000, "out of range")
+
+    def prop(x: Int) raises:
+        try:
+            check(x)
+        except e:
+            raise with_signature("positive" if x > 0 else "negative", e)
+
+    var msg = failure_message(prop, Settings(database=None, max_examples=500))
+    assert_true("2 distinct failures" in msg, msg)
+    assert_true('Signature "positive": At ' in msg, msg)
+    assert_true('Signature "negative": At ' in msg, msg)
+
+
+def test_an_error_keeps_its_own_signature() raises:
+    def prop(mut data: ConjectureData) raises:
+        var x = data.draw(integers())
+        data.signature("from data")
+        if x > 1000:
+            fail("too big", signature="from fail")
+
+    var msg = data_failure_message(prop, Settings(database=None))
+    assert_true('Signature "from fail": ' in msg, msg)
+    assert_false("from data" in msg, msg)
+
+
+def test_signature_messages() raises:
+    from proptest.internal.data import signed_message, signature_of
+    from proptest.internal.engine import interesting_origin
+
+    var m = signed_message('a "b"', "At t.mojo:1:2: AssertionError: x")
+    assert_equal(m, "Signature \"a 'b'\": At t.mojo:1:2: AssertionError: x")
+    assert_equal(signature_of(m).value(), "a 'b'")
+    assert_equal(interesting_origin(m), "Signature \"a 'b'\"")
+    # the same name from anywhere is the same origin
+    assert_equal(
+        interesting_origin(signed_message("a 'b'", "something else")),
+        interesting_origin(m),
+    )
+    assert_equal(
+        signed_message("c", m),
+        'Signature "c": At t.mojo:1:2: AssertionError: x',
+    )
+    assert_equal(signed_message("c", m, replace=False), m)
+    assert_false(signature_of("Signature without quotes"))
+
+
 def test_database_replays_failures() raises:
     var db = String(".proptest/test-db-", getenv("USER", "x"))
     var calls = 0
