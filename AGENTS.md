@@ -38,7 +38,8 @@ and RapidCheck (see `docs/ideas.md`).
 | `pools.mojo` | Seed pools for the kit: `SeedPool`, `HeapPool`, `QueuePool`, `SingletonPool`, and `CoveragePool` (the fuzz loop's corpus) |
 | `internal/` | Engine internals (e.g. `pareto.mojo`) |
 | `internal/charmap_data.mojo`, `internal/decomposition_data.mojo` | **Generated** by `tools/gen_unicode.mojo` (`pixi run gen-unicode`) |
-| `tests/` | `test_*.mojo` suites and `run_all.sh` |
+| `tests/` | `test_*.mojo` suites and `run_all.sh`; `test_contracts.mojo` holds the contracts (properties of proptest itself, one per class of bug) |
+| `regressions/` | Fixed bugs, put back in on purpose: per bug, `injection.patch` and `meta.json`; `run.py` checks that the contracts catch each one (see `regressions/README.md`) |
 | `extras/` | NuMojo integration and its tests |
 | `tools/` | The Unicode table generator and the fuzz loop benchmark (`fuzz_bench.mojo`), in Mojo |
 | `tools/etna/` | ETNA-style benchmarks: BST, red-black tree and STLC workloads with mutants (see `docs/etna.md`) |
@@ -159,6 +160,10 @@ and RapidCheck (see `docs/ideas.md`).
   `docs/differences-from-hypothesis.md` when porting more, including
   ideas taken from Hegel. When an item from `docs/upstream.md` is ported,
   mark it done there.
+- **Fixed bugs:** each one gets an entry in `regressions/` (the fix
+  reversed, plus the contract in `tests/test_contracts.mojo` that
+  catches its class), checked with `pixi run regressions <id>`. The steps
+  are in `regressions/README.md`.
 
 ## Testing
 

@@ -776,6 +776,7 @@ port next.
 ```
 proptest/           the package (see "How it works")
 tests/              the test suite: pixi run test
+regressions/        fixed bugs, put back in to check the tests catch them: pixi run regressions
 examples/           pixi run examples
 extras/             proptest_numojo (NuMojo array strategies): pixi run test-numojo
 tools/              generator for the Unicode tables (charmap_data.mojo, decomposition_data.mojo)

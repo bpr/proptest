@@ -9,6 +9,9 @@ version = "0.1.0"
 # `pixi run test [FILES]`: every tests/test_*.mojo, or the given files
 test = "bash tests/run_all.sh"
 examples = "bash examples/run_all.sh"
+# `pixi run regressions [ID ...] [--matrix] [--check]`: put fixed bugs back
+# in and check that the tests catch them (see regressions/README.md)
+regressions = "python3 regressions/run.py"
 package = "mkdir -p build && mojo precompile proptest -o build/proptest.mojoc"
 format = "mojo format proptest tests examples extras tools"
 # NuMojo strategies (extras/proptest_numojo); see extras/run_tests.sh
