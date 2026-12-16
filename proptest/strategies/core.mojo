@@ -42,6 +42,7 @@ from proptest.internal.floats import (
     FLOAT_MAX,
     FLOAT_MIN_NORMAL,
     is_negative,
+    sign_aware_lte,
 )
 from proptest.internal.intervals import (
     IntervalSet,
@@ -236,6 +237,8 @@ def floats(
     As in Hypothesis: NaN is allowed only when neither bound is given (by
     default), infinities only when a side is unbounded, and shrinking
     prefers integers, then simple fractions, then everything else.
+    With `allow_subnormal=False`, a range whose every value is subnormal
+    raises `InvalidArgument`.
     """
     var nan_ok = allow_nan.value() if allow_nan else (
         not min_value and not max_value
@@ -268,8 +271,27 @@ def floats(
             )
     if lo > hi:
         raise Error("InvalidArgument: floats(): min_value > max_value")
-    var smallest = smallest_subnormal() if allow_subnormal else FLOAT_MIN_NORMAL
+    var smallest = smallest_subnormal()
+    if not allow_subnormal:
+        # A subnormal bound is not a value the draw may return, but the
+        # clamper falls back on the bounds (as Hypothesis's does): move
+        # each one inward past the subnormals, to the smallest normal or
+        # to zero, which keeps the same values allowed.
+        smallest = FLOAT_MIN_NORMAL
+        if _is_subnormal(lo):
+            lo = FLOAT_MIN_NORMAL if lo > 0 else -Float64(0)
+        if _is_subnormal(hi):
+            hi = Float64(0) if hi > 0 else -FLOAT_MIN_NORMAL
+        if not sign_aware_lte(lo, hi):
+            raise Error(
+                "InvalidArgument: floats(): every value between min_value"
+                " and max_value is subnormal, but allow_subnormal=False"
+            )
     return Floats(lo, hi, nan_ok, smallest)
+
+
+def _is_subnormal(x: Float64) -> Bool:
+    return x != 0 and abs(x) < FLOAT_MIN_NORMAL
 
 
 struct Floats32(Copyable, Strategy):

@@ -1022,6 +1022,14 @@ the same table at run time from `unicodedata` and caches it on disk.
   for `sampled_from`-like internals rather than in its public API.
   `one_of(s1, ..., s6)` also stores its strategies unboxed, so they need
   not be `Copyable`.
+- **`floats(allow_subnormal=False)` moves subnormal bounds inward**, to
+  the smallest normal or to zero, and raises `InvalidArgument` when every
+  value between the bounds is subnormal. Hypothesis keeps the bounds, and
+  its float clamper falls back on them, so `floats(1e-310, 2e-310,
+  allow_subnormal=False)` returns `1e-310` instead of raising, and
+  `floats(-1e-310, 1e-310, allow_subnormal=False)` returns `-1e-310`,
+  never the zero it allows. (Found by the generator-domain contract in
+  `tests/test_contracts.mojo`; an entry in `regressions/`.)
 - **`fixed_dictionaries`, `frozensets`, `iterables`, `randoms`,
   `slices`, `register_type_strategy`**: Python-specific types
   or behaviors, or (for `fixed_dictionaries`) easy to write with

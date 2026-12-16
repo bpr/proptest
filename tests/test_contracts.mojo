@@ -94,24 +94,38 @@ def _check_floats32(lo: Float64, hi: Float64) raises:
         )
 
 
-def _check_floats(lo: Float64, hi: Float64) raises:
+comptime _MIN_NORMAL = 2.2250738585072014e-308
+
+
+def _subnormal(x: Float64) -> Bool:
+    return x != 0 and abs(x) < _MIN_NORMAL
+
+
+def _check_floats(lo: Float64, hi: Float64, allow_subnormal: Bool) raises:
+    var call = String(
+        "floats(", lo, ", ", hi, ", allow_subnormal=", allow_subnormal, ")"
+    )
     var empty = lo > hi
+    if not allow_subnormal and not empty:
+        # zero, or a normal at either end
+        empty = not (
+            (lo <= 0 and hi >= 0) or hi >= _MIN_NORMAL or lo <= -_MIN_NORMAL
+        )
     var s: Floats
     try:
-        s = floats(lo, hi)
+        s = floats(lo, hi, allow_subnormal=allow_subnormal)
     except e:
         assert_true(
             empty and String(e).startswith("InvalidArgument"),
-            String("floats(", lo, ", ", hi, ") raised ", e),
+            String(call, " raised ", e),
         )
         return
-    assert_true(
-        not empty, String("floats(", lo, ", ", hi, ") accepted an empty range")
-    )
+    assert_true(not empty, String(call, " accepted a range without values"))
     for seed in range(20):
         var x = example(s, UInt64(seed))
         assert_true(
-            lo <= x and x <= hi, String("floats(", lo, ", ", hi, ") drew ", x)
+            lo <= x and x <= hi and (allow_subnormal or not _subnormal(x)),
+            String(call, " drew ", x),
         )
 
 
@@ -166,11 +180,19 @@ def test_a_ranged_strategy_draws_inside_its_range_or_refuses_an_empty_one() rais
     Bounds are drawn near `Float32` values, a few `Float64` steps either
     side, and often close together: a few `Float64` steps apart, so that
     many ranges hold no `Float32`, or a few `Float32` steps apart, so that
-    most draws land next to a bound."""
+    most draws land next to a bound. `floats` also gets bounds near the
+    subnormals, with and without `allow_subnormal`."""
 
     def prop(mut data: ConjectureData) raises:
         var kind = data.draw(integers(0, 3), "kind")
-        if kind <= 1:
+        if kind == 1 and data.draw(booleans()):
+            # bounds near the subnormals, which the smallest normal
+            # (about 222.5e-310) may cut off
+            var lo = Float64(data.draw(integers(-300, 300))) * 1e-310
+            var hi = lo + Float64(data.draw(integers(-2, 300))) * 1e-310
+            data.note(String("lo=", lo, " hi=", hi))
+            _check_floats(lo, hi, data.draw(booleans()))
+        elif kind <= 1:
             var lo = _draw_bound(data)
             var hi: Float64
             var width = data.draw(integers(0, 2))
@@ -190,7 +212,7 @@ def test_a_ranged_strategy_draws_inside_its_range_or_refuses_an_empty_one() rais
             if kind == 0:
                 _check_floats32(lo, hi)
             else:
-                _check_floats(lo, hi)
+                _check_floats(lo, hi, data.draw(booleans()))
         elif kind == 2:
             var lo = data.draw(integers(-1000, 1000))
             var hi = lo + data.draw(integers(-3, 1000))

@@ -40,8 +40,11 @@ floats(min_value: Optional[Float64] = None, max_value: Optional[Float64] = None,
 
 `Float64` values in the range. `allow_nan` defaults to true when there are
 no bounds; `allow_infinity` to true when a bound is missing.
-`exclude_min`/`exclude_max` make a bound exclusive. Shrinks towards 0, then
-towards simple integers and fractions.
+`exclude_min`/`exclude_max` make a bound exclusive. `allow_subnormal=False`
+leaves out subnormals (nonzero values smaller in magnitude than about
+`2.2e-308`), and raises `InvalidArgument` when every value between the
+bounds is one. Shrinks towards 0, then towards simple integers and
+fractions.
 
 ### `floats32`
 

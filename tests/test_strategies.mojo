@@ -153,6 +153,40 @@ def test_floats_no_subnormals() raises:
     given(floats(allow_subnormal=False), prop, fast())
 
 
+def test_floats_no_subnormals_with_subnormal_bounds() raises:
+    # the bounds are subnormal, so the clamper must not fall back on them
+    comptime NORMAL = 2.2250738585072014e-308
+
+    def is_allowed(x: Float64) -> Bool:
+        return x == 0.0 or abs(x) >= NORMAL
+
+    for seed in range(50):
+        var x = example(
+            floats(-1e-310, 1e-310, allow_subnormal=False), UInt64(seed)
+        )
+        assert_true(x == 0.0, String(x))
+        var y = example(
+            floats(-1e-310, 1.0, allow_subnormal=False), UInt64(seed)
+        )
+        assert_true(is_allowed(y) and y <= 1.0, String(y))
+        var z = example(
+            floats(-1.0, -1e-310, allow_subnormal=False), UInt64(seed)
+        )
+        assert_true(is_allowed(z) and z >= -1.0 and z < 0, String(z))
+
+
+def test_floats_no_subnormals_in_a_subnormal_range_raises() raises:
+    def raises_invalid(lo: Float64, hi: Float64) -> Bool:
+        try:
+            _ = floats(lo, hi, allow_subnormal=False)
+        except e:
+            return String(e).startswith("InvalidArgument")
+        return False
+
+    assert_true(raises_invalid(1e-310, 2e-310))
+    assert_true(raises_invalid(-2e-310, -1e-310))
+
+
 def test_floats32() raises:
     def prop(x: Float32) raises:
         assert_true(
