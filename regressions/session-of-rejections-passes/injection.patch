@@ -1,0 +1,13 @@
+diff --git a/proptest/runners.mojo b/proptest/runners.mojo
+index 079fd17..225f7a1 100644
+--- a/proptest/runners.mojo
++++ b/proptest/runners.mojo
+@@ -286,8 +286,6 @@ struct Session[F: def(mut ConjectureData) raises](Movable):
+         there are none). If test cases ran and every one was rejected (by
+         `assume` or a filter) or overran, raise `Unsatisfiable`, as
+         `given` does, rather than pass."""
+-        if self._runner.all_rejected():
+-            raise Error(self._runner.unsatisfiable_message())
+         var report = self.report()
+         _raise_failures(report, self._name, self._runner.settings)
+ 

@@ -1,0 +1,13 @@
+diff --git a/proptest/fuzz.mojo b/proptest/fuzz.mojo
+index 066cab2..9e4c78a 100644
+--- a/proptest/fuzz.mojo
++++ b/proptest/fuzz.mojo
+@@ -325,8 +325,6 @@ struct _Fuzzer(Movable):
+     def raise_failures(mut self, name: String) raises:
+         """Shrink and raise the failures found, if any, as `given` does.
+         Raise `Unsatisfiable` if every test case was rejected."""
+-        if self.runner.all_rejected():
+-            raise Error(self.runner.unsatisfiable_message())
+         if len(self.runner.interesting) == 0:
+             return
+         var settings = self.runner.settings.copy()

@@ -1,0 +1,34 @@
+diff --git a/proptest/strategies/core.mojo b/proptest/strategies/core.mojo
+index d1c58eb..016e3fc 100644
+--- a/proptest/strategies/core.mojo
++++ b/proptest/strategies/core.mojo
+@@ -282,9 +282,14 @@ struct Floats32(Copyable, Strategy):
+         self.inner = inner^
+ 
+     def do_draw(self, mut data: ConjectureData) raises -> Float32:
+-        # `floats32` made the bounds `Float32` values, and rounding to
+-        # nearest is monotonic, so the rounded draw stays within them
+-        return Float32(self.inner.do_draw(data))
++        var f = self.inner.do_draw(data)
++        var g = Float32(f)
++        # rounding to 32 bits can step outside the requested bounds
++        if Float64(g) < self.inner.min_value:
++            g = Float32(next_up(self.inner.min_value))
++        if Float64(g) > self.inner.max_value:
++            g = Float32(next_down(self.inner.max_value))
++        return g
+ 
+ 
+ def _f32_step(x: Float32, up: Bool) -> Float32:
+@@ -337,11 +342,6 @@ def floats32(
+         raise Error("InvalidArgument: cannot have allow_nan=True with bounds")
+     if isnan(lo) or isnan(hi):
+         raise Error("InvalidArgument: NaN bound for floats32()")
+-    # Round the bounds inward to `Float32` values (as Hypothesis does for
+-    # `width=32`): a bound between two of them would let a draw round to
+-    # the one outside the range
+-    lo = _f32_at_least(lo)
+-    hi = _f32_at_most(hi)
+     if lo > hi:
+         raise Error(
+             String(

@@ -1,0 +1,25 @@
+{
+ "id": "floats-without-subnormals-returns-a-subnormal-bound",
+ "title": "floats(lo, hi, allow_subnormal=False) draws a subnormal bound",
+ "class": "generator-domain",
+ "symptom": "wrong-result",
+ "cause": "the float clamper falls back on the bounds, and floats() kept subnormal bounds with allow_subnormal=False (as Hypothesis does), so floats(1e-310, 2e-310) drew 1e-310 instead of raising, and floats(-1e-310, 1e-310) drew -1e-310 instead of zero",
+ "found_by": "writing the generator-domain contract for the bug catalog (2026-12-15)",
+ "fixed_in": "uncommitted",
+ "oracles": [
+  {
+   "file": "tests/test_contracts.mojo",
+   "name": "test_a_ranged_strategy_draws_inside_its_range_or_refuses_an_empty_one"
+  }
+ ],
+ "regression": [
+  {
+   "file": "tests/test_strategies.mojo",
+   "name": "test_floats_no_subnormals_with_subnormal_bounds"
+  },
+  {
+   "file": "tests/test_strategies.mojo",
+   "name": "test_floats_no_subnormals_in_a_subnormal_range_raises"
+  }
+ ]
+}

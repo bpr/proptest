@@ -1,0 +1,21 @@
+diff --git a/proptest/strategies/core.mojo b/proptest/strategies/core.mojo
+index d1c58eb..d177b6c 100644
+--- a/proptest/strategies/core.mojo
++++ b/proptest/strategies/core.mojo
+@@ -342,16 +342,6 @@ def floats32(
+     # the one outside the range
+     lo = _f32_at_least(lo)
+     hi = _f32_at_most(hi)
+-    if lo > hi:
+-        raise Error(
+-            String(
+-                "InvalidArgument: floats32(): there are no Float32 values",
+-                " between min_value=",
+-                min_value.value() if min_value else lo,
+-                " and max_value=",
+-                max_value.value() if max_value else hi,
+-            )
+-        )
+     var f = Floats(lo, hi, nan_ok, 1.401298464324817e-45)
+     if inf_ok:
+         if not min_value:

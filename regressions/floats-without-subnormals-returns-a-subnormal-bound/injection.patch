@@ -1,0 +1,28 @@
+diff --git a/proptest/strategies/core.mojo b/proptest/strategies/core.mojo
+index 3eacd4b..e8d9abe 100644
+--- a/proptest/strategies/core.mojo
++++ b/proptest/strategies/core.mojo
+@@ -271,22 +271,7 @@ def floats(
+             )
+     if lo > hi:
+         raise Error("InvalidArgument: floats(): min_value > max_value")
+-    var smallest = smallest_subnormal()
+-    if not allow_subnormal:
+-        # A subnormal bound is not a value the draw may return, but the
+-        # clamper falls back on the bounds (as Hypothesis's does): move
+-        # each one inward past the subnormals, to the smallest normal or
+-        # to zero, which keeps the same values allowed.
+-        smallest = FLOAT_MIN_NORMAL
+-        if _is_subnormal(lo):
+-            lo = FLOAT_MIN_NORMAL if lo > 0 else -Float64(0)
+-        if _is_subnormal(hi):
+-            hi = Float64(0) if hi > 0 else -FLOAT_MIN_NORMAL
+-        if not sign_aware_lte(lo, hi):
+-            raise Error(
+-                "InvalidArgument: floats(): every value between min_value"
+-                " and max_value is subnormal, but allow_subnormal=False"
+-            )
++    var smallest = smallest_subnormal() if allow_subnormal else FLOAT_MIN_NORMAL
+     return Floats(lo, hi, nan_ok, smallest)
+ 
+ 

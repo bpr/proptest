@@ -1,0 +1,25 @@
+{
+ "id": "shrink-function-error-is-a-test-failure",
+ "title": "An error raised by a with_shrinker function counts as a test failure: it replaces the test's own failure, or is reported as a second one",
+ "class": "report-failure-kept",
+ "symptom": "wrong-result",
+ "cause": "WithShrinker.do_draw let the shrink function's error propagate out of the test case; a plain Error has the same origin as the test's own plain Error, and a located failure makes it a second origin",
+ "found_by": "Ephyra audit (2026-12-14): a scratch probe for its regression classes",
+ "fixed_in": "5b19099",
+ "oracles": [
+  {
+   "file": "tests/test_contracts.mojo",
+   "name": "test_a_report_shows_the_tests_own_failure"
+  }
+ ],
+ "regression": [
+  {
+   "file": "tests/test_value_shrinking.mojo",
+   "name": "test_a_raising_shrink_function_does_not_replace_the_failure"
+  },
+  {
+   "file": "tests/test_value_shrinking.mojo",
+   "name": "test_a_raising_shrink_function_is_not_another_failure"
+  }
+ ]
+}

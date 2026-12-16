@@ -1,0 +1,21 @@
+{
+ "id": "coverage-run-says-it-stopped-at-max-examples",
+ "title": "A run that check_coverage kept going past max_examples gives max_examples as its exit reason",
+ "class": "report-exit-reason",
+ "symptom": "wrong-result",
+ "cause": "the exit reason tested valid_count >= max_examples, which also holds when generation went past it for coverage",
+ "found_by": "writing the how-to on code that is random on purpose (2026-12-14)",
+ "fixed_in": "3c1594a",
+ "oracles": [
+  {
+   "file": "tests/test_contracts.mojo",
+   "name": "test_a_runs_exit_reason_says_why_it_stopped"
+  }
+ ],
+ "regression": [
+  {
+   "file": "tests/test_statistics.mojo",
+   "name": "test_check_coverage_generates_past_max_examples"
+  }
+ ]
+}

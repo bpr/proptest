@@ -1,0 +1,21 @@
+{
+ "id": "floats32-rounds-outside-its-bounds",
+ "title": "floats32() draws values outside bounds that aren't Float32 values (about 2% of draws, and every draw of the bound itself)",
+ "class": "generator-domain",
+ "symptom": "wrong-result",
+ "cause": "the Float64 draw was rounded to Float32 and then clamped with next_up/next_down of the Float64 bound, which rounds back to the same Float32 outside the range; the fix rounds the bounds inward to Float32 values first",
+ "found_by": "Ephyra audit (2026-12-14): a scratch probe for its regression classes",
+ "fixed_in": "5b19099",
+ "oracles": [
+  {
+   "file": "tests/test_contracts.mojo",
+   "name": "test_a_ranged_strategy_draws_inside_its_range_or_refuses_an_empty_one"
+  }
+ ],
+ "regression": [
+  {
+   "file": "tests/test_strategies.mojo",
+   "name": "test_floats32_keeps_to_bounds_that_are_not_float32_values"
+  }
+ ]
+}

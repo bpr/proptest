@@ -1,0 +1,21 @@
+{
+ "id": "floats32-accepts-a-range-without-float32-values",
+ "title": "floats32() accepts bounds with no Float32 value between them, and draws a value outside them",
+ "class": "generator-domain",
+ "symptom": "wrong-result",
+ "cause": "once the bounds are rounded inward, a range holding no Float32 has min > max, and nothing checked for it",
+ "found_by": "Ephyra audit (2026-12-14): a scratch probe for its regression classes",
+ "fixed_in": "5b19099",
+ "oracles": [
+  {
+   "file": "tests/test_contracts.mojo",
+   "name": "test_a_ranged_strategy_draws_inside_its_range_or_refuses_an_empty_one"
+  }
+ ],
+ "regression": [
+  {
+   "file": "tests/test_strategies.mojo",
+   "name": "test_floats32_without_float32_values_in_range_raises"
+  }
+ ]
+}

@@ -1,0 +1,20 @@
+diff --git a/proptest/strategies/core.mojo b/proptest/strategies/core.mojo
+index d1c58eb..8ab0141 100644
+--- a/proptest/strategies/core.mojo
++++ b/proptest/strategies/core.mojo
+@@ -2343,14 +2343,7 @@ struct WithShrinker[S: Strategy, F: def(S.Value) raises -> List[S.Value]](
+         # the index of the candidate taken. Only the shrinker sets one.
+         data.start_span(SHRINK_STEPS_LABEL)
+         while data.draw_boolean(SHRINK_STEP_P):
+-            var candidates: List[Self.S.Value]
+-            try:
+-                candidates = self.f(v)
+-            except e:
+-                # a bug in the shrink function, not in the code under
+-                # test: don't take the step
+-                data.mark_invalid(String(SHRINK_FUNCTION_RAISED, e))
+-                raise e^  # (unreachable: mark_invalid raises)
++            var candidates = self.f(v)
+             if len(candidates) == 0:
+                 break
+             var i = data.draw_integer(Int128(0), Int128(len(candidates) - 1))

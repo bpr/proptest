@@ -1,0 +1,21 @@
+{
+ "id": "fuzz-of-rejections-passes",
+ "title": "FuzzTarget.fuzz() passes when every test case was rejected",
+ "class": "verdict-evidence",
+ "symptom": "soundness-false-pass",
+ "cause": "the fuzz loop's raise_failures judged a run by its failures alone",
+ "found_by": "Ephyra audit (2026-12-14): a scratch probe for its regression classes",
+ "fixed_in": "5b19099",
+ "oracles": [
+  {
+   "file": "tests/test_contracts.mojo",
+   "name": "test_a_runs_verdict_matches_what_its_test_cases_did"
+  }
+ ],
+ "regression": [
+  {
+   "file": "tests/test_fuzz.mojo",
+   "name": "test_fuzz_raises_when_every_test_case_is_rejected"
+  }
+ ]
+}
