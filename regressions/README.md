@@ -58,7 +58,7 @@ fails the same way every time.
 |---|---|---|---|
 | [`floats32-rounds-outside-its-bounds`](floats32-rounds-outside-its-bounds) | `floats32()` draws values outside bounds that aren't `Float32` values | generator-domain | 5b19099 |
 | [`floats32-accepts-a-range-without-float32-values`](floats32-accepts-a-range-without-float32-values) | `floats32()` accepts bounds with no `Float32` between them | generator-domain | 5b19099 |
-| [`floats-without-subnormals-returns-a-subnormal-bound`](floats-without-subnormals-returns-a-subnormal-bound) | `floats(lo, hi, allow_subnormal=False)` draws a subnormal bound | generator-domain | uncommitted |
+| [`floats-without-subnormals-returns-a-subnormal-bound`](floats-without-subnormals-returns-a-subnormal-bound) | `floats(lo, hi, allow_subnormal=False)` draws a subnormal bound | generator-domain | 3082187 |
 | [`shrink-function-error-is-a-test-failure`](shrink-function-error-is-a-test-failure) | a `with_shrinker` function's error replaces the test's failure, or is a second one | report-failure-kept | 5b19099 |
 | [`session-of-rejections-passes`](session-of-rejections-passes) | `Session.raise_failures()` passes when every test case was rejected | verdict-evidence | 5b19099 |
 | [`fuzz-of-rejections-passes`](fuzz-of-rejections-passes) | `FuzzTarget.fuzz()` passes when every test case was rejected | verdict-evidence | 5b19099 |

@@ -5,7 +5,7 @@
  "symptom": "wrong-result",
  "cause": "the float clamper falls back on the bounds, and floats() kept subnormal bounds with allow_subnormal=False (as Hypothesis does), so floats(1e-310, 2e-310) drew 1e-310 instead of raising, and floats(-1e-310, 1e-310) drew -1e-310 instead of zero",
  "found_by": "writing the generator-domain contract for the bug catalog (2026-12-15)",
- "fixed_in": "uncommitted",
+ "fixed_in": "3082187",
  "oracles": [
   {
    "file": "tests/test_contracts.mojo",
