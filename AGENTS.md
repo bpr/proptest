@@ -17,7 +17,7 @@ and RapidCheck (see `docs/ideas.md`).
 
 ## Tech stack
 
-- Mojo 1.3 (the 1.3.0rc1 release candidate, from the max-nightly channel),
+- Mojo 1.3 (the 1.3.0rc4 release candidate, from the max-nightly channel),
   managed with pixi. The source must also build with the Mojo 1.4 nightlies:
   the `mojo14` pixi environment (`pixi run -e mojo14 ...`) has the latest
   one. 1.3 is the floor (use enums, unions, guards and the rest of 1.3

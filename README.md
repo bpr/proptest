@@ -75,7 +75,7 @@ to me.
 
 ## Setup
 
-proptest needs Mojo 1.3 or later. The pixi workspace pins the 1.3.0rc1
+proptest needs Mojo 1.3 or later. The pixi workspace pins the 1.3.0rc4
 release candidate (from the nightly channel) and has a second environment,
 `mojo14`, with the latest Mojo 1.4 nightly; proptest is tested with both:
 

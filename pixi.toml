@@ -36,7 +36,7 @@ cmd = "mkdir -p build/ucd && curl -fsSL -o build/ucd/UnicodeData.txt https://www
 # candidate; `mojo14` tracks the 1.4 nightlies, to keep the source working
 # with both (`pixi run -e mojo14 test`).
 [feature.mojo13.dependencies]
-mojo = "==1.3.0rc1"
+mojo = "==1.3.0rc4"
 
 [feature.mojo14.dependencies]
 mojo = ">=1.4.0.dev2026121205,<1.5"
