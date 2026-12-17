@@ -1,0 +1,29 @@
+{
+ "id": "session-forgets-saved-failures",
+ "title": "A Session replays the failures saved in the database only if the loop calls reuse()",
+ "class": "replay",
+ "symptom": "soundness-false-pass",
+ "cause": "given and the fuzz loop replayed saved failures before generating, but a Session left it to the loop, so a loop that never called reuse() lost a failure an earlier run had found",
+ "found_by": "Ephyra audit (2026-12-14): its replay contract, a saved failure is replayed whatever drives the run",
+ "fixed_in": "eb78257",
+ "oracles": [
+  {
+   "file": "tests/test_contracts.mojo",
+   "name": "test_a_saved_failure_is_replayed_by_the_next_run_of_its_test"
+  }
+ ],
+ "regression": [
+  {
+   "file": "tests/test_runners.mojo",
+   "name": "test_a_session_replays_saved_failures_before_its_first_test_case"
+  },
+  {
+   "file": "tests/test_runners.mojo",
+   "name": "test_a_sessions_report_includes_saved_failures"
+  },
+  {
+   "file": "tests/test_runners.mojo",
+   "name": "test_a_saved_failure_that_now_passes_is_deleted"
+  }
+ ]
+}

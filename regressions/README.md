@@ -64,6 +64,7 @@ fails the same way every time.
 | [`fuzz-of-rejections-passes`](fuzz-of-rejections-passes) | `FuzzTarget.fuzz()` passes when every test case was rejected | verdict-evidence | 5b19099 |
 | [`fuzz-all-of-rejections-passes`](fuzz-all-of-rejections-passes) | `fuzz_all()` passes a target whose every test case was rejected | verdict-evidence | 5b19099 |
 | [`coverage-run-says-it-stopped-at-max-examples`](coverage-run-says-it-stopped-at-max-examples) | a run that `check_coverage` kept going says it stopped at `max_examples` | report-exit-reason | 3c1594a |
+| [`session-forgets-saved-failures`](session-forgets-saved-failures) | a `Session` replays saved failures only if the loop calls `reuse()` | replay | eb78257 |
 
 These contracts (in `tests/test_contracts.mojo`) catch them:
 
@@ -89,6 +90,14 @@ These contracts (in `tests/test_contracts.mojo`) catch them:
   run says it stopped at `max_examples` only when it ran exactly that
   many valid test cases. A run that `check_coverage` kept going past
   them says so.
+- `test_a_saved_failure_is_replayed_by_the_next_run_of_its_test`
+  (replay, after Ephyra's `replay_contract.rs`): a failure one run found
+  and saved, the next run of the same test replays, with another seed,
+  whatever drives either run (`given_data`, a `Session`,
+  `FuzzTarget.fuzz`, `fuzz_all`). The test then fails only on the saved
+  value, so only a replay finds it. A run under another key replays
+  nothing, and once the test passes on it, the saved failure is
+  deleted.
 
 ## An entry
 
@@ -103,7 +112,7 @@ These contracts (in `tests/test_contracts.mojo`) catch them:
 |---|---|
 | `id` | the directory's name: what goes wrong, in a few words |
 | `title` | one line, as an issue title |
-| `class` | the contract the bug breaks, shared by its siblings: `generator-domain`, `verdict-evidence`, `report-failure-kept`, `report-exit-reason`, ... (Ephyra's names where one fits) |
+| `class` | the contract the bug breaks, shared by its siblings: `generator-domain`, `verdict-evidence`, `report-failure-kept`, `report-exit-reason`, `replay`, ... (Ephyra's names where one fits) |
 | `symptom` | `wrong-result`, `soundness-false-pass`, `false-failure`, `crash`, `non-termination`, `data-loss`, ... |
 | `cause` | the root cause, in a sentence |
 | `found_by` | how the bug was found |

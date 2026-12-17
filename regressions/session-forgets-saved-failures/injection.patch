@@ -1,0 +1,24 @@
+diff --git a/proptest/runners.mojo b/proptest/runners.mojo
+index 4ead508..8f5d12a 100644
+--- a/proptest/runners.mojo
++++ b/proptest/runners.mojo
+@@ -219,9 +219,7 @@ struct Session[F: def(mut ConjectureData) raises](Movable):
+ 
+     def _replay_saved(mut self):
+         """Replay the saved failures, once, before anything else runs."""
+-        if not self._replayed:
+-            self._replayed = True
+-            self._runner.reuse_existing_examples()
++        pass
+ 
+     def generate(mut self) raises -> TestCase:
+         """Run a test case drawn afresh: random choices, after a prefix no
+@@ -318,7 +316,7 @@ struct Session[F: def(mut ConjectureData) raises](Movable):
+         """Replay the failures saved in the database now, if the session
+         hasn't yet (it does before the first test case it runs). Those
+         that no longer fail are deleted."""
+-        self._replay_saved()
++        self._runner.reuse_existing_examples()
+ 
+     # ===------------------------------------------------------------------=== #
+     # State

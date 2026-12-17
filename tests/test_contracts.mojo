@@ -11,6 +11,7 @@ entry's injection applied, its oracles must fail; on the clean tree they
 pass. They run proptest under proptest, with fixed seeds, so they fail
 the same way every time."""
 
+from std.tempfile import TemporaryDirectory
 from std.testing import TestSuite, assert_true
 from std.utils.numerics import nextafter
 
@@ -260,19 +261,29 @@ def _verdict(driver: Int, how: Int, all_rejected: Bool, seed: Int) -> String:
         elif how == 2 and reject:
             data.mark_invalid("rejected")
 
+    return _drive(driver, test, _inner(seed))
+
+
+def _drive[
+    T: def(mut ConjectureData) raises
+](driver: Int, var test: T, settings: Settings) -> String:
+    """Run `test` with `settings`, driven by `given_data` (driver 0), a
+    `Session` that generates 100 test cases (1), `FuzzTarget.fuzz` (2) or
+    `fuzz_all` (3), with at most 200 test cases. Returns the error raised
+    ("" if the run passed)."""
     try:
         if driver == 0:
-            given_data(test, _inner(seed))
+            given_data(test, settings)
         elif driver == 1:
-            var s = Session(test, _inner(seed))
+            var s = Session(test^, settings)
             for _ in range(100):
                 _ = s.generate()
             s.raise_failures()
         elif driver == 2:
-            var t = fuzz_target_data(test, _inner(seed))
+            var t = fuzz_target_data(test^, settings)
             _ = t.fuzz(10, max_inputs=200)
         else:
-            var t = fuzz_target_data(test, _inner(seed))
+            var t = fuzz_target_data(test^, settings)
             _ = fuzz_all(t, max_inputs=200)
     except e:
         return String(e)
@@ -445,6 +456,110 @@ def test_a_runs_exit_reason_says_why_it_stopped() raises:
             )
 
     given_data(prop, _outer(60))
+
+
+# ===----------------------------------------------------------------------=== #
+# replay: a failure one run saves, the next run of the same test replays,
+# whatever drives either run
+# ===----------------------------------------------------------------------=== #
+
+
+def _replay_run(
+    driver: Int,
+    fails_from: Int,
+    fails_at: Int,
+    seed: Int,
+    db: String,
+    key: String,
+) -> String:
+    """Run a test that fails when `x >= fails_from` (if that isn't -1) or
+    `x == fails_at`, saying "x was <x>", with the database at `db` under
+    `key`. Returns the error raised ("" if the run passed)."""
+
+    def test(mut data: ConjectureData) raises {var fails_from, var fails_at}:
+        var x = data.draw(integers(0, 1 << 40), "x")
+        if (fails_from >= 0 and x >= fails_from) or x == fails_at:
+            raise Error(String("x was ", x, "."))
+
+    var settings = _inner(seed)
+    settings.database = db
+    settings.database_key = key
+    return _drive(driver, test, settings)
+
+
+def _reported_x(error: String) -> Int:
+    """The `x` in "x was <x>." in `error`, or -1."""
+    var parts = error.split("x was ")
+    if len(parts) < 2:
+        return -1
+    var n = 0
+    var digits = 0
+    for b in parts[1].as_bytes():
+        if b < 48 or b > 57:
+            break
+        n = n * 10 + Int(b - 48)
+        digits += 1
+    return n if digits > 0 else -1
+
+
+def test_a_saved_failure_is_replayed_by_the_next_run_of_its_test() raises:
+    """A failure that one run found and saved, the next run of the same
+    test (the same database key) replays, with another seed, before it
+    generates anything, whatever drives either run: `given_data`, a
+    `Session`, `FuzzTarget.fuzz` or `fuzz_all`. The test then fails only
+    on the value saved (as if the bug had become rarer), so the run finds
+    it only by replaying it. A run under another key replays nothing.
+    Once the test passes on it, the next run deletes it."""
+
+    def prop(mut data: ConjectureData) raises:
+        var saver = data.draw(integers(0, 3), "saver")
+        var replayer = data.draw(integers(0, 3), "replayer")
+        var other = data.draw(integers(0, 3), "other")
+        # not a boundary value, which the generator might try at once
+        var fails_from = 1_000_003 + 7 * data.draw(integers(0, 1 << 30))
+        var seed = data.draw(integers(0, 1 << 30), "seed")
+        # nothing that raises goes inside the `with`: TemporaryDirectory
+        # swallows errors (mojo-bugs/unfiled/tempdir-exit-swallows-errors)
+        var first: String
+        var again = String()
+        var elsewhere = String()
+        var fixed = String()
+        var kept = -1
+        var n: Int
+        with TemporaryDirectory(prefix="proptest-contract-") as db:
+            first = _replay_run(saver, fails_from, -1, seed, db, "a")
+            n = _reported_x(first)
+            if n >= 0:
+                again = _replay_run(replayer, -1, n, seed + 1, db, "a")
+                elsewhere = _replay_run(other, -1, n, seed + 2, db, "b")
+                fixed = _replay_run(replayer, -1, -1, seed + 3, db, "a")
+                kept = len(ExampleDatabase(db).fetch("a"))
+        data.note(String("the first run reported: ", first))
+        # every driver finds x >= fails_from at once; the check is on replay
+        assume(n >= 0)
+        assert_true(
+            String("x was ", n, ".") in again,
+            String(
+                "the next run of the test didn't replay x=",
+                n,
+                ": ",
+                again if again.byte_length() > 0 else "it passed",
+            ),
+        )
+        assert_true(
+            elsewhere.byte_length() == 0,
+            String("a run under another key failed: ", elsewhere),
+        )
+        assert_true(
+            fixed.byte_length() == 0,
+            String("a test that can't fail failed: ", fixed),
+        )
+        assert_true(
+            kept == 0,
+            String(kept, " saved failures kept after they passed"),
+        )
+
+    given_data(prop, _outer(40))
 
 
 def main() raises:

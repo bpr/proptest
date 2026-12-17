@@ -201,6 +201,9 @@ and RapidCheck (see `docs/ideas.md`).
 - `case` is a keyword (`match`); don't name a variable `case`.
 - No negative list indexing.
 - No `len(String)`.
+- An error raised inside `with TemporaryDirectory() as d:` is
+  swallowed (`mojo-bugs/unfiled/tempdir-exit-swallows-errors`): keep
+  assertions and anything else that may raise out of the block.
 - `Float64.max` is infinity; use `max_finite`. (`MAX`, `MIN`, `MAX_FINITE` and
   `MIN_FINITE` are the deprecated names.)
 
