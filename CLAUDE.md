@@ -28,6 +28,12 @@ pixi run book-test                              # compile and run the book's exa
 
 ## Workflow
 
+- Load the `mojo-syntax` skill before writing or reviewing Mojo, together
+  with this repository's `mojo-code-style` skill, and
+  `mojo-docstring-style` for doc strings. The Modular skills are installed
+  from `~/src/mojo/repos/skills` by symlinks in `~/.claude/skills/`;
+  `git pull` there to update them. The style skills live in
+  `.claude/skills/` and say how to refresh their copies of the guides.
 - Prefer running a single test file over `pixi run test` while iterating;
   each file takes 30 s to 2 minutes to compile.
 - Run `pixi run format` before considering a change done.

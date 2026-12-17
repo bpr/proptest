@@ -25,6 +25,15 @@ and RapidCheck (see `docs/ideas.md`).
 - Stdlib sources: `~/src/mojo/repos/modular/Mojo/stdlib/std`
 - Docs/changelog: `~/src/mojo/repos/modular/Mojo/docs` (check these when unsure of an API).
 - Optional: NuMojo, used only by `extras/`.
+- Modular's official agent skills
+  ([modular/skills](https://github.com/modular/skills)) are cloned at
+  `~/src/mojo/repos/skills` and linked into `~/.claude/skills/`;
+  elsewhere, install them with `npx skills add modular/skills`.
+  `mojo-syntax` corrects outdated Mojo: read it before writing Mojo here.
+  This repository's own skills, `.claude/skills/mojo-code-style` and
+  `.claude/skills/mojo-docstring-style`, apply Modular's stdlib code and
+  docstring style guides with this project's exceptions; other agents can
+  read their `SKILL.md` files directly.
 
 ## Project layout
 
@@ -153,6 +162,10 @@ and RapidCheck (see `docs/ideas.md`).
 
 ## Rules
 
+- Follow Modular's stdlib code and docstring style guides as
+  `.claude/skills/mojo-code-style/SKILL.md` and
+  `.claude/skills/mojo-docstring-style/SKILL.md` apply them here: they
+  hold the current guides and list where this project departs from them.
 - **Generated files:** edit the generator in `tools/`, never
   `internal/charmap_data.mojo` or `internal/decomposition_data.mojo`
   directly, then regenerate.
