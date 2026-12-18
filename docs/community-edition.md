@@ -11,10 +11,9 @@ To check whether 1.3.0 is out:
 pixi search -c https://conda.modular.com/max mojo-compiler
 ```
 
-Status as of 2026-12-12: the stable channel has 1.2.0; the nightly channel
-has 1.3.0rc1, which `pixi.toml` and the recipe pin. The recipe built and
-passed its test from GitHub (commit `b3a08e7`) with the 1.3.0.dev2026110705
-nightly.
+Status as of 2026-12-17: the stable channel has 1.2.0; the nightly channel
+has 1.3.0rc4, which `pixi.toml` and the recipe pin. The recipe builds and
+passes its test from the working tree with 1.3.0rc4.
 
 ## Checklist
 

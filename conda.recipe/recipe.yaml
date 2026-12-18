@@ -13,8 +13,9 @@
 context:
   version: "0.1.0"
   # A precompiled .mojoc only loads in the compiler that built it, so the
-  # compiler is pinned exactly.
-  mojo_version: "1.3.0rc1"
+  # compiler is pinned exactly. Until Mojo 1.3.0 is out: the newest 1.3
+  # release candidate.
+  mojo_version: "1.3.0rc4"
 
 package:
   name: proptest
