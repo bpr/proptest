@@ -9,7 +9,7 @@ proptest is packaged as a conda package with
 
 ```sh
 rattler-build build --recipe conda.recipe/recipe.yaml \
-  -c conda-forge -c https://conda.modular.com/max-nightly
+  -c conda-forge -c https://conda.modular.com/max
 ```
 
 This builds the working tree, runs `conda.recipe/test_package.mojo` against
@@ -25,10 +25,8 @@ It does **not** use `max-nightly`. A recipe that needs a nightly compiler
 can't resolve its dependencies there. The CI records the failure, and a
 recipe still failing after four weeks is deleted automatically.
 
-proptest needs Mojo 1.3, which is only on the nightly channel so far (its
-fourth release candidate, 1.3.0rc4, since 2026-12-17), so it can be
-submitted once `mojo-compiler 1.3.0` is on the stable `max` channel. Until
-then the recipe pins the newest release candidate.
+proptest needs Mojo 1.3. Mojo 1.3.0 has been on the stable `max` channel
+since 2026-12-17, and the recipe pins it.
 
 ### Submitting
 

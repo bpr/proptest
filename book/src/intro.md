@@ -62,7 +62,6 @@ in the repository has the full list, with the reason for each.
 
 ## Requirements
 
-proptest needs **Mojo 1.3** or later, and is tested with the 1.3.0 release
-candidate and the Mojo 1.4 nightlies. Until Mojo 1.3.0 is released, that
-means the nightly channel. See [Introduction to proptest](tutorial/introduction.md#installing-proptest)
+proptest needs **Mojo 1.3** or later, and is tested with Mojo 1.3.0 and the
+Mojo 1.4 nightlies. See [Introduction to proptest](tutorial/introduction.md#installing-proptest)
 for installation.

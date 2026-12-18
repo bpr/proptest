@@ -5,9 +5,8 @@ proptest, write a test, and read its reports.
 
 ## Installing proptest
 
-proptest needs Mojo 1.3 or later (it is tested with the 1.3.0 release
-candidate and the 1.4 nightlies); until Mojo 1.3.0 is released, that means
-the nightly channel. The repository uses [pixi](https://pixi.sh):
+proptest needs Mojo 1.3 or later (it is tested with Mojo 1.3.0 and the 1.4
+nightlies). The repository uses [pixi](https://pixi.sh):
 
 ```sh
 git clone https://github.com/bpr/proptest
@@ -19,9 +18,9 @@ pixi run package     # writes build/proptest.mojoc
 
 To use proptest from your project, either put the repository on the
 include path (`mojo run -I path/to/proptest ...`) or put the directory
-containing `proptest.mojoc` there. proptest will be published on the
-modular-community channel once Mojo 1.3.0 is released; then
-`pixi add proptest` will be enough.
+containing `proptest.mojoc` there. proptest is being submitted to the
+modular-community channel; once it is there, `pixi add proptest` will be
+enough.
 
 ## Defining a simple test
 

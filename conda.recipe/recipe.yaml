@@ -3,19 +3,16 @@
 # Local build (from the repository root; builds the working tree):
 #
 #   rattler-build build --recipe conda.recipe/recipe.yaml \
-#     -c conda-forge -c https://conda.modular.com/max-nightly
+#     -c conda-forge -c https://conda.modular.com/max
 #
 # The copy submitted to modular-community (recipes/proptest/recipe.yaml)
-# replaces `source` with the GitHub repository at a full commit SHA, and
-# pins a stable `mojo_version` (modular-community builds only against the
-# stable https://conda.modular.com/max channel).
+# replaces `source` with the GitHub repository at a full commit SHA.
 
 context:
   version: "0.1.0"
   # A precompiled .mojoc only loads in the compiler that built it, so the
-  # compiler is pinned exactly. Until Mojo 1.3.0 is out: the newest 1.3
-  # release candidate.
-  mojo_version: "1.3.0rc4"
+  # compiler is pinned exactly.
+  mojo_version: "1.3.0"
 
 package:
   name: proptest

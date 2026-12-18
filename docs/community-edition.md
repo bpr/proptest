@@ -1,34 +1,29 @@
 # Submitting proptest to modular-community
 
-Wait until Mojo 1.3.0 is released. The modular-community CI builds only
-against the stable channel (`https://conda.modular.com/max`), never
-`max-nightly`, and proptest needs Mojo 1.3. A recipe that fails CI is
-deleted automatically after four weeks.
+The modular-community CI builds only against the stable channel
+(`https://conda.modular.com/max`), never `max-nightly`, and proptest needs
+Mojo 1.3. A recipe that fails CI is deleted automatically after four
+weeks.
 
-To check whether 1.3.0 is out:
-
-```sh
-pixi search -c https://conda.modular.com/max mojo-compiler
-```
-
-Status as of 2026-12-17: the stable channel has 1.2.0; the nightly channel
-has 1.3.0rc4, which `pixi.toml` and the recipe pin. The recipe builds and
-passes its test from the working tree with 1.3.0rc4.
+Status as of 2026-12-17: Mojo 1.3.0 is on the stable channel (released
+that day), and `pixi.toml` and the recipe pin it. The tests, examples and
+NuMojo strategy tests pass on it, and the recipe builds and passes its
+test with the CI's channels.
 
 ## Checklist
 
 ### 1. Update proptest
 
-- [ ] In `pixi.toml`, pin the `mojo13` feature to the release:
+- [x] In `pixi.toml`, pin the `mojo13` feature to the release:
       `mojo = "==1.3.0"` (or `">=1.3.0,<1.4"`), and add
       `https://conda.modular.com/max` to `channels` (keep `max-nightly`
       for the `mojo14` environment).
-- [ ] Run `pixi install`, `pixi run test`, `pixi run examples`, and
-      `pixi run test-numojo`, and fix anything 1.3.0 broke.
-- [ ] In `conda.recipe/recipe.yaml`, set `mojo_version: "1.3.0"`. Bump
+- [x] Run `pixi install`, `pixi run test`, `pixi run examples`, and
+      `pixi run test-numojo`, and fix anything 1.3.0 broke (nothing did).
+- [x] In `conda.recipe/recipe.yaml`, set `mojo_version: "1.3.0"`. Bump
       `version` too if you're releasing more than 0.1.0, and keep it in
       step with `version` in `pixi.toml`.
-- [ ] Build and test the package locally against the stable channel:
+- [x] Build and test the package locally against the stable channel:
       ```sh
       rattler-build build --recipe conda.recipe/recipe.yaml \
         -c conda-forge -c https://conda.modular.com/max

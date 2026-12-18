@@ -1,6 +1,6 @@
 [workspace]
 authors = ["Brian Rogoff <brogoff@gmail.com>"]
-channels = ["https://conda.modular.com/max-nightly", "conda-forge"]
+channels = ["https://conda.modular.com/max", "conda-forge"]
 name = "proptest"
 platforms = ["linux-64"]
 version = "0.1.0"
@@ -32,11 +32,14 @@ etna = "mkdir -p build && mojo build -O3 -I . -I tools/etna -o build/etna tools/
 env = { UNICODE_VERSION = "17.0.0" }
 cmd = "mkdir -p build/ucd && curl -fsSL -o build/ucd/UnicodeData.txt https://www.unicode.org/Public/$UNICODE_VERSION/ucd/UnicodeData.txt && curl -fsSL -o build/ucd/CaseFolding.txt https://www.unicode.org/Public/$UNICODE_VERSION/ucd/CaseFolding.txt && mojo run tools/gen_unicode.mojo build/ucd && mojo format --quiet proptest/internal/charmap_data.mojo proptest/internal/decomposition_data.mojo"
 
-# Two compilers: the default environment pins the Mojo 1.3 release
-# candidate; `mojo14` tracks the 1.4 nightlies, to keep the source working
-# with both (`pixi run -e mojo14 test`).
+# Two compilers: the default environment pins Mojo 1.3.0, the stable
+# release the conda package is built with; `mojo14` tracks the 1.4
+# nightlies, to keep the source working with both (`pixi run -e mojo14 test`).
 [feature.mojo13.dependencies]
-mojo = "==1.3.0rc4"
+mojo = "==1.3.0"
+
+[feature.mojo14]
+channels = ["https://conda.modular.com/max-nightly"]
 
 [feature.mojo14.dependencies]
 mojo = ">=1.4.0.dev2026121205,<1.5"

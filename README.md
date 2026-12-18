@@ -75,9 +75,9 @@ to me.
 
 ## Setup
 
-proptest needs Mojo 1.3 or later. The pixi workspace pins the 1.3.0rc4
-release candidate (from the nightly channel) and has a second environment,
-`mojo14`, with the latest Mojo 1.4 nightly; proptest is tested with both:
+proptest needs Mojo 1.3 or later. The pixi workspace pins Mojo 1.3.0 (from
+the stable channel) and has a second environment, `mojo14`, with the latest
+Mojo 1.4 nightly; proptest is tested with both:
 
 ```sh
 pixi install
@@ -89,8 +89,8 @@ pixi run -e mojo14 test   # the test suite with Mojo 1.4
 To use it from another project, put this directory on the include path
 (`mojo run -I path/to/proptest-repo ...`), or build a package with
 `pixi run package` (writes `build/proptest.mojoc`). There is also a conda
-recipe (`conda.recipe/`); proptest will go on the modular-community
-channel once Mojo 1.3 is released (see `docs/publishing.md`).
+recipe (`conda.recipe/`), built for Mojo 1.3.0, for the modular-community
+channel (see `docs/publishing.md`).
 
 ## Writing tests
 
