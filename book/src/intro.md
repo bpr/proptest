@@ -1,7 +1,6 @@
 # proptest
 
-proptest is a property testing framework for [Mojo](https://www.modular.com/mojo)
-(i.e., the QuickCheck family) inspired by the
+proptest is a property testing framework for [Mojo](https://www.modular.com/mojo), inspired by the
 [Hypothesis](https://hypothesis.works/) framework for Python, with ideas
 from Rust's [proptest](https://github.com/proptest-rs/proptest) and
 [quickcheck](https://github.com/BurntSushi/quickcheck), Haskell's
@@ -33,14 +32,19 @@ def test_sort_is_ordered() raises:
 ~    test_sort_is_ordered()
 ```
 
-proptest is built on Hypothesis's *Conjecture* engine. Strategies don't
+proptest is built on Hypothesis's *Conjecture* engine, with shrink passes
+from [Hegel](https://github.com/hegeldev/hegel), a Rust reimplementation
+of Conjecture by Hypothesis's developers. Strategies don't
 generate values directly: they parse them from a recorded sequence of
 choices, and the shrinker simplifies that sequence. Shrinking therefore
 works for every strategy, including the ones you write yourself, without
 any shrinking code of your own. The other libraries contributed most of
 the typed API: inferring inputs from a property's parameter types,
 constraint types such as `Positive[T]`, coverage checking, and
-model-based testing.
+model-based testing. [Influences and differences](explanation/influences.md)
+says what came from where, including smaller features from PropEr,
+QuickerCheck and Ephyra, and ideas from research on property-based
+testing.
 
 ## How this book is organized
 

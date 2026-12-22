@@ -13,9 +13,7 @@ examples = "bash examples/run_all.sh"
 # in and check that the tests catch them (see regressions/README.md)
 regressions = "python3 regressions/run.py"
 package = "mkdir -p build && mojo precompile proptest -o build/proptest.mojoc"
-format = "mojo format proptest tests examples extras tools"
-# NuMojo strategies (extras/proptest_numojo); see extras/run_tests.sh
-test-numojo = "bash extras/run_tests.sh"
+format = "mojo format proptest tests examples tools"
 # The book (book/), built with mdbook (not a pixi dependency: install it
 # with `cargo install mdbook`). book-test runs the book's complete examples.
 book = "mdbook build book"

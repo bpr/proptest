@@ -447,10 +447,3 @@ commands[*Cs: Command](model, *, weights: List[Int], max_commands: Int = 50) rai
 ```
 
 Programs of commands. See [Stateful and model-based testing](stateful.md).
-
-## NuMojo arrays
-
-In the separate `proptest_numojo` package: `arrays`, `array_shapes`,
-`from_dtype`, `broadcastable_shapes`, `mutually_broadcastable_shapes`,
-`basic_indices`, and `integer_array_indices`. See
-[Generate NuMojo arrays](../how-to/numojo.md).

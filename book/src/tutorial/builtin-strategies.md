@@ -148,5 +148,4 @@ them.
 ## Everything else
 
 The [strategies reference](../reference/strategies.md) lists every
-strategy and its arguments. NuMojo arrays have their own package; see
-[Generate NuMojo arrays](../how-to/numojo.md).
+strategy and its arguments.

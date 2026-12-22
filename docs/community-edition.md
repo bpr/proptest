@@ -6,8 +6,8 @@ Mojo 1.3. A recipe that fails CI is deleted automatically after four
 weeks.
 
 Status as of 2026-12-17: Mojo 1.3.0 is on the stable channel (released
-that day), and `pixi.toml` and the recipe pin it. The tests, examples and
-NuMojo strategy tests pass on it, and the recipe builds and passes its
+that day), and `pixi.toml` and the recipe pin it. The tests and examples
+pass on it, and the recipe builds and passes its
 test with the CI's channels.
 
 ## Checklist
@@ -18,8 +18,8 @@ test with the CI's channels.
       `mojo = "==1.3.0"` (or `">=1.3.0,<1.4"`), and add
       `https://conda.modular.com/max` to `channels` (keep `max-nightly`
       for the `mojo14` environment).
-- [x] Run `pixi install`, `pixi run test`, `pixi run examples`, and
-      `pixi run test-numojo`, and fix anything 1.3.0 broke (nothing did).
+- [x] Run `pixi install`, `pixi run test` and `pixi run examples`, and
+      fix anything 1.3.0 broke (nothing did).
 - [x] In `conda.recipe/recipe.yaml`, set `mojo_version: "1.3.0"`. Bump
       `version` too if you're releasing more than 0.1.0, and keep it in
       step with `version` in `pixi.toml`.

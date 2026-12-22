@@ -274,4 +274,5 @@ Decided 2026-12-09:
   allocating, raising CPU code, and the engine's tree and shrinker are
   pointer-chasing and branchy. The case where a GPU helps is testing a
   GPU kernel, by batching many test cases' inputs into one launch; that
-  would be a batched test function in `extras/`, not part of the kit.
+  would be a batched test function in a separate package, not part of
+  the kit.

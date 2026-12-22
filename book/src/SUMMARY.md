@@ -34,7 +34,6 @@
 - [Run slow tests in parallel](how-to/parallel.md)
 - [Drive a test from a fuzzer](how-to/fuzzing.md)
 - [Write your own runner](how-to/runners.md)
-- [Generate NuMojo arrays](how-to/numojo.md)
 - [Run proptest in CI](how-to/ci.md)
 - [Test a project with a coding agent](how-to/agents.md)
 

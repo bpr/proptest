@@ -4,15 +4,12 @@
 #
 # - Every ```mojo block must be a complete program: its lines starting with
 #   `~` (hidden in the book; see book.toml) are unhidden, and the result is
-#   compiled and run, and must exit successfully. Blocks importing
-#   proptest_numojo also get extras/ and NuMojo ($NUMOJO_PARENT, default
-#   ../MojoDEC/third_party) on the include path.
+#   compiled and run, and must exit successfully.
 # - ```mojo-sig blocks (signatures in the reference) aren't programs. The
 #   names they declare (`name(` or `name[` at the start of a line, and
 #   `trait`/`struct` names) are imported from proptest, so each must exist.
 set -u
 root=$(pwd)
-numojo_parent=$(realpath -m "${NUMOJO_PARENT:-../MojoDEC/third_party}")
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 pages=("$@")
@@ -65,11 +62,7 @@ for page in "${pages[@]}"; do
             rm "$f"
             continue
         fi
-        if grep -q 'proptest_numojo' "$f"; then
-            run "$f" "$label" -I "$root/extras" -I "$numojo_parent"
-        else
-            run "$f" "$label"
-        fi
+        run "$f" "$label"
         rm -f "$f" "$f.log"
     done
     if [ -e "$out/$base.names" ]; then

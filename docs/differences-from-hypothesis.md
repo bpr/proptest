@@ -491,7 +491,7 @@ heap.
   (after libhegel's `unbounded_choices`). Hypothesis's `BUFFER_SIZE`
   (8192, in the units of its `choice_size`: about 900 floats) is a
   constant. proptest keeps it as the default and the same measure, but a
-  test can raise it, or remove it with `None`: NuMojo arrays and program
+  test can raise it, or remove it with `None`: large arrays and program
   generators need more. Everything that depended on the constant follows
   the setting: the `large_base_example` check (half the limit), the
   state machine's rule that stops a program at 80% of it, the replays of
@@ -939,43 +939,13 @@ nothing to generate. Strings in those formats (an email address as a
 **Practical: once such types exist, or as strategies for third-party
 types (`decimo` for decimals and big integers).**
 
-### 3.8 NumPy: `proptest_numojo` (ported for NuMojo)
+### 3.8 NumPy, pandas and the array API
 
-`extras/proptest_numojo` provides `arrays[dtype](shape, elements,
-unique=)` with fixed or drawn shapes, `array_shapes(min_dims=, max_dims=,
-min_side=, max_side=)` and `from_dtype[dtype]()`, for NuMojo's `NDArray`.
-
-**What differs, and why.**
-
-- **A separate package.** `mojo precompile proptest` compiles every module
-  of the package, so a NuMojo module inside proptest would make NuMojo a
-  hard dependency. `pixi run test-numojo` uses the Mojo 1.3-patched NuMojo
-  vendored by MojoDEC, because the published NuMojo requires Mojo < 1.3.
-- **The dtype is a compile-time parameter**, not a strategy
-  (Hypothesis's `scalar_dtypes()` and friends): an `NDArray`'s dtype is part
-  of its type, so a test's parameter type fixes it.
-- **Every element is drawn.** Hypothesis draws only some elements of large
-  arrays and fills the rest with a fill value, which is faster; proptest
-  draws all of them, which is simpler and shrinks the same. So an array
-  of more than about 900 floats needs a larger `max_test_case_size`
-  (2.5).
-- `broadcastable_shapes`, `mutually_broadcastable_shapes`, `basic_indices`
-  and `integer_array_indices` are ported, with three differences:
-  `mutually_broadcastable_shapes` takes `num_shapes` but not a gufunc
-  `signature` (signature parsing could be added; NuMojo has no gufuncs to
-  use it with); `basic_indices` returns a `BasicIndex` value with an
-  `apply(array)` method rather than a tuple, and its slices have
-  non-negative bounds and positive steps; and `integer_array_indices`
-  returns a list of arrays, since NuMojo's integer-array indexing only
-  takes one array (for the first dimension).
-- **Testing these found two NuMojo 0.12 bugs.** NumPy accepts an
-  ellipsis that stands for no dimensions (`a[..., 0, 0, 0]` on a 3-D
-  array); NuMojo counts the ellipsis as a dimension and raises "Too many
-  indices". And when every dimension is indexed by an integer, NuMojo
-  drops new axes: `a[newaxis, 0, 0, 0]` has shape `()` instead of NumPy's
-  `(1,)`. `basic_indices` generates both (as Hypothesis's does); the tests
-  in `extras/tests` skip them with `assume` and a comment.
-- pandas and the array API have no Mojo counterparts.
+**Why not:** these strategies generate NumPy arrays and dtypes, pandas
+frames and series, and array-API arrays, and the standard library has no
+counterparts. An array library's strategies belong in a package that
+depends on both that library and proptest, so that proptest itself has
+no dependencies beyond the standard library.
 
 ### 3.9 Unicode categories in `characters()` (ported)
 
@@ -1404,11 +1374,10 @@ Grouped by what stands in the way.
   `given`/`tuples` for up to six strategies (1.4), and the case-mapping
   half of `normalize_unicode_chars` (2.2).
 - From the "practical now, moderate" list: `from_type[T]()` (3.5),
-  `from_regex` (3.6), the NuMojo package (3.8), Unicode categories (3.9),
+  `from_regex` (3.6), Unicode categories (3.9),
   the argument half of the explain phase (3.4), step-wise shrink-pass
   scheduling (2.1) and the Pareto front (2.5).
-- From the remaining small items: the NuMojo index and broadcasting
-  strategies (3.8), nested containers and tuples in `from_type` (3.5), the
+- From the remaining small items: nested containers and tuples in `from_type` (3.5), the
   decomposition half of `normalize_unicode_chars` (2.2), and deadlines for
   stateful steps (3.1).
 - From [ideas.md](ideas.md): type-directed `check(prop)` (3.5), which

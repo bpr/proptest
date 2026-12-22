@@ -68,7 +68,7 @@ Use code with caution.
 
 4. Combinator Strategy: Testing Numerical Arrays / Tensors
 
-Since you want to test numerical and tensor routines (like NuMojo arrays), you need structural strategies that first draw a structural property (like length, dimensions, or shapes) and then iteratively map primitive strategies into a collection.
+Since you want to test numerical and tensor routines, you need structural strategies that first draw a structural property (like length, dimensions, or shapes) and then iteratively map primitive strategies into a collection.
 Here is how a generic VectorStrategy maps a sizing bound and a primitive strategy into a sequential memory layout:
 mojo
 struct VectorStrategy[T: Movable, S: Strategy[T]](Strategy[List[T]]):

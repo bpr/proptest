@@ -24,7 +24,6 @@ and RapidCheck (see `docs/ideas.md`).
   freely), but nothing that only 1.4 has.
 - Stdlib sources: `~/src/mojo/repos/modular/Mojo/stdlib/std`
 - Docs/changelog: `~/src/mojo/repos/modular/Mojo/docs` (check these when unsure of an API).
-- Optional: NuMojo, used only by `extras/`.
 - Modular's official agent skills
   ([modular/skills](https://github.com/modular/skills)) are cloned at
   `~/src/mojo/repos/skills` and linked into `~/.claude/skills/`;
@@ -49,7 +48,6 @@ and RapidCheck (see `docs/ideas.md`).
 | `internal/charmap_data.mojo`, `internal/decomposition_data.mojo` | **Generated** by `tools/gen_unicode.mojo` (`pixi run gen-unicode`) |
 | `tests/` | `test_*.mojo` suites and `run_all.sh`; `test_contracts.mojo` holds the contracts (properties of proptest itself, one per class of bug) |
 | `regressions/` | Fixed bugs, put back in on purpose: per bug, `injection.patch` and `meta.json`; `run.py` checks that the contracts catch each one (see `regressions/README.md`) |
-| `extras/` | NuMojo integration and its tests |
 | `tools/` | The Unicode table generator and the fuzz loop benchmark (`fuzz_bench.mojo`), in Mojo |
 | `tools/etna/` | ETNA-style benchmarks: BST, red-black tree and STLC workloads with mutants (see `docs/etna.md`) |
 | `docs/` | Design notes, including the differences doc |

@@ -1,7 +1,6 @@
 # proptest
 
-proptest is a property testing framework for Mojo (i.e., the QuickCheck
-family) inspired by the [Hypothesis](https://hypothesis.works/) framework
+proptest is a property testing framework for Mojo, inspired by the [Hypothesis](https://hypothesis.works/) framework
 for Python, with ideas from Rust's
 [proptest](https://github.com/proptest-rs/proptest) and
 [quickcheck](https://github.com/BurntSushi/quickcheck), Haskell's
@@ -35,7 +34,10 @@ Like Hypothesis, proptest is built on the *Conjecture* engine: strategies
 don't generate values directly but parse them from a sequence of recorded
 choices, and the shrinker simplifies that choice sequence. Shrinking
 therefore works for any strategy, including ones you write yourself, with
-no shrinking code of your own.
+no shrinking code of your own. Several of the shrink passes, and the
+settable test case size limit, come from
+[Hegel](https://github.com/hegeldev/hegel), a Rust reimplementation of
+Conjecture by Hypothesis's developers.
 
 The other libraries contributed most of the typed API:
 - **Rust's quickcheck:** `check(prop)`, with strategies inferred from the
@@ -47,8 +49,15 @@ The other libraries contributed most of the typed API:
   `one_of`.
 - **RapidCheck:** model-based testing with `Command` structs, `build` and
   `apply`.
+- **Ephyra:** named failures (`data.signature`), `check_shrinker`, and the
+  guide for coding agents. An audit of proptest against Ephyra also found
+  seven bugs, now fixed and kept in `regressions/`.
 
-What came from where is recorded in
+Smaller features came from PropEr (`measure`), QuickerCheck
+(`workers=`) and QuickCover (`thinned`), the runner kit from
+"Programmable Property-Based Testing" (ICFP 2026), and the benchmarks in
+`tools/etna/` from ETNA. What came from where is recorded in the book's
+[Influences and differences](book/src/explanation/influences.md),
 [docs/differences-from-hypothesis.md](docs/differences-from-hypothesis.md)
 and [docs/ideas.md](docs/ideas.md).
 
@@ -704,7 +713,7 @@ The engine is a port of Hypothesis's Conjecture
 | `internal/provider.mojo` | `providers.py`, `statistics.py` | random generation with "nasty" values |
 | `internal/datatree.mojo` | `datatree.py` | novelty and exhaustion of the search space |
 | `internal/engine.mojo` | `engine.py`, `optimiser.py` | phases: reuse, generate (with mutation), target |
-| `internal/shrinker.mojo` | `shrinker.py` | the shrink passes |
+| `internal/shrinker.mojo` | `shrinker.py` (and libhegel's `delete_spans`, `lower_and_bump`, `mutate_and_shrink`, ...) | the shrink passes |
 | `internal/shrinking.mojo` | `shrinking/*.py`, `junkdrawer.py` | integer, float, ordering and collection shrinkers |
 | `internal/floats.mojo` | `floats.py` (both) | lexicographic float encoding |
 | `internal/intervals.mojo` | `intervalsets.py` | codepoint sets |
@@ -752,9 +761,8 @@ port next.
   resolution, not signature reflection; `from_regex` supports the
   common subset of regex syntax (no backreferences, lookaround or word
   boundaries).
-- No alternative backends, observability, or the date/time, email and IP
-  strategies; NumPy's counterpart is the separate `proptest_numojo` package
-  (`extras/`).
+- No alternative backends, observability, NumPy strategies, or the
+  date/time, email and IP strategies.
 - The shrinker does not port `widen_to_span_with_recorded_value`. The Pareto optimization of
   targeted examples is limited to 10 × `max_examples` calls.
 - The `DataTree` is uncompressed, and stops growing at 500,000 nodes; the
@@ -778,23 +786,11 @@ proptest/           the package (see "How it works")
 tests/              the test suite: pixi run test
 regressions/        fixed bugs, put back in to check the tests catch them: pixi run regressions
 examples/           pixi run examples
-extras/             proptest_numojo (NuMojo array strategies): pixi run test-numojo
-tools/              generator for the Unicode tables (charmap_data.mojo, decomposition_data.mojo)
+tools/              generator for the Unicode tables (charmap_data.mojo, decomposition_data.mojo),
+                    the fuzz loop benchmark, and ETNA-style benchmarks (etna/): pixi run etna
 docs/               differences-from-hypothesis.md, publishing.md
 conda.recipe/       conda package recipe (rattler-build) and its smoke test
 ```
-
-### NuMojo arrays
-
-`extras/proptest_numojo` is the counterpart of `hypothesis.extra.numpy`:
-`arrays[dtype](shape, elements)`, `array_shapes(min_dims=, max_dims=,
-min_side=, max_side=)`, `from_dtype[dtype]()`, `broadcastable_shapes`,
-`mutually_broadcastable_shapes`, `basic_indices` (whose values index an
-array with `index.apply(a)`) and `integer_array_indices`. It's a separate package so
-proptest doesn't depend on NuMojo; put both on the include path
-(`-I extras -I <dir containing numojo>`). `pixi run test-numojo` uses the
-Mojo 1.3-patched NuMojo vendored by MojoDEC next to this repository, or
-`$NUMOJO_PARENT`.
 
 ## License
 

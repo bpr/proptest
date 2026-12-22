@@ -1,9 +1,11 @@
 # Influences and differences
 
-proptest started as a port of Hypothesis, and its engine still is one. Its
-API also borrows from other property-testing libraries, especially where
-their designs suit a statically typed language better than Hypothesis's
-dynamic one. This page says what came from where.
+proptest started as a port of Hypothesis, and its engine still is one,
+with shrink passes from Hegel. Its API also borrows from other
+property-testing libraries, especially where their designs suit a
+statically typed language better than Hypothesis's dynamic one; its
+runners from research on property-based testing; and its fuzz loop from
+coverage-guided fuzzers. This page says what came from where.
 
 ## Hypothesis
 
@@ -19,15 +21,30 @@ From Hypothesis, proptest has:
   verbosity, `@reproduce_failure` (as `Settings(reproduce=...)`), and
   run statistics;
 - **rule-based state machines**, with bundles, preconditions, invariants,
-  initialize rules, and swarm testing;
-- **NuMojo strategies**, the counterpart of `hypothesis.extra.numpy`.
+  initialize rules, and swarm testing.
 
 The [differences document](https://github.com/bpr/proptest/blob/master/docs/differences-from-hypothesis.md)
 lists every difference from Hypothesis and why. The main ones are
 described in [Why the API looks the way it does](mojo-api.md). Not ported:
-alternative backends, observability output, the date, time, email, and IP
-address strategies, and Hypothesis's tooling (the pytest plugin, the
-ghostwriter).
+alternative backends, observability output, the NumPy strategies, the
+date, time, email, and IP address strategies, and Hypothesis's tooling
+(the pytest plugin, the ghostwriter).
+
+## Hegel
+
+[Hegel](https://github.com/hegeldev/hegel) is a Rust reimplementation of
+Conjecture by Hypothesis's developers (`libhegel`). proptest follows it
+as a second upstream, and has from it:
+
+- **Shrink passes**: `delete_spans`, `try_shortening_via_increment`,
+  `lower_and_bump`, `mutate_and_shrink`, and retrying stalled groups of
+  duplicate choices in subgroups;
+- **an integer shrinker** that also tries dividing by small and prime
+  factors;
+- **`Settings.max_test_case_size`**, a test case size limit that a test
+  can raise or remove (Hypothesis's is a constant);
+- **stateful bundles that hold values by id**, and an **`assume` in a
+  rule that rejects only that step**.
 
 ## Rust's quickcheck
 
@@ -48,6 +65,8 @@ ghostwriter).
   (`Test.QuickCheck.Poly`).
 - **Generated functions** that print as tables (`Fun`), alongside
   Hypothesis's `functions`.
+- **`with_shrinker`**, a shrink function of your own (`shrink`, and
+  Hedgehog's `Gen.shrink`), run after the integrated shrinker.
 
 ## Rust's proptest
 
@@ -55,6 +74,8 @@ ghostwriter).
   (proptest-state-machine).
 - **`filter_map`**, **`filter(reason=)`**, **`subsequence`**, **`Index`**,
   **`lazy_just`**, and weighted **`one_of`**.
+- **`Settings(fork=True)`**, which runs each test case in a child
+  process, so a crash is reported and shrunk like any other failure.
 
 ## RapidCheck, and Erlang QuickCheck
 
@@ -70,6 +91,11 @@ ghostwriter).
 - **`measure`**, which summarizes a number recorded in each test case in
   the run's statistics.
 
+## QuickerCheck
+
+- **`Settings(workers=k)`**, which generates test cases in `k` forked
+  processes, after QuickerCheck's parallel QuickCheck.
+
 ## Ephyra
 
 - **Named failures**: `data.signature(name)` (Ephyra's `signature()`),
@@ -78,13 +104,42 @@ ghostwriter).
 - The [guide for coding agents](../how-to/agents.md), after Ephyra's
   `STARTUP.md`.
 
+An audit of proptest against Ephyra's regression classes and its replay
+contract found seven bugs, which are fixed; each is kept in the
+repository's `regressions/` directory, put back in on purpose, to check
+that the tests catch it.
+
+## Research on property-based testing
+
+- **The runner kit** (`Session`, `TestCase`, `Mutation`, and the seed
+  pools): see [Write your own runner](../how-to/runners.md). It follows
+  "Programmable Property-Based Testing" (Keles et al., ICFP 2026).
+- **`thinned`**, which runs the test only on the most novel of several
+  inputs: QuickCover's generator thinning ("Do Judge a Test by its
+  Cover", Goldstein et al., ESOP 2021). See [Test expensive code with
+  fewer inputs](../how-to/thinning.md).
+- **The benchmarks** in the repository's `tools/etna/`: the binary search
+  tree, red-black tree and lambda calculus workloads of ETNA ("Etna: An
+  Evaluation Platform for Property-Based Testing", Shi et al., ICFP
+  2023), used to compare strategies, runners and shrinkers.
+
+## Fuzzers
+
+- **The fuzz loop's mutator**: Zest's havoc mutations (JQF), and AFL++'s
+  and libFuzzer's.
+- **Replaying mutations by execution index**, after JQF's Zest.
+- **Dictionaries** (AFL++'s and libFuzzer's), and **`traced` values**,
+  which record comparisons (AFL++'s CmpLog, libFuzzer's value profile).
+- **`CoveragePool`**, the fuzz loop's corpus, after HypoFuzz's.
+
 ## What wasn't borrowed
 
 Some ideas from these libraries don't fit Conjecture:
 
-- **Shrinking values directly** (QuickCheck's `shrink`, Rust proptest's
-  `ValueTree`): Conjecture shrinks the choice sequence instead, which needs
-  no per-type code and keeps every invariant.
+- **Shrinking values directly by default** (QuickCheck's `shrink`, Rust
+  proptest's `ValueTree`): Conjecture shrinks the choice sequence instead,
+  which needs no per-type code and keeps every invariant. `with_shrinker`
+  adds a value-level shrinker to one strategy, when you want one.
 - **A size parameter** (QuickCheck's `sized`, RapidCheck's `resize`):
   Conjecture controls sizes through average sizes and a choice budget, and
   a global size would interfere with replay and the database.

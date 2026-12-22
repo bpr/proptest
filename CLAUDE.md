@@ -14,7 +14,6 @@ bash tests/run_all.sh tests/test_engine.mojo    # one file (inside `pixi shell`)
 pixi run mojo run -I . tests/test_engine.mojo   # same, without the env vars
 pixi run examples
 pixi run package                                # build/proptest.mojoc
-pixi run test-numojo                            # extras/ (needs NuMojo; see extras/run_tests.sh)
 pixi run gen-unicode                            # regenerate the Unicode tables in internal/
 pixi run fuzz-bench guided all 1 30             # benchmark the fuzz loop (tools/fuzz_bench.mojo)
 pixi run etna check                             # ETNA workloads: every witness fails with its mutant
