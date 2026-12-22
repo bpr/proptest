@@ -44,3 +44,7 @@ values, then stopped). The generator's #7828 workaround,
 **Workaround:** the same as #7828's: no literal in two cases of an Int
 `match` (`fresh_literals`, now under any number of `as` names;
 `DECL_FUZZ_NO_DUP_CASE_WORKAROUND=1` lifts it).
+
+**Retested 2026-12-17** on 1.3.0rc1 (14506857), 1.3.0rc4 (421b1046) and
+1.4.0.dev2026121615 (168a6a15): still crashes on both release
+candidates; fixed on the nightly (prints 0).

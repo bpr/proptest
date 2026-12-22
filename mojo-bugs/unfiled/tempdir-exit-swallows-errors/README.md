@@ -44,3 +44,7 @@ for put back in. Every failing assertion, and every `assume`, vanished.
 results inside it, then assert after it.
 
 Run with `mojo run repro.mojo`.
+
+**Retested 2026-12-17** on 1.3.0rc1 (14506857), 1.3.0rc4 (421b1046) and
+1.4.0.dev2026121615 (168a6a15): both release candidates still swallow
+the error; fixed on the nightly (the error propagates).

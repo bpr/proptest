@@ -53,3 +53,6 @@ common.
 
 **Workaround:** the generator doesn't spell an Optional or Variant place
 through a holder (`DECL_FUZZ_NO_HOLDER_INTERIOR_WORKAROUND=1` lifts it).
+
+**Retested 2026-12-17** on 1.3.0rc1 (14506857), 1.3.0rc4 (421b1046) and
+1.4.0.dev2026121615 (168a6a15): still rejected on all three.

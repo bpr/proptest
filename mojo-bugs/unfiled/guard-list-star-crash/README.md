@@ -27,3 +27,6 @@ for guard-list-name.
 
 **Workaround:** in a `guard`, decl_fuzz's list patterns have only `*_`
 stars (`DECL_FUZZ_NO_GUARD_LIST_WORKAROUND=1` lifts it).
+
+**Retested 2026-12-17** on 1.3.0rc1 (14506857), 1.3.0rc4 (421b1046) and
+1.4.0.dev2026121615 (168a6a15): still crashes the compiler on all three.

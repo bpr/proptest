@@ -32,3 +32,6 @@ Reduced with the line reducer, then by hand.
 **Workaround:** the generator draws no `comptime match` on a type in the
 `else` of a `comptime if` on a proposition the body knows
 (`Program.in_dead_else`; `DECL_FUZZ_NO_DEAD_TMATCH_WORKAROUND=1` lifts it).
+
+**Retested 2026-12-17** on 1.3.0rc1 (14506857), 1.3.0rc4 (421b1046) and
+1.4.0.dev2026121615 (168a6a15): still rejected on all three.

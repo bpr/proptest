@@ -60,3 +60,8 @@ lf_block, lf_blocked; stat loop_field).
 DECL_FUZZ_NO_LOOP_FIELD_WORKAROUND=1 lifts it. It's broader than the bug:
 it ignores where the raise is, any `try` around it, the kind of variable
 and an `if` around the writes.
+
+**Retested 2026-12-17** on 1.3.0rc1 (14506857), 1.3.0rc4 (421b1046) and
+1.4.0.dev2026121615 (168a6a15): builds on both release candidates
+(prints 2: fixed there); the nightly still hangs (timeout after 120 s at
+-O0, -O3 and the default level).

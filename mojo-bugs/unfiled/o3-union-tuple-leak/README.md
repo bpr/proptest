@@ -39,3 +39,8 @@ differential line reducer (UNBALANCED at -O3, not at -O0) and by hand
 (the other wasn't kept, so it may be another bug).
 
 **Workaround:** none in the generator yet (rare: 2 programs in 2,000).
+
+**Retested 2026-12-17** on 1.3.0rc1 (14506857), 1.3.0rc4 (421b1046) and
+1.4.0.dev2026121615 (168a6a15): both release candidates still leak one
+Res at -O3 and the default level; fixed on the nightly (0 at every
+level).

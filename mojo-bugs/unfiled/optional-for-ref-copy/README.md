@@ -36,3 +36,6 @@ nothing warns about the lost write.
 **Found by:** probing `for x in o` for decl_fuzz, 2026-12-01. The
 generator doesn't write `for ref` over an Optional; its `for x in o`
 loops rely on the copy (the loop variable is a snapshot).
+
+**Retested 2026-12-17** on 1.3.0rc1 (14506857), 1.3.0rc4 (421b1046) and
+1.4.0.dev2026121615 (168a6a15): unchanged on all three (prints `5 9`).

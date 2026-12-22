@@ -41,3 +41,6 @@ Reduced with the line reducer, then by hand.
 **Workaround:** the generator copies such a subject in a `guard`
 (`.copy()`), as it already did for #7690's form
 (`DECL_FUZZ_NO_GUARD_FIELD_WORKAROUND=1` lifts both).
+
+**Retested 2026-12-17** on 1.3.0rc1 (14506857), 1.3.0rc4 (421b1046) and
+1.4.0.dev2026121615 (168a6a15): still fails to build on all three.

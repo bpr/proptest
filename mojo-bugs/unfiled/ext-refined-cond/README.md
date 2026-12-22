@@ -27,3 +27,6 @@ to the extension-conformance issues #7832 and #7833.
 **Workaround:** the generator doesn't declare a trait in an `__extension`
 when the struct's conditional conformance's trait refines it
 (`DECL_FUZZ_NO_EXT_COND_WORKAROUND=1` lifts it).
+
+**Retested 2026-12-17** on 1.3.0rc1 (14506857), 1.3.0rc4 (421b1046) and
+1.4.0.dev2026121615 (168a6a15): still rejected on all three.

@@ -36,3 +36,8 @@ and 1.3.0.dev2026111316 (not a regression).
 or pass `mut` the list they iterate (or the variable whose field it
 is): FM freezes it for the loop (element writes `l[k] = e` stay
 allowed, and show through x).
+
+**Retested 2026-12-17** on 1.3.0rc1 (14506857), 1.3.0rc4 (421b1046) and
+1.4.0.dev2026121615 (168a6a15): both release candidates still compile
+repro.mojo and field.mojo, which read freed memory; the nightly rejects
+both with "use of invalidated interior reference" (fixed there).

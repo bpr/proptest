@@ -30,3 +30,13 @@ one-minute builds of the generator.
 fuzzer finding).
 
 **Workaround:** none needed: the source shouldn't use a negative index.
+
+**Retested 2026-12-17** on 1.3.0rc1 (14506857), 1.3.0rc4 (421b1046) and
+1.4.0.dev2026121615 (168a6a15): small.mojo is still "function
+instantiation failed" on all three. decl_fuzz.mojo with its three
+`ctx.eref_names[len(ctx.eref_names) - 1]` put back as `[-1]` reports
+"function instantiation failed" on 1.3.0rc1 instead of crashing (the
+build was stopped before its full output was seen; rc4 not tried). Not
+retested on the nightly, which rejects decl_fuzz.mojo for other reasons
+("use of invalidated interior reference" at `self.stmts[last].e =
+self.mark(...)` and two like it).

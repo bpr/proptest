@@ -40,3 +40,6 @@ does, but drew their own return type.
 
 **Workaround:** a raising convention-only overload returns the
 original's type (`DECL_FUZZ_NO_RAISES_OVERLOAD_WORKAROUND=1` lifts it).
+
+**Retested 2026-12-17** on 1.3.0rc1 (14506857), 1.3.0rc4 (421b1046) and
+1.4.0.dev2026121615 (168a6a15): still ambiguous on all three.
