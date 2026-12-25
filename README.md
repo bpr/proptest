@@ -84,8 +84,26 @@ to me.
 
 ## Setup
 
-proptest needs Mojo 1.3 or later. The pixi workspace pins Mojo 1.3.0 (from
-the stable channel) and has a second environment, `mojo14`, with the latest
+proptest needs Mojo 1.3 or later. It is published on
+[Mojo Forge](https://prefix.dev/channels/mojo-forge): add
+`https://forge.mojolang.org` to `channels` in your project's `pixi.toml`,
+then add `proptest`:
+
+```toml
+[workspace]
+channels = [
+    "https://conda.modular.com/max",
+    "https://forge.mojolang.org",
+    "conda-forge",
+]
+
+[dependencies]
+mojo = ">=1.3.0"
+proptest = "*"
+```
+
+To work on proptest itself, the pixi workspace pins Mojo 1.3.0 (from the
+stable channel) and has a second environment, `mojo14`, with the latest
 Mojo 1.4 nightly; proptest is tested with both:
 
 ```sh
@@ -95,11 +113,10 @@ pixi run examples         # the examples in examples/
 pixi run -e mojo14 test   # the test suite with Mojo 1.4
 ```
 
-To use it from another project, put this directory on the include path
-(`mojo run -I path/to/proptest-repo ...`), or build a package with
-`pixi run package` (writes `build/proptest.mojoc`). There is also a conda
-recipe (`conda.recipe/`), built for Mojo 1.3.0, for the modular-community
-channel (see `docs/publishing.md`).
+You can also use a checkout directly by putting this directory on the
+include path (`mojo run -I path/to/proptest-repo ...`), or build a local
+`.mojoc` with `pixi run package` (writes `build/proptest.mojoc`). See
+`docs/publishing.md` for how releases are published to Mojo Forge.
 
 ## Writing tests
 

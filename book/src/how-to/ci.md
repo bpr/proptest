@@ -72,13 +72,26 @@ seed, at the cost of more output for passing tests.
 
 ## Using proptest from a pixi project
 
-Until proptest is on the modular-community channel, a project can use it
-from a checkout:
+Add [Mojo Forge](https://prefix.dev/channels/mojo-forge) (`https://forge.mojolang.org`)
+to `channels` in `pixi.toml` and depend on `proptest`:
+
+```toml
+[workspace]
+channels = [
+    "https://conda.modular.com/max",
+    "https://forge.mojolang.org",
+    "conda-forge",
+]
+
+[dependencies]
+mojo = ">=1.3.0"
+proptest = "*"
+```
+
+Mojo finds the installed package automatically without an `-I` flag. To
+test against an unreleased checkout instead, put it on the include path:
 
 ```toml
 [tasks]
 test = "mojo run -I ../proptest tests/test_all.mojo"
 ```
-
-or from a built `proptest.mojoc` (`pixi run package` in the proptest
-repository), put on the include path.

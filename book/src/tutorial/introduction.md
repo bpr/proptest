@@ -6,7 +6,25 @@ proptest, write a test, and read its reports.
 ## Installing proptest
 
 proptest needs Mojo 1.3 or later (it is tested with Mojo 1.3.0 and the 1.4
-nightlies). The repository uses [pixi](https://pixi.sh):
+nightlies). It is published on [Mojo Forge](https://prefix.dev/channels/mojo-forge);
+add `https://forge.mojolang.org` to `channels` in your project's `pixi.toml`:
+
+```toml
+[workspace]
+channels = [
+    "https://conda.modular.com/max",
+    "https://forge.mojolang.org",
+    "conda-forge",
+]
+
+[dependencies]
+mojo = ">=1.3.0"
+proptest = "*"
+```
+
+Or run `pixi add proptest` once the channel is in `pixi.toml`.
+
+To work from a checkout of the repository instead:
 
 ```sh
 git clone https://github.com/bpr/proptest
@@ -16,11 +34,8 @@ pixi run test        # proptest's own test suite
 pixi run package     # writes build/proptest.mojoc
 ```
 
-To use proptest from your project, either put the repository on the
-include path (`mojo run -I path/to/proptest ...`) or put the directory
-containing `proptest.mojoc` there. proptest is being submitted to the
-modular-community channel; once it is there, `pixi add proptest` will be
-enough.
+Then put the repository (or the directory containing `proptest.mojoc`) on
+the include path (`mojo run -I path/to/proptest ...`).
 
 ## Defining a simple test
 
